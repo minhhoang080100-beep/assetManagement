@@ -5,6 +5,7 @@ import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createUserSchema, resetUserPasswordSchema, updateUserSchema } from '../helpers/schemas.js';
 import logAudit from '../helpers/logAudit.js';
+import { normalizeDelegation } from '../helpers/delegation.js';
 
 const router = Router();
 const SALT_ROUNDS = 10;
@@ -50,6 +51,9 @@ router.post('/', authMiddleware, authorizeRoles('ADMIN'), validateBody(createUse
       role: req.body.role,
       department: req.body.department,
       isActive: req.body.isActive ?? true,
+      approvalDelegation: req.body.role === 'DEPUTY_DIRECTOR'
+        ? normalizeDelegation(req.body.approvalDelegation)
+        : { isActive: false, scopes: [] },
     });
 
     await logAudit('TẠO MỚI', 'Tài khoản', user.username, req.user.username, `Tạo tài khoản ${user.username} (${user.role})`);
@@ -74,11 +78,22 @@ router.put('/:id', authMiddleware, authorizeRoles('ADMIN'), validateBody(updateU
     if (await wouldRemoveLastActiveAdmin(user, req.body.role, req.body.isActive)) {
       return res.status(400).json({ message: 'Phải giữ lại ít nhất một tài khoản ADMIN đang hoạt động.' });
     }
+    if (user.role !== 'DEPUTY_DIRECTOR'
+      && req.body.role === 'DEPUTY_DIRECTOR'
+      && !req.body.approvalDelegation) {
+      return res.status(400).json({ message: 'Khi chuyển sang PTGĐ phải khai báo mới hồ sơ ủy quyền (có thể để chưa kích hoạt).' });
+    }
 
     if (req.body.fullName !== undefined) user.fullName = req.body.fullName;
     if (req.body.role !== undefined) user.role = req.body.role;
     if (req.body.department !== undefined) user.department = req.body.department;
     if (req.body.isActive !== undefined) user.isActive = req.body.isActive;
+    const resultingRole = req.body.role ?? user.role;
+    if (resultingRole !== 'DEPUTY_DIRECTOR') {
+      user.approvalDelegation = { isActive: false, scopes: [] };
+    } else if (req.body.approvalDelegation !== undefined) {
+      user.approvalDelegation = normalizeDelegation(req.body.approvalDelegation);
+    }
     await user.save();
 
     await logAudit('CẬP NHẬT', 'Tài khoản', user.username, req.user.username, `Cập nhật tài khoản ${user.username}`);

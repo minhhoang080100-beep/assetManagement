@@ -9,13 +9,12 @@ import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import api from '../lib/api';
 import RepairPrintTemplate from '../components/templates/RepairPrintTemplate';
-import { isApproverRole } from '../lib/access';
-import type { AuthUser, Repair, UploadResponse } from '../lib/types';
+import { canApproveScope, isHcthRole } from '../lib/access';
+import type { AuthUser, Equipment, Repair, RepairAcceptance, UploadResponse } from '../lib/types';
 import { getErrorMessage } from '../lib/errors';
 
 const repairFormSchema = z.object({
-  equipmentCode: z.string().min(1, 'Vui lòng nhập mã thiết bị'),
-  equipmentName: z.string().min(1, 'Vui lòng nhập tên thiết bị'),
+  equipmentId: z.string().min(1, 'Vui lòng chọn thiết bị trong danh mục'),
   requesterName: z.string().min(1, 'Vui lòng nhập tên người yêu cầu'),
   issue: z.string().min(1, 'Vui lòng mô tả tình trạng lỗi'),
   requestType: z.enum(['Sửa chữa', 'Thay thế linh kiện']),
@@ -24,8 +23,7 @@ const repairFormSchema = z.object({
 type RepairFormData = z.infer<typeof repairFormSchema>;
 
 interface CreateRepairPayload {
-  equipmentCode: string;
-  equipmentName: string;
+  equipmentId: string;
   issue: string;
   requestType: RepairFormData['requestType'];
   requesterName: string;
@@ -41,6 +39,7 @@ interface UpdateRepairPayload {
   cost?: number;
   performedBy?: string;
   completedDate?: string;
+  acceptance?: RepairAcceptance;
 }
 
 interface OutletCtx {
@@ -49,7 +48,8 @@ interface OutletCtx {
 
 export default function RepairRequest() {
   const { user } = useOutletContext<OutletCtx>();
-  const canApprove = isApproverRole(user.role);
+  const isHcth = isHcthRole(user.role);
+  const canApprove = canApproveScope(user, 'REPAIR');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | Repair['status']>('all');
@@ -60,7 +60,7 @@ export default function RepairRequest() {
   // Form state (react-hook-form + zod)
   const { register, handleSubmit: handleFormSubmit, reset: resetForm, formState: { errors, isSubmitting: formSubmitting } } = useForm<RepairFormData>({
     resolver: zodResolver(repairFormSchema),
-    defaultValues: { equipmentCode: '', equipmentName: '', requesterName: '', issue: '', requestType: 'Sửa chữa' }
+    defaultValues: { equipmentId: '', requesterName: '', issue: '', requestType: 'Sửa chữa' }
   });
   const [formAttachment, setFormAttachment] = useState('');
   const [isUploading, setIsUploading] = useState(false);
@@ -70,6 +70,9 @@ export default function RepairRequest() {
   const [completionSolution, setCompletionSolution] = useState('');
   const [completionCost, setCompletionCost] = useState(0);
   const [completionPerformedBy, setCompletionPerformedBy] = useState('');
+  const [completionAcceptance, setCompletionAcceptance] = useState<Partial<RepairAcceptance>>({ testResult: 'Đạt', acceptanceDate: new Date().toISOString().slice(0, 10) });
+  const [completionErrors, setCompletionErrors] = useState<string[]>([]);
+  const [acceptanceUploading, setAcceptanceUploading] = useState(false);
   const [assessmentRepair, setAssessmentRepair] = useState<Repair | null>(null);
   const [assessmentResult, setAssessmentResult] = useState<Repair['hcthAssessment']>('Đúng thực tế');
   const [assessmentNote, setAssessmentNote] = useState('');
@@ -84,6 +87,11 @@ export default function RepairRequest() {
   const { data: repairs = [], isLoading } = useQuery({
     queryKey: ['repairs'],
     queryFn: () => api.get<Repair[]>('/api/repairs')
+  });
+
+  const { data: equipments = [] } = useQuery({
+    queryKey: ['equipments'],
+    queryFn: () => api.get<Equipment[]>('/api/equipments'),
   });
 
   const addMutation = useMutation({
@@ -116,8 +124,7 @@ export default function RepairRequest() {
 
   const onSubmitRepair = (data: RepairFormData) => {
     const newRepair = {
-      equipmentCode: data.equipmentCode,
-      equipmentName: data.equipmentName,
+      equipmentId: data.equipmentId,
       issue: data.issue,
       requestType: data.requestType,
       requesterName: data.requesterName,
@@ -142,6 +149,16 @@ export default function RepairRequest() {
       setCompletionSolution('');
       setCompletionCost(0);
       setCompletionPerformedBy('');
+      setCompletionAcceptance({
+        testedBy: user.fullName,
+        receiverName: repair.requesterName || '',
+        technicalCondition: 'Thiết bị hoạt động bình thường sau sửa chữa',
+        testResult: 'Đạt',
+        acceptanceNote: '',
+        acceptanceDate: new Date().toISOString().slice(0, 10),
+        attachment: '',
+      });
+      setCompletionErrors([]);
       return;
     }
     if (newStatus === 'Đã tiếp nhận') {
@@ -170,6 +187,17 @@ export default function RepairRequest() {
 
   const handleCompleteRepair = () => {
     if (!completionRepair) return;
+    const errors: string[] = [];
+    if (!completionSolution.trim()) errors.push('Nhập nội dung đã xử lý.');
+    if (!completionPerformedBy.trim()) errors.push('Nhập người/đơn vị thực hiện.');
+    if (!completionAcceptance.testedBy?.trim()) errors.push('Nhập người kiểm tra chạy thử.');
+    if (!completionAcceptance.receiverName?.trim()) errors.push('Nhập người nhận thiết bị.');
+    if (!completionAcceptance.technicalCondition?.trim()) errors.push('Ghi tình trạng kỹ thuật sau sửa chữa.');
+    if (!completionAcceptance.acceptanceNote?.trim()) errors.push('Ghi kết luận nghiệm thu.');
+    if (!completionAcceptance.acceptanceDate) errors.push('Chọn ngày nghiệm thu.');
+    if (!completionAcceptance.attachment) errors.push('Tải biên bản BM.05.03 đã ký.');
+    setCompletionErrors(errors);
+    if (errors.length > 0) return;
     updateStatusMutation.mutate({
       id: completionRepair._id,
       data: {
@@ -177,7 +205,16 @@ export default function RepairRequest() {
         solution: completionSolution,
         cost: completionCost,
         performedBy: completionPerformedBy,
-        completedDate: new Date().toISOString()
+        completedDate: new Date().toISOString(),
+        acceptance: {
+          testedBy: completionAcceptance.testedBy!,
+          receiverName: completionAcceptance.receiverName!,
+          technicalCondition: completionAcceptance.technicalCondition!,
+          testResult: 'Đạt',
+          acceptanceNote: completionAcceptance.acceptanceNote!,
+          acceptanceDate: new Date(completionAcceptance.acceptanceDate!).toISOString(),
+          attachment: completionAcceptance.attachment!,
+        },
       }
     });
     setCompletionRepair(null);
@@ -244,6 +281,12 @@ export default function RepairRequest() {
           <AlertTriangle className="mr-2 h-4 w-4" /> Báo hỏng Thiết bị
         </button>
       </div>
+
+      {user.role === 'DEPUTY_DIRECTOR' && !canApprove && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          Chưa có ủy quyền sửa chữa còn hiệu lực; các nút phê duyệt được ẩn.
+        </div>
+      )}
 
       {/* Status tabs */}
       <div className="flex gap-2 flex-wrap">
@@ -329,7 +372,7 @@ export default function RepairRequest() {
                             </td>
                             <td className="p-4 text-right">
                                 <div className="flex justify-end gap-1">
-                                  {user.role === 'ADMIN' && item.status === 'Chờ duyệt' && (
+                                  {isHcth && item.status === 'Chờ duyệt' && (
                                     <button onClick={() => handleUpdateStatus(item, 'Đã tiếp nhận')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-cyan-100 text-cyan-700 hover:bg-cyan-200 transition-colors">→ Tiếp nhận</button>
                                   )}
                                   {canApprove && item.status === 'Đã tiếp nhận' && (
@@ -338,10 +381,10 @@ export default function RepairRequest() {
                                       <button onClick={() => handleUpdateStatus(item, 'Từ chối')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-red-100 text-red-700 hover:bg-red-200 transition-colors">✕ Từ chối</button>
                                     </>
                                   )}
-                                  {user.role === 'ADMIN' && item.status === 'TGĐ phê duyệt' && (
+                                  {isHcth && item.status === 'TGĐ phê duyệt' && (
                                     <button onClick={() => handleUpdateStatus(item, 'Đang sửa chữa')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-700 hover:bg-orange-200 transition-colors">→ Tổ chức thực hiện</button>
                                   )}
-                                  {user.role === 'ADMIN' && item.status === 'Đang sửa chữa' && (
+                                  {isHcth && item.status === 'Đang sửa chữa' && (
                                     <button onClick={() => handleUpdateStatus(item, 'Đã hoàn thành')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-green-100 text-green-700 hover:bg-green-200 transition-colors">→ Hoàn thành</button>
                                   )}
                                   {item.attachment && (
@@ -377,17 +420,17 @@ export default function RepairRequest() {
                 </div>
                 <form onSubmit={handleFormSubmit(onSubmitRepair)}>
                 <div className="p-6 space-y-4">
-                   <div className="grid grid-cols-2 gap-4">
-                     <div className="space-y-2">
-                       <label className="text-sm font-medium">Mã thiết bị <span className="text-red-500">*</span></label>
-                       <input type="text" {...register('equipmentCode')} className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ${errors.equipmentCode ? 'border-red-500 focus:ring-red-500' : 'border-input'}`} placeholder="VD: CL.KT-MT-001" />
-                       {errors.equipmentCode && <p className="text-xs text-red-500">{errors.equipmentCode.message}</p>}
-                     </div>
-                     <div className="space-y-2">
-                       <label className="text-sm font-medium">Tên thiết bị <span className="text-red-500">*</span></label>
-                       <input type="text" {...register('equipmentName')} className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ${errors.equipmentName ? 'border-red-500 focus:ring-red-500' : 'border-input'}`} placeholder="Máy tính Dell..." />
-                       {errors.equipmentName && <p className="text-xs text-red-500">{errors.equipmentName.message}</p>}
-                     </div>
+                   {Object.keys(errors).length > 0 && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">Vui lòng bổ sung các trường bắt buộc bên dưới.</div>}
+                   <div className="space-y-2">
+                     <label htmlFor="repair-equipment" className="text-sm font-medium">Thiết bị cần sửa chữa <span className="text-red-500">*</span></label>
+                     <select id="repair-equipment" {...register('equipmentId')} className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ${errors.equipmentId ? 'border-red-500 focus:ring-red-500' : 'border-input'}`}>
+                       <option value="">Chọn thiết bị từ danh mục tài sản</option>
+                       {equipments.filter((equipment) => equipment.status !== 'Thanh lý' && equipment._id).map((equipment) => (
+                         <option key={equipment._id} value={equipment._id}>{equipment.code} — {equipment.name} ({equipment.department})</option>
+                       ))}
+                     </select>
+                     {errors.equipmentId && <p id="repair-equipment-error" className="text-xs text-red-500">{errors.equipmentId.message}</p>}
+                     <p className="text-xs text-muted-foreground">Mã, tên và đơn vị sử dụng được lấy trực tiếp từ hồ sơ tài sản.</p>
                    </div>
                    <div className="grid grid-cols-2 gap-4">
                      <div className="space-y-2">
@@ -427,8 +470,8 @@ export default function RepairRequest() {
                 </div>
                 <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
                    <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
-                   <button type="submit" disabled={formSubmitting} className="px-4 py-2 text-sm bg-orange-500 text-white rounded-md hover:bg-orange-600 disabled:opacity-50">
-                     {formSubmitting ? 'Đang gửi...' : 'Gửi Yêu Cầu'}
+                   <button type="submit" disabled={formSubmitting || addMutation.isPending || isUploading} className="px-4 py-2 text-sm bg-orange-500 text-white rounded-md hover:bg-orange-600 disabled:opacity-50">
+                     {formSubmitting || addMutation.isPending ? 'Đang gửi...' : 'Gửi Yêu Cầu'}
                    </button>
                 </div>
                 </form>
@@ -439,12 +482,12 @@ export default function RepairRequest() {
       {/* Modal Tiếp nhận / Thẩm định HCTH */}
       {assessmentRepair && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-           <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
+           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
               <div className="p-6 border-b">
                  <h2 className="text-xl font-bold flex items-center gap-2"><CheckCircle2 className="text-cyan-500 w-5 h-5"/> Tiếp nhận và thẩm định HCTH</h2>
                  <p className="text-sm text-muted-foreground mt-1">Phiếu {assessmentRepair.reqCode} — {assessmentRepair.equipmentName}</p>
               </div>
-              <div className="p-6 space-y-4">
+               <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
                  <div className="space-y-2">
                    <label className="text-sm font-medium">Kết quả kiểm tra thực tế</label>
                    <div className="flex gap-4">
@@ -502,15 +545,21 @@ export default function RepairRequest() {
       {/* Modal Hoàn thành Sửa chữa */}
       {completionRepair && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-           <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
+           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
               <div className="p-6 border-b">
                  <h2 className="text-xl font-bold flex items-center gap-2"><CheckCircle2 className="text-green-500 w-5 h-5"/> Xác nhận Hoàn thành Sửa chữa</h2>
                  <p className="text-sm text-muted-foreground mt-1">Phiếu {completionRepair.reqCode} — {completionRepair.equipmentName}</p>
               </div>
-              <div className="p-6 space-y-4">
+               <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
+                  {completionErrors.length > 0 && (
+                    <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                      <p className="font-semibold">Chưa thể hoàn thành phiếu:</p>
+                      <ul className="list-disc pl-5 mt-1">{completionErrors.map((error) => <li key={error}>{error}</li>)}</ul>
+                    </div>
+                  )}
                  <div className="space-y-2">
-                   <label className="text-sm font-medium">Giải pháp / Nội dung đã xử lý</label>
-                   <textarea value={completionSolution} onChange={e => setCompletionSolution(e.target.value)} className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="VD: Thay ổ cứng SSD 256GB, cài lại Windows 11..."></textarea>
+                    <label htmlFor="repair-solution" className="text-sm font-medium">Giải pháp / Nội dung đã xử lý *</label>
+                    <textarea id="repair-solution" value={completionSolution} onChange={e => setCompletionSolution(e.target.value)} className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="VD: Thay ổ cứng SSD 256GB, cài lại Windows 11..."></textarea>
                  </div>
                  <div className="grid grid-cols-2 gap-4">
                    <div className="space-y-2">
@@ -518,15 +567,29 @@ export default function RepairRequest() {
                      <input type="number" value={completionCost} onChange={e => setCompletionCost(parseInt(e.target.value) || 0)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="500000" />
                    </div>
                    <div className="space-y-2">
-                     <label className="text-sm font-medium">Người/Đơn vị thực hiện</label>
+                      <label className="text-sm font-medium">Người/Đơn vị thực hiện *</label>
                      <input type="text" value={completionPerformedBy} onChange={e => setCompletionPerformedBy(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="Phòng HCTH" />
                    </div>
+                   <fieldset className="col-span-2 rounded-md border p-4 space-y-3">
+                    <legend className="px-1 text-sm font-semibold">Nghiệm thu, bàn giao BM.05.03</legend>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1"><label htmlFor="repair-tested-by" className="text-sm font-medium">Người kiểm tra/chạy thử *</label><input id="repair-tested-by" value={completionAcceptance.testedBy || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, testedBy: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                      <div className="space-y-1"><label htmlFor="repair-receiver" className="text-sm font-medium">Người nhận thiết bị *</label><input id="repair-receiver" value={completionAcceptance.receiverName || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, receiverName: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                    </div>
+                    <div className="space-y-1"><label htmlFor="repair-condition" className="text-sm font-medium">Tình trạng kỹ thuật sau sửa chữa *</label><input id="repair-condition" value={completionAcceptance.technicalCondition || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, technicalCondition: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                    <div className="space-y-1"><label htmlFor="repair-acceptance-note" className="text-sm font-medium">Kết luận nghiệm thu *</label><textarea id="repair-acceptance-note" value={completionAcceptance.acceptanceNote || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceNote: e.target.value })} className="w-full min-h-16 border rounded px-3 py-2 text-sm" /></div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1"><label htmlFor="repair-acceptance-date" className="text-sm font-medium">Ngày nghiệm thu *</label><input id="repair-acceptance-date" type="date" value={completionAcceptance.acceptanceDate?.slice(0, 10) || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                      <div className="space-y-1"><label htmlFor="repair-acceptance-file" className="text-sm font-medium">Biên bản đã ký *</label><input id="repair-acceptance-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setAcceptanceUploading(true); const data = new FormData(); data.append('file', file); try { const result = await api.upload<UploadResponse>('/api/upload', data); setCompletionAcceptance({ ...completionAcceptance, attachment: result.url }); toast.success('Đã tải biên bản nghiệm thu'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setAcceptanceUploading(false); } }} className="w-full text-sm" />{completionAcceptance.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">Kết quả chạy thử: <strong className="text-emerald-700">Đạt</strong>. Nếu chưa đạt, chưa được hoàn thành phiếu.</p>
+                  </fieldset>
                  </div>
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
                  <button onClick={() => setCompletionRepair(null)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
-                 <button onClick={handleCompleteRepair} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md hover:bg-green-700">
-                   Xác nhận Hoàn thành
+                  <button onClick={handleCompleteRepair} disabled={updateStatusMutation.isPending || acceptanceUploading} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50">
+                    {updateStatusMutation.isPending || acceptanceUploading ? 'Đang xử lý...' : 'Xác nhận Hoàn thành'}
                  </button>
               </div>
            </div>

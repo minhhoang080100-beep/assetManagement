@@ -18,11 +18,28 @@ const repairRequestSchema = new mongoose.Schema({
   assessedBy: { type: String, trim: true },
   assessedDate: { type: Date },
   dueDate: { type: Date },
+  receivedDate: { type: Date },
+  receiptSlaDeadline: { type: Date },
   completedDate: { type: Date },
   solution: { type: String, trim: true },
   cost: { type: Number, default: 0, min: 0 },
   performedBy: { type: String, trim: true },
-  attachment: { type: String, trim: true }
+  attachment: { type: String, trim: true },
+  acceptance: {
+    testedBy: { type: String, trim: true },
+    receiverName: { type: String, trim: true },
+    technicalCondition: { type: String, trim: true },
+    testResult: { type: String, enum: ['Đạt', 'Không đạt'] },
+    acceptanceNote: { type: String, trim: true },
+    acceptanceDate: { type: Date },
+    attachment: { type: String, trim: true },
+  },
+  originMaintenancePlanId: { type: mongoose.Schema.Types.ObjectId, ref: 'MaintenancePlan', index: true },
+  originMaintenanceItemId: { type: mongoose.Schema.Types.ObjectId },
+  retentionUntil: { type: Date },
+  archivedAt: { type: Date, index: true },
+  archivedBy: { type: String, trim: true },
+  archiveReason: { type: String, trim: true }
 }, { timestamps: true });
 
 export default mongoose.model('RepairRequest', repairRequestSchema);

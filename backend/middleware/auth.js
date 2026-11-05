@@ -1,4 +1,29 @@
 import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
+import { getAttachmentAccessToken } from '../helpers/attachmentSession.js';
+
+const authenticateToken = async (token, req, res, next) => {
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const currentUser = await User.findById(decoded.id).select('username role department isActive').lean();
+    if (!currentUser || currentUser.isActive === false) {
+      return res.status(401).json({ message: 'Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.' });
+    }
+    // Always authorize against the current database record, not stale JWT role data.
+    req.user = {
+      id: currentUser._id.toString(),
+      username: currentUser.username,
+      role: currentUser.role,
+      department: currentUser.department,
+    };
+    return next();
+  } catch (error) {
+    if (error.name === 'TokenExpiredError') {
+      return res.status(401).json({ message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    return res.status(401).json({ message: 'Token không hợp lệ.' });
+  }
+};
 
 /**
  * Middleware xác thực JWT Token.
@@ -6,8 +31,7 @@ import jwt from 'jsonwebtoken';
  * Nếu hợp lệ → gắn req.user, cho đi tiếp.
  * Nếu không → trả lỗi 401.
  */
-const authMiddleware = (req, res, next) => {
-  const JWT_SECRET = process.env.JWT_SECRET;
+const authMiddleware = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -15,17 +39,19 @@ const authMiddleware = (req, res, next) => {
   }
 
   const token = authHeader.split(' ')[1];
+  return authenticateToken(token, req, res, next);
+};
 
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded; // { id, username, role, department }
-    next();
-  } catch (error) {
-    if (error.name === 'TokenExpiredError') {
-      return res.status(401).json({ message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
-    }
-    return res.status(401).json({ message: 'Token không hợp lệ.' });
+/**
+ * Attachment reads accept either the normal Bearer header or the HttpOnly
+ * cookie issued at login. That cookie is scoped to /uploads only.
+ */
+const attachmentAuthMiddleware = async (req, res, next) => {
+  const token = getAttachmentAccessToken(req.headers);
+  if (!token) {
+    return res.status(401).json({ message: 'Vui lòng đăng nhập để xem tài liệu đính kèm.' });
   }
+  return authenticateToken(token, req, res, next);
 };
 
 /**
@@ -42,5 +68,5 @@ const authorizeRoles = (...allowedRoles) => {
   };
 };
 
-export { authMiddleware, authorizeRoles };
+export { attachmentAuthMiddleware, authMiddleware, authorizeRoles };
 export default authMiddleware;

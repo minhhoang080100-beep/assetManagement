@@ -8,6 +8,7 @@ import { FLAT_DEPARTMENTS, UNIT_CODE_MAP, DEPT_CODE_MAP, EQUIPMENT_TYPE_MAP } fr
 import type { AuthUser, Equipment } from '../lib/types';
 import { readWorkbookRows, writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
+import { isHcthRole } from '../lib/access';
 
 interface OutletCtx {
   user: AuthUser;
@@ -56,7 +57,7 @@ export default function EquipmentList() {
   });
 
   const equipments = React.useMemo(() => {
-    if (user.role === 'ADMIN') return allEquipments;
+    if (user.role === 'ADMIN' || isHcthRole(user.role)) return allEquipments;
     const deptKeywords = user.department.toLowerCase().split(/[\s\-–]+/).filter((w: string) => w.length > 2);
     return allEquipments.filter((eq: Equipment) => {
       const eqDept = (eq.department || '').toLowerCase();
@@ -145,9 +146,11 @@ export default function EquipmentList() {
   const handleSaveEdit = async () => {
     if (!editEquip) return;
     setFormSubmitting(true);
+    const data: Partial<Equipment> = { name: editName, specs: editSpecs, department: editDept };
+    if (editStatus === 'Tốt' || editStatus === 'Kém phẩm chất') data.status = editStatus;
     editMutation.mutate({
       code: editEquip.code,
-      data: { name: editName, specs: editSpecs, status: editStatus, department: editDept }
+      data,
     });
   };
 
@@ -192,12 +195,18 @@ export default function EquipmentList() {
     const importFile = async () => {
       try {
         const data = await readWorkbookRows(file);
+        const invalidWorkflowStates = data
+          .map((row, index) => ({ index: index + 2, status: String(row['Trạng thái'] || 'Tốt').trim() }))
+          .filter(({ status }) => !['Tốt', 'Kém phẩm chất'].includes(status));
+        if (invalidWorkflowStates.length > 0) {
+          throw new Error(`Dòng ${invalidWorkflowStates.slice(0, 5).map(({ index }) => index).join(', ')} có trạng thái chỉ được tạo qua hồ sơ sửa chữa/thanh lý.`);
+        }
         const itemsToImport = data.map((row) => ({
           code: String(row['Mã Thiết Bị'] || row['Mã'] || '').trim(),
           name: String(row['Tên Thiết Bị'] || row['Tên'] || 'Không tên').trim(),
           specs: String(row['Cấu hình/Thông số'] || row['Thông số'] || '').trim(),
           department: String(row['Đơn vị sử dụng'] || row['Đơn vị'] || 'Hành chính Tổng hợp').trim(),
-          status: String(row['Trạng thái'] || 'Tốt').trim() as Equipment['status'],
+          status: String(row['Trạng thái'] || 'Tốt').trim() as 'Tốt' | 'Kém phẩm chất',
           condition: row['Phẩm chất (%)'] !== null && row['Phẩm chất (%)'] !== undefined ? Number(row['Phẩm chất (%)']) : 100,
           purchaseYear: row['Năm sử dụng'] ? Number(row['Năm sử dụng']) : Number(row['Năm mua'] || new Date().getFullYear()),
         })).filter((item) => item.code && item.name);
@@ -237,7 +246,7 @@ export default function EquipmentList() {
                 {isLoading ? 'Đang tải...' : `${searched.length} thiết bị`}
                 {searchTerm && ` (lọc từ ${equipments.length})`}
               </p>
-              {user.role !== 'ADMIN' && (
+              {user.role !== 'ADMIN' && !isHcthRole(user.role) && (
                 <span className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
                   <Shield className="w-3 h-3" /> {user.department}
                 </span>
@@ -245,7 +254,7 @@ export default function EquipmentList() {
             </div>
         </div>
         <div className="flex items-center gap-2">
-          {user.role === 'ADMIN' && (
+          {isHcthRole(user.role) && (
             <div className="relative">
               <input
                 type="file"
@@ -265,7 +274,7 @@ export default function EquipmentList() {
           >
             Xuất Excel
           </button>
-          {user.role === 'ADMIN' && (
+          {isHcthRole(user.role) && (
             <button
                 onClick={() => setIsAddModalOpen(true)}
                 className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
@@ -354,12 +363,12 @@ export default function EquipmentList() {
                                     <NavLink to={`/equipment/${item.code}`} className="p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="Xem Lý lịch">
                                         <Eye className="w-4 h-4" />
                                     </NavLink>
-                                    {user.role === 'ADMIN' && (
+                                    {isHcthRole(user.role) && item.status !== 'Thanh lý' && (
                                       <button onClick={() => openEdit(item)} className="p-2 hover:bg-slate-100 rounded-md text-blue-600 transition-colors" title="Sửa">
                                           <Edit className="w-4 h-4" />
                                       </button>
                                     )}
-                                    {user.role === 'ADMIN' && (
+                                    {isHcthRole(user.role) && (
                                       <button onClick={() => handleDelete(item)} className="p-2 hover:bg-red-50 rounded-md text-red-600 transition-colors" title="Xóa">
                                           <Trash2 className="w-4 h-4" />
                                       </button>
@@ -494,11 +503,12 @@ export default function EquipmentList() {
                       <div className="space-y-2">
                          <label className="text-sm font-medium">Tình trạng</label>
                          <select value={editStatus} onChange={e => setEditStatus(e.target.value as Equipment['status'])} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                            {editStatus === 'Đang sửa chữa' && <option value="Đang sửa chữa" disabled>Đang sửa chữa (theo hồ sơ sửa chữa)</option>}
+                            {editStatus === 'Thanh lý' && <option value="Thanh lý" disabled>Thanh lý (theo hồ sơ thanh lý)</option>}
                             <option value="Tốt">Tốt</option>
-                            <option value="Đang sửa chữa">Đang sửa chữa</option>
                             <option value="Kém phẩm chất">Kém phẩm chất</option>
-                            <option value="Thanh lý">Thanh lý</option>
                          </select>
+                         <p className="text-xs text-muted-foreground">Trạng thái sửa chữa và thanh lý chỉ được cập nhật qua hồ sơ nghiệp vụ tương ứng.</p>
                       </div>
                       <div className="space-y-2">
                          <label className="text-sm font-medium">Đơn vị sử dụng</label>

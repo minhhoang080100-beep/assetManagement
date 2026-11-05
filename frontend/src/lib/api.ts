@@ -31,6 +31,10 @@ function handleUnauthorized(res: Response): void {
     // Token hết hạn hoặc không hợp lệ → dispatch event để App.tsx xử lý logout
     localStorage.removeItem('token');
     localStorage.removeItem('user');
+    void fetch(`${BASE_URL}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => undefined);
     window.dispatchEvent(new CustomEvent('auth:logout'));
   }
 }
@@ -68,6 +72,13 @@ const api = {
       body: JSON.stringify(data),
     }),
 
+  patch: <T = unknown, TBody = unknown>(endpoint: string, data: TBody) =>
+    request<T>(endpoint, {
+      method: 'PATCH',
+      headers: getHeaders(true),
+      body: JSON.stringify(data),
+    }),
+
   delete: <T = unknown>(endpoint: string) =>
     request<T>(endpoint, {
       method: 'DELETE',
@@ -99,6 +110,7 @@ const api = {
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ username, password }),
     });
     const data = await res.json();
@@ -106,6 +118,30 @@ const api = {
       throw new Error(data.message || 'Đăng nhập thất bại');
     }
     return data;
+  },
+
+  /** Clear the HttpOnly session used only for protected attachment links. */
+  logout: async (): Promise<void> => {
+    const res = await fetch(`${BASE_URL}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+  },
+
+  /** Restore protected attachment links after a frontend reload/deployment. */
+  refreshAttachmentSession: async (): Promise<void> => {
+    const res = await fetch(`${BASE_URL}/api/auth/attachment-session`, {
+      method: 'POST',
+      headers: getHeaders(),
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      handleUnauthorized(res);
+      throw new Error(`HTTP ${res.status}`);
+    }
   },
 
   /** Helper: get base URL for constructing attachment links */

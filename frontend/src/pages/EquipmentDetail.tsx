@@ -9,6 +9,7 @@ import toast from 'react-hot-toast';
 import QRPrintTemplate from '../components/templates/QRPrintTemplate';
 import HandoverPrintTemplate from '../components/templates/HandoverPrintTemplate';
 import type { AuthUser, Equipment, EquipmentHistoryEvent, Repair } from '../lib/types';
+import { isHcthRole } from '../lib/access';
 
 interface OutletCtx {
   user: AuthUser;
@@ -129,7 +130,7 @@ export default function EquipmentDetail() {
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
-            {user.role === 'ADMIN' && (
+            {isHcthRole(user.role) && (
               <button onClick={() => setShowMaintModal(true)} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Ghi nhận bảo dưỡng định kỳ">
                  <ClipboardList className="mr-2 h-4 w-4" /> Ghi Bảo dưỡng
               </button>

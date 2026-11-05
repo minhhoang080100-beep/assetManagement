@@ -8,7 +8,7 @@ import api from '../lib/api';
 import { DEPARTMENTS } from '../lib/constants';
 import { getRoleName } from '../lib/access';
 import { getErrorMessage } from '../lib/errors';
-import type { AuthUser, UserAccount, UserRole } from '../lib/types';
+import type { ApprovalDelegation, ApprovalScope, AuthUser, UserAccount, UserRole } from '../lib/types';
 
 interface OutletCtx {
   user: AuthUser;
@@ -21,17 +21,46 @@ interface UserFormState {
   department: string;
   password: string;
   isActive: boolean;
+  approvalDelegation?: ApprovalDelegation;
 }
 
-const roleOptions: UserRole[] = ['USER', 'ADMIN', 'DIRECTOR', 'DEPUTY_DIRECTOR', 'MANAGER'];
+const roleOptions: UserRole[] = ['USER', 'HCTH', 'DIRECTOR', 'DEPUTY_DIRECTOR', 'MANAGER', 'ADMIN'];
+const approvalScopes: Array<{ value: ApprovalScope; label: string }> = [
+  { value: 'PROCUREMENT', label: 'Mua sắm' },
+  { value: 'REPAIR', label: 'Sửa chữa' },
+  { value: 'MAINTENANCE', label: 'Bảo dưỡng' },
+  { value: 'DISPOSAL', label: 'Thanh lý tài sản' },
+];
 const emptyForm: UserFormState = {
   username: '',
   fullName: '',
   role: 'USER',
   department: '',
-  password: '123456',
+  password: '',
   isActive: true,
+  approvalDelegation: { isActive: false, reference: '', validFrom: '', validUntil: '', scopes: [] },
 };
+
+function toVietnamDateInput(value?: string): string {
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const getPart = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value || '';
+  return `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+}
+
+function serializeDelegation(delegation?: ApprovalDelegation): ApprovalDelegation | undefined {
+  if (!delegation) return undefined;
+  return {
+    ...delegation,
+    validFrom: toVietnamDateInput(delegation.validFrom) || undefined,
+    validUntil: toVietnamDateInput(delegation.validUntil) || undefined,
+  };
+}
 
 export default function UserManagementPage() {
   const { user } = useOutletContext<OutletCtx>();
@@ -41,7 +70,7 @@ export default function UserManagementPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [resetUser, setResetUser] = useState<UserAccount | null>(null);
-  const [resetPassword, setResetPassword] = useState('123456');
+  const [resetPassword, setResetPassword] = useState('');
   const [form, setForm] = useState<UserFormState>(emptyForm);
 
   const departments = useMemo(
@@ -82,7 +111,7 @@ export default function UserManagementPage() {
       api.put<{ message: string }, { password: string }>(`/api/users/${id}/password`, { password }),
     onSuccess: () => {
       setResetUser(null);
-      setResetPassword('123456');
+      setResetPassword('');
       toast.success('Đã đặt lại mật khẩu');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi đặt lại mật khẩu')),
@@ -128,6 +157,11 @@ export default function UserManagementPage() {
       department: account.department,
       password: '',
       isActive: account.isActive !== false,
+      approvalDelegation: account.approvalDelegation ? {
+        ...account.approvalDelegation,
+        validFrom: toVietnamDateInput(account.approvalDelegation.validFrom),
+        validUntil: toVietnamDateInput(account.approvalDelegation.validUntil),
+      } : { isActive: false, reference: '', validFrom: '', validUntil: '', scopes: [] },
     });
     setIsModalOpen(true);
   };
@@ -138,6 +172,17 @@ export default function UserManagementPage() {
       toast.error('Vui lòng nhập đủ họ tên và phòng ban');
       return;
     }
+    if (form.role === 'DEPUTY_DIRECTOR' && form.approvalDelegation?.isActive) {
+      const delegation = form.approvalDelegation;
+      if (!delegation.reference?.trim() || !delegation.validFrom || !delegation.validUntil || delegation.scopes.length === 0) {
+        toast.error('Vui lòng nhập văn bản, thời hạn và ít nhất một phạm vi ủy quyền.');
+        return;
+      }
+      if (new Date(delegation.validFrom) > new Date(delegation.validUntil)) {
+        toast.error('Ngày bắt đầu ủy quyền không được sau ngày kết thúc.');
+        return;
+      }
+    }
 
     if (editingUser) {
       updateMutation.mutate({
@@ -147,16 +192,21 @@ export default function UserManagementPage() {
           role: form.role,
           department: form.department,
           isActive: form.isActive,
+          approvalDelegation: form.role === 'DEPUTY_DIRECTOR' ? serializeDelegation(form.approvalDelegation) : undefined,
         },
       });
       return;
     }
 
-    if (!form.username.trim() || form.password.length < 6) {
-      toast.error('Tên đăng nhập là bắt buộc và mật khẩu tối thiểu 6 ký tự');
+    if (!form.username.trim() || form.password.length < 8) {
+      toast.error('Tên đăng nhập là bắt buộc và mật khẩu tạm thời tối thiểu 8 ký tự');
       return;
     }
-    createMutation.mutate({ ...form, username: form.username.trim().toLowerCase() });
+    createMutation.mutate({
+      ...form,
+      username: form.username.trim().toLowerCase(),
+      approvalDelegation: form.role === 'DEPUTY_DIRECTOR' ? serializeDelegation(form.approvalDelegation) : undefined,
+    });
   };
 
   const toggleActive = (account: UserAccount) => {
@@ -167,6 +217,7 @@ export default function UserManagementPage() {
         role: account.role,
         department: account.department,
         isActive: account.isActive === false,
+        approvalDelegation: account.approvalDelegation,
       },
     });
   };
@@ -266,7 +317,7 @@ export default function UserManagementPage() {
                   <td className="p-4">
                     <div className="flex justify-end gap-1.5 flex-wrap">
                       <button onClick={() => openEditModal(account)} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">Sửa</button>
-                      <button onClick={() => { setResetUser(account); setResetPassword('123456'); }} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">Reset mật khẩu</button>
+                      <button onClick={() => { setResetUser(account); setResetPassword(''); }} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">Reset mật khẩu</button>
                       <button onClick={() => toggleActive(account)} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">{account.isActive === false ? 'Mở khóa' : 'Khóa'}</button>
                       <button
                         onClick={() => {
@@ -309,7 +360,7 @@ export default function UserManagementPage() {
                 {!editingUser && (
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium">Mật khẩu khởi tạo</label>
-                    <input value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" />
+                    <input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Tối thiểu 8 ký tự; gửi qua kênh an toàn và yêu cầu người dùng đổi sau lần đăng nhập đầu tiên.</p>
                   </div>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -333,6 +384,44 @@ export default function UserManagementPage() {
                     {departments.map((department) => <option key={department} value={department}>{department}</option>)}
                   </select>
                 </div>
+                {form.role === 'DEPUTY_DIRECTOR' && (
+                  <fieldset className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 space-y-3">
+                    <legend className="px-1 text-sm font-semibold text-amber-900">Ủy quyền phê duyệt</legend>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.approvalDelegation?.isActive)}
+                        onChange={(e) => setForm({ ...form, approvalDelegation: { ...(form.approvalDelegation || { scopes: [] }), isActive: e.target.checked } })}
+                      />
+                      Kích hoạt ủy quyền
+                    </label>
+                    <div className="space-y-1"><label htmlFor="delegation-reference" className="text-xs font-medium">Số/văn bản ủy quyền *</label><input id="delegation-reference" value={form.approvalDelegation?.reference || ''} onChange={(e) => setForm({ ...form, approvalDelegation: { ...(form.approvalDelegation || { isActive: false, scopes: [] }), reference: e.target.value } })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" placeholder="VD: 15/UQ-CNT ngày 01/04/2026" /></div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1"><label htmlFor="delegation-from" className="text-xs font-medium">Hiệu lực từ *</label><input id="delegation-from" type="date" value={toVietnamDateInput(form.approvalDelegation?.validFrom)} onChange={(e) => setForm({ ...form, approvalDelegation: { ...(form.approvalDelegation || { isActive: false, scopes: [] }), validFrom: e.target.value } })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /></div>
+                      <div className="space-y-1"><label htmlFor="delegation-until" className="text-xs font-medium">Hiệu lực đến *</label><input id="delegation-until" type="date" value={toVietnamDateInput(form.approvalDelegation?.validUntil)} onChange={(e) => setForm({ ...form, approvalDelegation: { ...(form.approvalDelegation || { isActive: false, scopes: [] }), validUntil: e.target.value } })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /></div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium mb-2">Phạm vi ủy quyền *</p>
+                      <div className="flex flex-wrap gap-3">
+                        {approvalScopes.map((scope) => (
+                          <label key={scope.value} className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={form.approvalDelegation?.scopes.includes(scope.value) || false}
+                              onChange={(e) => {
+                                const current = form.approvalDelegation || { isActive: false, scopes: [] };
+                                const scopes = e.target.checked ? [...current.scopes, scope.value] : current.scopes.filter((item) => item !== scope.value);
+                                setForm({ ...form, approvalDelegation: { ...current, scopes } });
+                              }}
+                            />
+                            {scope.label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-xs text-amber-800">Phó Tổng Giám đốc chỉ thấy nút phê duyệt khi ủy quyền đang hiệu lực và đúng phạm vi.</p>
+                  </fieldset>
+                )}
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
                 <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
@@ -354,11 +443,11 @@ export default function UserManagementPage() {
             </div>
             <div className="p-6 space-y-3">
               <p className="text-sm text-muted-foreground">Tài khoản: <span className="font-medium text-foreground">{resetUser.username}</span></p>
-              <input value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-10 rounded-md border px-3 py-2 text-sm" />
+              <label htmlFor="reset-password" className="block text-sm font-medium">Mật khẩu tạm thời</label><input id="reset-password" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Tối thiểu 8 ký tự; không dùng mật khẩu mặc định dùng chung.</p>
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
               <button onClick={() => setResetUser(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-              <button onClick={() => resetMutation.mutate({ id: resetUser._id, password: resetPassword })} disabled={resetMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
+              <button onClick={() => resetPassword.length >= 8 ? resetMutation.mutate({ id: resetUser._id, password: resetPassword }) : toast.error('Mật khẩu tạm thời phải có ít nhất 8 ký tự.')} disabled={resetMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
             </div>
           </div>
         </div>

@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 
 const disposalRequestSchema = new mongoose.Schema({
+  equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment', index: true },
+  // Present only while a request is pending/approved. The sparse unique index
+  // prevents two active disposal workflows for the same asset.
+  activeEquipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment' },
   equipmentCode: { type: String, required: true, trim: true, index: true },
   equipmentName: { type: String, required: true, trim: true },
   department: { type: String, required: true, trim: true, index: true },
@@ -14,5 +18,10 @@ const disposalRequestSchema = new mongoose.Schema({
   completedDate: { type: Date },
   note: { type: String, trim: true },
 }, { timestamps: true });
+
+disposalRequestSchema.index(
+  { activeEquipmentId: 1 },
+  { unique: true, sparse: true, name: 'unique_active_disposal_per_equipment' },
+);
 
 export default mongoose.model('DisposalRequest', disposalRequestSchema);

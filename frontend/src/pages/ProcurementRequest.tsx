@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { ShoppingCart, X, Printer, Paperclip, FileCheck2, AlertCircle, CalendarClock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useReactToPrint } from 'react-to-print';
@@ -10,8 +10,9 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import api from '../lib/api';
 import ProcurementPrintTemplate from '../components/templates/ProcurementPrintTemplate';
 import ProcurementPlanPrintTemplate from '../components/templates/ProcurementPlanPrintTemplate';
-import { isApproverRole } from '../lib/access';
-import type { AuthUser, Procurement, ProcurementItem, ProcurementPlan, Quotation, UploadResponse } from '../lib/types';
+import ProcurementHandoverPrintTemplate from '../components/templates/ProcurementHandoverPrintTemplate';
+import { canApproveScope, isApproverRole, isHcthRole } from '../lib/access';
+import type { AuthUser, Procurement, ProcurementHandover, ProcurementItem, ProcurementNotice, ProcurementPlan, Quotation, UploadResponse } from '../lib/types';
 import { writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../lib/procurementTimeline';
@@ -28,11 +29,11 @@ interface CreateProcurementPayload {
   title: string;
   reason: string;
   requesterName: string;
-  estimatedCost: number;
   items: ProcurementItem[];
   procurementType: 'Định kỳ' | 'Đột xuất';
   targetYear: number;
   attachment: string;
+  lateReason?: string;
 }
 
 interface ProcurementWorkflowPayload {
@@ -42,14 +43,35 @@ interface ProcurementWorkflowPayload {
   selectedSupplier?: string;
   contractNumber?: string;
   contractAttachment?: string;
+  rejectionReason?: string;
+}
+
+interface ReviseProcurementPayload {
+  title: string;
+  reason: string;
+  requesterName: string;
+  items: ProcurementItem[];
+  attachment: string;
 }
 
 interface ProcurementImportPayload {
-  receiverName?: string;
-  supplier?: string;
+  giverName: string;
+  giverPosition: string;
+  receiverName: string;
+  receiverPosition: string;
+  supplier: string;
+  supplierPhone: string;
+  technicalCondition: string;
+  testResult: 'Đạt';
   accessories?: string;
+  warrantyMonths?: number;
   warrantyUntil?: string;
-  acceptanceNote?: string;
+  usageGuidanceConfirmed: true;
+  receiverCommitmentConfirmed: true;
+  acceptanceNote: string;
+  handoverDate: string;
+  handoverAttachment: string;
+  itemAcceptances: NonNullable<ProcurementHandover['itemAcceptances']>;
 }
 
 interface CreateProcurementPlanPayload {
@@ -59,6 +81,24 @@ interface CreateProcurementPlanPayload {
   targetYear: number;
   sourceProcurements: string[];
   note?: string;
+  budgetSource: string;
+  reviewBasis: string;
+}
+
+interface EditProcurementPlanPayload {
+  title: string;
+  period: string;
+  sourceProcurements: string[];
+  note?: string;
+  budgetSource: string;
+  reviewBasis: string;
+}
+
+interface ProcurementNoticeExtensionPayload {
+  type: 'REQUEST' | 'PLAN';
+  deadline: string;
+  reason: string;
+  attachment: string;
 }
 
 interface OutletCtx {
@@ -67,19 +107,24 @@ interface OutletCtx {
 
 export default function ProcurementRequest() {
   const { user } = useOutletContext<OutletCtx>();
-  const canApprove = isApproverRole(user.role);
+  const isHcth = isHcthRole(user.role);
+  const canApprove = canApproveScope(user, 'PROCUREMENT');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const printRef = useRef(null);
   const planPrintRef = useRef(null);
+  const handoverPrintRef = useRef(null);
   const [selectedProc, setSelectedProc] = useState<Procurement | null>(null);
   const [selectedPlan, setSelectedPlan] = useState<ProcurementPlan | null>(null);
   const [planningProc, setPlanningProc] = useState<Procurement | null>(null);
+  const [rejectingProcurement, setRejectingProcurement] = useState<Procurement | null>(null);
+  const [procurementRejectionReason, setProcurementRejectionReason] = useState('');
+  const [procurementRejectionError, setProcurementRejectionError] = useState('');
+  const [revisingProcurement, setRevisingProcurement] = useState<Procurement | null>(null);
   const [handoverProc, setHandoverProc] = useState<Procurement | null>(null);
-  const [handoverReceiver, setHandoverReceiver] = useState('');
-  const [handoverSupplier, setHandoverSupplier] = useState('');
-  const [handoverAccessories, setHandoverAccessories] = useState('');
-  const [handoverWarrantyUntil, setHandoverWarrantyUntil] = useState('');
-  const [handoverNote, setHandoverNote] = useState('Đã nghiệm thu, bàn giao và hướng dẫn sử dụng theo BM.HCTH.05.03.');
+  const [handoverDraft, setHandoverDraft] = useState<ProcurementHandover | null>(null);
+  const [printedHandover, setPrintedHandover] = useState<{ procurement: Procurement; handover: ProcurementHandover } | null>(null);
+  const [handoverErrors, setHandoverErrors] = useState<string[]>([]);
+  const [handoverUploading, setHandoverUploading] = useState(false);
   const [hcthOpinion, setHcthOpinion] = useState('');
   const [selectedSupplier, setSelectedSupplier] = useState('');
   const [contractNumber, setContractNumber] = useState('');
@@ -89,8 +134,9 @@ export default function ProcurementRequest() {
     { supplier: '', price: 0, attachment: '' },
     { supplier: '', price: 0, attachment: '' },
   ]);
+  const [planningErrors, setPlanningErrors] = useState<string[]>([]);
   const [currentYear] = useState(() => new Date().getFullYear());
-  const [nowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [procurementType, setProcurementType] = useState<'Định kỳ' | 'Đột xuất'>('Đột xuất');
   const [targetYear, setTargetYear] = useState(currentYear);
   const [planTitle, setPlanTitle] = useState('Kế hoạch mua sắm thiết bị');
@@ -98,7 +144,41 @@ export default function ProcurementRequest() {
   const [planType, setPlanType] = useState<'Định kỳ' | 'Đột xuất'>('Định kỳ');
   const [planTargetYear, setPlanTargetYear] = useState(currentYear);
   const [planNote, setPlanNote] = useState('');
+  const [planBudgetSource, setPlanBudgetSource] = useState('Nguồn kinh phí sản xuất kinh doanh');
+  const [planReviewBasis, setPlanReviewBasis] = useState('Hiện trạng thiết bị, kết quả kiểm kê/thanh lý, nhu cầu sử dụng và khả năng cân đối kinh phí.');
+  const [rejectingPlan, setRejectingPlan] = useState<ProcurementPlan | null>(null);
+  const [planRejectionReason, setPlanRejectionReason] = useState('');
+  const [editingProcurementPlan, setEditingProcurementPlan] = useState<ProcurementPlan | null>(null);
+  const [editPlanTitle, setEditPlanTitle] = useState('');
+  const [editPlanPeriod, setEditPlanPeriod] = useState('');
+  const [editPlanBudgetSource, setEditPlanBudgetSource] = useState('');
+  const [editPlanReviewBasis, setEditPlanReviewBasis] = useState('');
+  const [editPlanNote, setEditPlanNote] = useState('');
+  const [editPlanSourceIds, setEditPlanSourceIds] = useState<string[]>([]);
+  const [editPlanErrors, setEditPlanErrors] = useState<string[]>([]);
+  const [latePlan, setLatePlan] = useState<ProcurementPlan | null>(null);
+  const [planLateReason, setPlanLateReason] = useState('');
+  const [annualLateReason, setAnnualLateReason] = useState('');
+  const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [editingNoticeId, setEditingNoticeId] = useState<string | null>(null);
+  const [noticeTitle, setNoticeTitle] = useState(`Thông báo đăng ký nhu cầu mua sắm năm ${currentYear}`);
+  const [noticeContent, setNoticeContent] = useState('Các phòng/đơn vị rà soát hiện trạng và gửi BM.HCTH.05.01 trước ngày 30/01.');
+  const [noticeAttachment, setNoticeAttachment] = useState('');
+  const [noticeIssueDate, setNoticeIssueDate] = useState(new Date().toISOString().slice(0, 10));
+  const [noticeLateReason, setNoticeLateReason] = useState('');
+  const [noticeUploading, setNoticeUploading] = useState(false);
+  const [extensionNotice, setExtensionNotice] = useState<ProcurementNotice | null>(null);
+  const [extensionType, setExtensionType] = useState<'REQUEST' | 'PLAN'>('REQUEST');
+  const [extensionDeadline, setExtensionDeadline] = useState('');
+  const [extensionReason, setExtensionReason] = useState('');
+  const [extensionAttachment, setExtensionAttachment] = useState('');
+  const [extensionErrors, setExtensionErrors] = useState<string[]>([]);
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Form state (react-hook-form + zod)
   const { register, handleSubmit: handleFormSubmit, reset: resetForm, formState: { errors, isSubmitting: formSubmitting } } = useForm<ProcFormData>({
@@ -120,15 +200,25 @@ export default function ProcurementRequest() {
     documentTitle: 'Ke_Hoach_Mua_Sam',
   });
 
+  const handlePrintHandover = useReactToPrint({
+    contentRef: handoverPrintRef,
+    documentTitle: 'Bien_Ban_Nghiem_Thu_Ban_Giao_BM_05_03',
+  });
+
   const { data: procurements = [], isLoading } = useQuery({
     queryKey: ['procurements'],
     queryFn: () => api.get<Procurement[]>('/api/procurements')
   });
 
+  const { data: procurementNotices = [] } = useQuery({
+    queryKey: ['procurement-notices'],
+    queryFn: () => api.get<ProcurementNotice[]>('/api/procurement-notices'),
+  });
+
   const { data: procurementPlans = [] } = useQuery({
     queryKey: ['procurement-plans'],
     queryFn: () => api.get<ProcurementPlan[]>('/api/procurement-plans'),
-    enabled: user.role === 'ADMIN' || canApprove,
+    enabled: isHcth || isApproverRole(user.role),
   });
 
   const addItemRow = () => {
@@ -176,9 +266,26 @@ export default function ProcurementRequest() {
       setFormItems([{ name: '', unit: 'Cái', quantity: 1, specs: '', estimatedPrice: 0 }]);
       setProcurementType('Đột xuất');
       setTargetYear(currentYear);
+      setAnnualLateReason('');
       toast.success('Đã gửi phiếu đề nghị mua sắm thành công!');
     },
     onError: () => toast.error('Lỗi gửi phiếu.')
+  });
+
+  const reviseMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: ReviseProcurementPayload }) => (
+      api.patch<Procurement, ReviseProcurementPayload>(`/api/procurements/${id}/revise`, payload)
+    ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['procurements'] });
+      setIsModalOpen(false);
+      setRevisingProcurement(null);
+      resetForm();
+      setFormAttachment('');
+      setFormItems([{ name: '', unit: 'Cái', quantity: 1, specs: '', estimatedPrice: 0 }]);
+      toast.success('Đã điều chỉnh và gửi lại phiếu cho HCTH thẩm định.');
+    },
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Không thể gửi lại phiếu.')),
   });
 
   const onSubmitProc = (data: ProcFormData) => {
@@ -186,15 +293,34 @@ export default function ProcurementRequest() {
       .filter(i => i.name)
       .map((item) => ({ ...item, unit: item.unit || 'Cái', specs: item.specs || '' }));
     if (validItems.length === 0) return toast.error('Vui lòng nhập ít nhất 1 mặt hàng cần mua');
-    addMutation.mutate({
+    if (validItems.some((item) => item.quantity <= 0 || item.estimatedPrice < 0)) {
+      return toast.error('Số lượng phải lớn hơn 0 và đơn giá không được âm.');
+    }
+    const normalizedYear = normalizeProcurementYear(targetYear);
+    const annualNotice = procurementNotices.find((notice) => notice.targetYear === normalizedYear && notice.status === 'Đã ban hành');
+    const requestDeadline = annualNotice?.requestExtension?.deadline
+      ? new Date(annualNotice.requestExtension.deadline)
+      : getAnnualProcurementDeadlines(normalizedYear).requestDeadline;
+    if (procurementType === 'Định kỳ' && nowMs > requestDeadline.getTime()) {
+      if (!isHcth) return toast.error(`Đã quá hạn gửi BM.05.01 (${requestDeadline.toLocaleDateString('vi-VN')}). Liên hệ HCTH để xử lý.`);
+      if (!annualLateReason.trim()) return toast.error('Nhập lý do gửi phiếu định kỳ muộn hạn.');
+    }
+    const commonPayload = {
       title: data.title,
       requesterName: data.requesterName,
       reason: data.reason,
-      estimatedCost: totalCost,
       items: validItems,
-      procurementType,
-      targetYear: normalizeProcurementYear(targetYear),
       attachment: formAttachment,
+    } satisfies ReviseProcurementPayload;
+    if (revisingProcurement) {
+      reviseMutation.mutate({ id: revisingProcurement._id, payload: commonPayload });
+      return;
+    }
+    addMutation.mutate({
+      ...commonPayload,
+      procurementType,
+      targetYear: normalizedYear,
+      lateReason: procurementType === 'Định kỳ' && nowMs > requestDeadline.getTime() ? annualLateReason.trim() : undefined,
     } satisfies CreateProcurementPayload);
   };
 
@@ -203,13 +329,67 @@ export default function ProcurementRequest() {
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['procurements'] });
       setPlanningProc(null);
+      setRejectingProcurement(null);
+      setProcurementRejectionReason('');
+      setProcurementRejectionError('');
       toast.success(`Đã cập nhật trạng thái → ${variables.data.status}`);
     },
-    onError: () => toast.error('Lỗi cập nhật.')
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi cập nhật.')),
   });
 
   const handleUpdateStatus = async (proc: Procurement, newStatus: Procurement['status']) => {
     updateStatusMutation.mutate({ id: proc._id, data: { status: newStatus } });
+  };
+
+  const submitProcurementRejection = () => {
+    if (!rejectingProcurement) return;
+    const reason = procurementRejectionReason.trim();
+    if (!reason) {
+      setProcurementRejectionError('Nhập lý do và yêu cầu điều chỉnh.');
+      return;
+    }
+    setProcurementRejectionError('');
+    updateStatusMutation.mutate({
+      id: rejectingProcurement._id,
+      data: { status: 'Từ chối', rejectionReason: reason },
+    });
+  };
+
+  const closeProcurementForm = () => {
+    setIsModalOpen(false);
+    setRevisingProcurement(null);
+    resetForm();
+    setFormAttachment('');
+    setFormItems([{ name: '', unit: 'Cái', quantity: 1, specs: '', estimatedPrice: 0 }]);
+    setProcurementType('Đột xuất');
+    setTargetYear(currentYear);
+    setAnnualLateReason('');
+  };
+
+  const openCreateProcurement = () => {
+    closeProcurementForm();
+    setIsModalOpen(true);
+  };
+
+  const openReviseProcurement = (procurement: Procurement) => {
+    setRevisingProcurement(procurement);
+    resetForm({
+      title: procurement.title,
+      requesterName: procurement.requesterName || '',
+      reason: procurement.reason,
+    });
+    setFormItems(procurement.items.map((item) => ({
+      name: item.name,
+      unit: item.unit || 'Cái',
+      quantity: item.quantity,
+      specs: item.specs || '',
+      estimatedPrice: item.estimatedPrice,
+    })));
+    setFormAttachment(procurement.attachment || '');
+    setProcurementType('Đột xuất');
+    setTargetYear(procurement.targetYear || currentYear);
+    setAnnualLateReason('');
+    setIsModalOpen(true);
   };
 
   const createPlanMutation = useMutation({
@@ -221,15 +401,146 @@ export default function ProcurementRequest() {
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi lập kế hoạch mua sắm.'))
   });
 
-  const planStatusMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: ProcurementPlan['status'] }) => api.put<ProcurementPlan, { status: ProcurementPlan['status'] }>(`/api/procurement-plans/${id}`, { status }),
+  const editPlanMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: EditProcurementPlanPayload }) => api.patch<ProcurementPlan, EditProcurementPlanPayload>(`/api/procurement-plans/${id}`, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['procurement-plans'] });
       queryClient.invalidateQueries({ queryKey: ['procurements'] });
+      setEditingProcurementPlan(null);
+      setEditPlanErrors([]);
+      toast.success('Đã lưu nội dung điều chỉnh; kế hoạch trở lại trạng thái Đang lập');
+    },
+    onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi điều chỉnh kế hoạch mua sắm.')),
+  });
+
+  const createNoticeMutation = useMutation({
+    mutationFn: (payload: { targetYear: number; title: string; content: string; attachment: string }) => api.post<ProcurementNotice, typeof payload>('/api/procurement-notices', payload),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['procurement-notices'] }); setShowNoticeModal(false); toast.success('Đã lưu dự thảo thông báo'); },
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi lưu thông báo')),
+  });
+
+  const editNoticeMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: { title: string; content: string; attachment: string } }) => api.patch<ProcurementNotice, typeof payload>(`/api/procurement-notices/${id}`, payload),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['procurement-notices'] }); setShowNoticeModal(false); setEditingNoticeId(null); toast.success('Đã cập nhật dự thảo thông báo'); },
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi cập nhật dự thảo thông báo')),
+  });
+
+  const extendNoticeMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: ProcurementNoticeExtensionPayload }) => api.patch<ProcurementNotice, ProcurementNoticeExtensionPayload>(`/api/procurement-notices/${id}/extension`, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['procurement-notices'] });
+      setExtensionNotice(null);
+      setExtensionErrors([]);
+      toast.success('Đã ghi nhận gia hạn chính thức');
+    },
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi gia hạn thời hạn')),
+  });
+
+  const issueNoticeMutation = useMutation({
+    mutationFn: ({ id, issueDate, lateReason }: { id: string; issueDate: string; lateReason?: string }) => api.put<ProcurementNotice, { issueDate: string; lateReason?: string }>(`/api/procurement-notices/${id}/issue`, { issueDate, lateReason }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['procurement-notices'] }); setNoticeLateReason(''); toast.success('Đã ban hành thông báo nhu cầu'); },
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi ban hành thông báo')),
+  });
+
+  const planStatusMutation = useMutation({
+    mutationFn: ({ id, status, rejectionReason, lateReason }: { id: string; status: ProcurementPlan['status']; rejectionReason?: string; lateReason?: string }) => api.put<ProcurementPlan, { status: ProcurementPlan['status']; rejectionReason?: string; lateReason?: string }>(`/api/procurement-plans/${id}`, { status, rejectionReason, lateReason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['procurement-plans'] });
+      queryClient.invalidateQueries({ queryKey: ['procurements'] });
+      setRejectingPlan(null);
+      setPlanRejectionReason('');
+      setLatePlan(null);
+      setPlanLateReason('');
       toast.success('Đã cập nhật kế hoạch mua sắm');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi cập nhật kế hoạch mua sắm.'))
   });
+
+  const openEditProcurementPlan = (plan: ProcurementPlan) => {
+    setEditingProcurementPlan(plan);
+    setEditPlanTitle(plan.title);
+    setEditPlanPeriod(plan.period);
+    setEditPlanBudgetSource(plan.budgetSource || '');
+    setEditPlanReviewBasis(plan.reviewBasis || '');
+    setEditPlanNote(plan.note || '');
+    setEditPlanSourceIds(plan.sourceProcurements.map(String));
+    setEditPlanErrors([]);
+  };
+
+  const getEditablePlanSources = (plan: ProcurementPlan) => procurements.filter((procurement) => {
+    if (procurement.status !== 'Đã lập kế hoạch') return false;
+    if (procurement.procurementPlanId && String(procurement.procurementPlanId) !== plan._id) return false;
+    if (procurement.procurementType !== plan.planType) return false;
+    return !isAnnualProcurement(plan.planType) || (procurement.targetYear || currentYear) === (plan.targetYear || currentYear);
+  });
+
+  const submitEditProcurementPlan = () => {
+    if (!editingProcurementPlan) return;
+    const validation: string[] = [];
+    if (!editPlanTitle.trim()) validation.push('Nhập tên kế hoạch.');
+    if (!editPlanPeriod.trim()) validation.push('Nhập kỳ kế hoạch.');
+    if (!editPlanBudgetSource.trim()) validation.push('Nhập nguồn kinh phí.');
+    if (!editPlanReviewBasis.trim()) validation.push('Nhập căn cứ rà soát.');
+    if (editPlanSourceIds.length === 0) validation.push('Chọn ít nhất một phiếu đề nghị nguồn.');
+    setEditPlanErrors(validation);
+    if (validation.length > 0) return;
+    editPlanMutation.mutate({
+      id: editingProcurementPlan._id,
+      payload: {
+        title: editPlanTitle.trim(),
+        period: editPlanPeriod.trim(),
+        sourceProcurements: editPlanSourceIds,
+        budgetSource: editPlanBudgetSource.trim(),
+        reviewBasis: editPlanReviewBasis.trim(),
+        note: editPlanNote.trim() || undefined,
+      },
+    });
+  };
+
+  const openCreateNotice = () => {
+    setEditingNoticeId(null);
+    setNoticeTitle(`Thông báo đăng ký nhu cầu mua sắm năm ${currentYear}`);
+    setNoticeContent('Các phòng/đơn vị rà soát hiện trạng và gửi BM.HCTH.05.01 trước ngày 30/01.');
+    setNoticeAttachment('');
+    setShowNoticeModal(true);
+  };
+
+  const openEditNotice = (notice: ProcurementNotice) => {
+    setEditingNoticeId(notice._id);
+    setNoticeTitle(notice.title);
+    setNoticeContent(notice.content);
+    setNoticeAttachment(notice.attachment);
+    setShowNoticeModal(true);
+  };
+
+  const openNoticeExtension = (notice: ProcurementNotice, type: 'REQUEST' | 'PLAN') => {
+    setExtensionNotice(notice);
+    setExtensionType(type);
+    setExtensionDeadline('');
+    setExtensionReason('');
+    setExtensionAttachment('');
+    setExtensionErrors([]);
+  };
+
+  const submitNoticeExtension = () => {
+    if (!extensionNotice) return;
+    const validation: string[] = [];
+    if (!extensionDeadline) validation.push('Chọn thời hạn gia hạn mới.');
+    if (!extensionReason.trim()) validation.push('Nhập lý do gia hạn.');
+    if (!extensionAttachment) validation.push('Tải văn bản gia hạn đã ký.');
+    const newDeadline = extensionDeadline ? new Date(`${extensionDeadline}T16:59:59.999Z`) : null;
+    const currentDeadlineValue = extensionType === 'REQUEST'
+      ? extensionNotice.requestExtension?.deadline || extensionNotice.requestDeadline
+      : extensionNotice.planExtension?.deadline || extensionNotice.planDeadline;
+    if (newDeadline && newDeadline.getTime() <= new Date(currentDeadlineValue).getTime()) validation.push('Hạn mới phải sau hạn đang có hiệu lực.');
+    if (newDeadline && newDeadline.getTime() <= nowMs) validation.push('Hạn mới phải ở tương lai.');
+    setExtensionErrors(validation);
+    if (validation.length > 0 || !newDeadline) return;
+    extendNoticeMutation.mutate({
+      id: extensionNotice._id,
+      payload: { type: extensionType, deadline: newDeadline.toISOString(), reason: extensionReason.trim(), attachment: extensionAttachment },
+    });
+  };
 
   const openPlanning = (proc: Procurement) => {
     setPlanningProc(proc);
@@ -237,6 +548,7 @@ export default function ProcurementRequest() {
     setSelectedSupplier(proc.selectedSupplier || '');
     setContractNumber(proc.contractNumber || '');
     setContractAttachment(proc.contractAttachment || '');
+    setPlanningErrors([]);
     setQuotations(proc.quotations?.length ? proc.quotations : [
       { supplier: '', price: 0, attachment: '' },
       { supplier: '', price: 0, attachment: '' },
@@ -246,14 +558,35 @@ export default function ProcurementRequest() {
 
   const submitPlanning = () => {
     if (!planningProc) return;
+    const cleanQuotes = quotations
+      .map((quote) => ({ ...quote, supplier: quote.supplier.trim() }))
+      .filter((quote) => quote.supplier || quote.price > 0 || quote.attachment);
+    const errors: string[] = [];
+    if (!hcthOpinion.trim()) errors.push('Nhập ý kiến HCTH và kết quả rà soát.');
+    if (planningProc.estimatedCost < 20_000_000) {
+      if (cleanQuotes.length < 3) errors.push('Cần ít nhất 03 báo giá hợp lệ.');
+      if (cleanQuotes.some((quote) => !quote.supplier || quote.price <= 0 || !quote.attachment)) {
+        errors.push('Mỗi báo giá phải có nhà cung cấp, giá và file đính kèm.');
+      }
+      const suppliers = cleanQuotes.map((quote) => quote.supplier.toLocaleLowerCase('vi-VN'));
+      if (new Set(suppliers).size !== suppliers.length) errors.push('Các báo giá phải từ các nhà cung cấp khác nhau.');
+      if (!cleanQuotes.some((quote) => quote.supplier.toLocaleLowerCase('vi-VN') === selectedSupplier.trim().toLocaleLowerCase('vi-VN'))) {
+        errors.push('Nhà cung cấp được chọn phải nằm trong danh sách báo giá.');
+      }
+    } else {
+      if (!selectedSupplier.trim()) errors.push('Nhập nhà cung cấp được lựa chọn.');
+      if (!contractNumber.trim() || !contractAttachment) errors.push('Từ 20 triệu đồng phải có cả số hợp đồng và file hợp đồng.');
+    }
+    setPlanningErrors(errors);
+    if (errors.length > 0) return;
     updateStatusMutation.mutate({
       id: planningProc._id,
       data: {
         status: 'Đã lập kế hoạch',
         hcthOpinion,
-        quotations: quotations.filter((q) => q.supplier && q.price > 0),
-        selectedSupplier,
-        contractNumber,
+        quotations: cleanQuotes,
+        selectedSupplier: selectedSupplier.trim(),
+        contractNumber: contractNumber.trim(),
         contractAttachment,
       },
     });
@@ -262,10 +595,16 @@ export default function ProcurementRequest() {
   const importMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: ProcurementImportPayload }) =>
       api.post<{ message: string }, ProcurementImportPayload>(`/api/procurements/${id}/import`, data),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['procurements'] });
       queryClient.invalidateQueries({ queryKey: ['equipments'] });
+      if (handoverProc) {
+        setPrintedHandover({ procurement: handoverProc, handover: variables.data });
+        setTimeout(() => handlePrintHandover(), 150);
+      }
       setHandoverProc(null);
+      setHandoverDraft(null);
+      setHandoverErrors([]);
       toast.success(data.message || 'Đã nhập kho thành công!');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi khi nhập kho.'))
@@ -273,23 +612,76 @@ export default function ProcurementRequest() {
 
   const openHandover = (proc: Procurement) => {
     setHandoverProc(proc);
-    setHandoverReceiver(proc.requesterName || proc.department);
-    setHandoverSupplier(proc.selectedSupplier || '');
-    setHandoverAccessories('');
-    setHandoverWarrantyUntil('');
-    setHandoverNote('Đã nghiệm thu, bàn giao và hướng dẫn sử dụng theo BM.HCTH.05.03.');
+    setHandoverErrors([]);
+    setHandoverDraft({
+      giverName: user.fullName,
+      giverPosition: 'Cán bộ Phòng HCTH',
+      receiverName: proc.requesterName || '',
+      receiverPosition: '',
+      supplier: proc.selectedSupplier || '',
+      supplierPhone: '',
+      technicalCondition: 'Mới 100%, nguyên vẹn, đúng thông số',
+      testResult: 'Đạt',
+      accessories: '',
+      warrantyMonths: 12,
+      warrantyUntil: '',
+      usageGuidanceConfirmed: false,
+      receiverCommitmentConfirmed: false,
+      acceptanceNote: 'Thiết bị đã được kiểm tra đủ số lượng, đúng chủng loại và vận hành bình thường.',
+      handoverDate: new Date().toISOString().slice(0, 10),
+      handoverAttachment: '',
+      itemAcceptances: proc.items.map((item) => ({
+        itemId: item._id || '',
+        acceptedQuantity: item.quantity,
+        condition: 'Mới, nguyên vẹn, đúng thông số',
+        serialNumbers: [],
+      })),
+    });
   };
 
   const submitHandover = () => {
-    if (!handoverProc) return;
+    if (!handoverProc || !handoverDraft) return;
+    const requiredText: Array<[keyof ProcurementHandover, string]> = [
+      ['giverName', 'Nhập họ tên bên giao.'],
+      ['giverPosition', 'Nhập chức vụ bên giao.'],
+      ['receiverName', 'Nhập họ tên bên nhận.'],
+      ['receiverPosition', 'Nhập chức vụ bên nhận.'],
+      ['supplier', 'Nhập nhà cung cấp.'],
+      ['supplierPhone', 'Nhập số điện thoại nhà cung cấp/bảo hành.'],
+      ['technicalCondition', 'Ghi tình trạng kỹ thuật.'],
+      ['acceptanceNote', 'Ghi kết luận nghiệm thu.'],
+      ['handoverDate', 'Chọn ngày bàn giao.'],
+      ['handoverAttachment', 'Tải biên bản BM.05.03 đã ký.'],
+    ];
+    const errors = requiredText.filter(([key]) => !String(handoverDraft[key] || '').trim()).map(([, message]) => message);
+    if (!handoverDraft.warrantyMonths && !handoverDraft.warrantyUntil) errors.push('Nhập số tháng hoặc ngày kết thúc bảo hành.');
+    if (!handoverDraft.usageGuidanceConfirmed) errors.push('Xác nhận đã hướng dẫn vận hành.');
+    if (!handoverDraft.receiverCommitmentConfirmed) errors.push('Xác nhận bên nhận đã đồng ý cam kết sử dụng.');
+    if ((handoverDraft.itemAcceptances || []).some((item, index) => !item.itemId || item.acceptedQuantity !== handoverProc.items[index]?.quantity || !item.condition.trim())) {
+      errors.push('Mỗi hạng mục phải có đủ mã dòng, số lượng nghiệm thu và tình trạng.');
+    }
+    setHandoverErrors(errors);
+    if (errors.length > 0) return;
     importMutation.mutate({
       id: handoverProc._id,
       data: {
-        receiverName: handoverReceiver,
-        supplier: handoverSupplier,
-        accessories: handoverAccessories,
-        warrantyUntil: handoverWarrantyUntil ? new Date(handoverWarrantyUntil).toISOString() : '',
-        acceptanceNote: handoverNote,
+        giverName: handoverDraft.giverName!,
+        giverPosition: handoverDraft.giverPosition!,
+        receiverName: handoverDraft.receiverName!,
+        receiverPosition: handoverDraft.receiverPosition!,
+        supplier: handoverDraft.supplier!,
+        supplierPhone: handoverDraft.supplierPhone!,
+        technicalCondition: handoverDraft.technicalCondition!,
+        testResult: 'Đạt',
+        accessories: handoverDraft.accessories,
+        warrantyMonths: handoverDraft.warrantyMonths,
+        warrantyUntil: handoverDraft.warrantyUntil ? new Date(handoverDraft.warrantyUntil).toISOString() : undefined,
+        usageGuidanceConfirmed: true,
+        receiverCommitmentConfirmed: true,
+        acceptanceNote: handoverDraft.acceptanceNote!,
+        handoverDate: new Date(handoverDraft.handoverDate!).toISOString(),
+        handoverAttachment: handoverDraft.handoverAttachment!,
+        itemAcceptances: handoverDraft.itemAcceptances!,
       },
     });
   };
@@ -297,7 +689,26 @@ export default function ProcurementRequest() {
   const formatCurrency = (n: number) => n.toLocaleString('vi-VN');
   const formatDate = (d: string) => d ? new Date(d).toLocaleDateString('vi-VN') : '';
   const formatDateObj = (d: Date) => d.toLocaleDateString('vi-VN');
+  const submitPlanForApproval = (plan: ProcurementPlan) => {
+    if (!isAnnualProcurement(plan.planType)) {
+      planStatusMutation.mutate({ id: plan._id, status: 'Chờ duyệt' });
+      return;
+    }
+    const year = plan.targetYear || currentYear;
+    const notice = procurementNotices.find((item) => item.targetYear === year && item.status === 'Đã ban hành');
+    const deadline = notice?.planExtension?.deadline ? new Date(notice.planExtension.deadline) : getAnnualProcurementDeadlines(year).planDeadline;
+    if (nowMs > deadline.getTime()) {
+      setLatePlan(plan);
+      setPlanLateReason('');
+      return;
+    }
+    planStatusMutation.mutate({ id: plan._id, status: 'Chờ duyệt' });
+  };
   const annualDeadlines = getAnnualProcurementDeadlines(currentYear);
+  const currentNotice = procurementNotices.find((notice) => notice.targetYear === currentYear);
+  const effectiveNoticeDeadline = currentNotice?.noticeDeadline ? new Date(currentNotice.noticeDeadline) : annualDeadlines.noticeDeadline;
+  const effectiveRequestDeadline = currentNotice?.requestExtension?.deadline ? new Date(currentNotice.requestExtension.deadline) : annualDeadlines.requestDeadline;
+  const effectivePlanDeadline = currentNotice?.planExtension?.deadline ? new Date(currentNotice.planExtension.deadline) : annualDeadlines.planDeadline;
   const annualRequests = procurements.filter((proc) => isAnnualProcurement(proc.procurementType) && (proc.targetYear || currentYear) === currentYear);
   const annualWaiting = annualRequests.filter((proc) => proc.status === 'Chờ duyệt').length;
   const annualPlanned = annualRequests.filter((proc) => proc.status === 'Đã lập kế hoạch').length;
@@ -333,6 +744,9 @@ export default function ProcurementRequest() {
       'Lý do': proc.reason,
       'Ngày đề nghị': formatDate(proc.requestedDate),
       'Trạng thái': proc.status,
+      'Lý do từ chối': proc.rejectionReason || '',
+      'Người từ chối': proc.rejectedBy || '',
+      'Ngày từ chối': proc.rejectedDate ? formatDate(proc.rejectedDate) : '',
       'Dự toán (VNĐ)': proc.estimatedCost,
       'Số hạng mục': proc.items?.length || 0,
       'Hạng mục': (proc.items || []).map((item) => `${item.name} (${item.unit || 'Cái'} x${item.quantity})`).join('; '),
@@ -362,7 +776,7 @@ export default function ProcurementRequest() {
             Xuất Excel
           </button>
           <button
-              onClick={() => setIsModalOpen(true)}
+              onClick={openCreateProcurement}
               className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-purple-600 text-white hover:bg-purple-700 h-10 px-4 py-2 shadow-sm transition-colors"
           >
             <ShoppingCart className="mr-2 h-4 w-4" /> Tạo Phiếu Đề nghị
@@ -370,18 +784,30 @@ export default function ProcurementRequest() {
         </div>
       </div>
 
+      {user.role === 'DEPUTY_DIRECTOR' && !canApprove && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          Tài khoản Phó Tổng Giám đốc chưa có ủy quyền mua sắm còn hiệu lực, vì vậy các nút phê duyệt được ẩn.
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-3">
-        <div className={`border rounded-lg p-4 ${getDeadlineStyle(annualDeadlines.noticeDeadline, nowMs > annualDeadlines.noticeDeadline.getTime())}`}>
+        <div className={`border rounded-lg p-4 ${getDeadlineStyle(effectiveNoticeDeadline, currentNotice?.status === 'Đã ban hành')}`}>
           <div className="flex items-center gap-2 text-sm font-semibold"><CalendarClock className="w-4 h-4" /> Thông báo nhu cầu</div>
-          <p className="text-xs mt-1">Trước {formatDateObj(annualDeadlines.noticeDeadline)}</p>
+          <p className="text-xs mt-1">Hạn {formatDateObj(effectiveNoticeDeadline)} • {currentNotice?.status || 'Chưa lập'}</p>
+          {currentNotice?.issuedAt && <p className="text-xs mt-1">Đã ban hành {formatDate(currentNotice.documentIssueDate || currentNotice.issuedAt)} bởi {currentNotice.issuedBy}</p>}
+          {isHcth && !currentNotice && <button onClick={openCreateNotice} className="mt-2 text-xs font-medium underline">Lập thông báo</button>}
+          {isHcth && currentNotice?.status === 'Nháp' && <div className="mt-2 space-y-2"><button onClick={() => openEditNotice(currentNotice)} className="text-xs font-medium underline">Sửa dự thảo</button><label htmlFor="notice-issue-date" className="block text-xs font-medium">Ngày ban hành</label><input id="notice-issue-date" type="date" value={noticeIssueDate} onChange={e => setNoticeIssueDate(e.target.value)} className="w-full border rounded px-2 py-1 text-xs" />{(nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime()) && <label className="block text-xs font-medium">Lý do ban hành muộn *<textarea value={noticeLateReason} onChange={e => setNoticeLateReason(e.target.value)} className="w-full border rounded px-2 py-1 text-xs mt-1" /></label>}<button onClick={() => { const late = nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime(); if (late && !noticeLateReason.trim()) return toast.error('Nhập lý do ban hành muộn.'); issueNoticeMutation.mutate({ id: currentNotice._id, issueDate: new Date(noticeIssueDate).toISOString(), lateReason: late ? noticeLateReason.trim() : undefined }); }} disabled={issueNoticeMutation.isPending} className="text-xs font-medium underline disabled:opacity-50">{issueNoticeMutation.isPending ? 'Đang ban hành...' : 'Ban hành thông báo'}</button></div>}
+          {isHcth && currentNotice?.status === 'Đã ban hành' && <div className="mt-2 flex flex-wrap gap-2"><button onClick={() => openNoticeExtension(currentNotice, 'REQUEST')} className="text-xs font-medium underline">Gia hạn nhận phiếu</button><button onClick={() => openNoticeExtension(currentNotice, 'PLAN')} className="text-xs font-medium underline">Gia hạn trình kế hoạch</button></div>}
         </div>
-        <div className={`border rounded-lg p-4 ${getDeadlineStyle(annualDeadlines.requestDeadline, annualRequests.length > 0 && annualWaiting === 0)}`}>
+        <div className={`border rounded-lg p-4 ${getDeadlineStyle(effectiveRequestDeadline, annualRequests.length > 0 && annualWaiting === 0)}`}>
           <div className="text-sm font-semibold">ĐVSD gửi BM.05.01</div>
-          <p className="text-xs mt-1">Hạn {formatDateObj(annualDeadlines.requestDeadline)} • {annualRequests.length} phiếu năm {currentYear}</p>
+          <p className="text-xs mt-1">Hạn {formatDateObj(effectiveRequestDeadline)} • {annualRequests.length} phiếu năm {currentYear}</p>
+          {currentNotice?.requestExtension && <p className="text-xs mt-1">Gia hạn: {currentNotice.requestExtension.reason}</p>}
         </div>
-        <div className={`border rounded-lg p-4 ${getDeadlineStyle(annualDeadlines.planDeadline, annualApprovedPlans > 0)}`}>
+        <div className={`border rounded-lg p-4 ${getDeadlineStyle(effectivePlanDeadline, annualApprovedPlans > 0)}`}>
           <div className="text-sm font-semibold">HCTH trình BM.05.02</div>
-          <p className="text-xs mt-1">Hạn {formatDateObj(annualDeadlines.planDeadline)} • {annualPlanned} phiếu chờ tổng hợp</p>
+          <p className="text-xs mt-1">Hạn {formatDateObj(effectivePlanDeadline)} • {annualPlanned} phiếu chờ tổng hợp</p>
+          {currentNotice?.planExtension && <p className="text-xs mt-1">Gia hạn: {currentNotice.planExtension.reason}</p>}
         </div>
         <div className="border rounded-lg p-4 bg-white">
           <div className="text-sm font-semibold text-slate-800">Kế hoạch năm {currentYear}</div>
@@ -415,6 +841,13 @@ export default function ProcurementRequest() {
                    <p className="text-sm"><span className="font-medium">Lý do:</span> {proc.reason}</p>
                    <p className="text-sm mt-2"><span className="font-medium">Dự toán:</span> {formatCurrency(proc.estimatedCost)} VNĐ</p>
                 </div>
+                 {proc.rejectionReason && (
+                   <div role={proc.status === 'Từ chối' ? 'alert' : 'status'} className={`rounded-md border p-3 text-sm ${proc.status === 'Từ chối' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                     <p className="font-semibold">{proc.status === 'Từ chối' ? 'Lý do từ chối' : 'Ý kiến từ chối gần nhất'}</p>
+                     <p className="mt-1 whitespace-pre-wrap">{proc.rejectionReason}</p>
+                     {(proc.rejectedBy || proc.rejectedDate) && <p className="mt-1 text-xs opacity-80">{proc.rejectedBy ? `Người từ chối: ${proc.rejectedBy}` : ''}{proc.rejectedDate ? ` • ${formatDate(proc.rejectedDate)}` : ''}</p>}
+                   </div>
+                 )}
                 {proc.items && proc.items.length > 0 && (
                   <div className="text-xs text-muted-foreground">
                     {proc.items.map((item, i: number) => (
@@ -427,32 +860,41 @@ export default function ProcurementRequest() {
                 <div className="flex justify-between items-center gap-2 flex-wrap">
                   {/* Approval workflow buttons */}
                   <div className="flex gap-1.5 flex-wrap">
-                    {user.role === 'ADMIN' && proc.status === 'Chờ duyệt' && (
+                    {isHcth && proc.status === 'Chờ duyệt' && (
                       <button onClick={() => openPlanning(proc)} className="text-xs font-medium bg-cyan-100 text-cyan-700 hover:bg-cyan-200 px-2.5 py-1.5 rounded-md transition-colors">
                         + Lập Kế hoạch
                       </button>
                     )}
-                    {canApprove && proc.status === 'Đã lập kế hoạch' && (
+                    {canApprove && proc.procurementType !== 'Định kỳ' && !proc.procurementPlanId && proc.status === 'Đã lập kế hoạch' && (
                       <>
                         <button onClick={() => handleUpdateStatus(proc, 'TGĐ phê duyệt')} className="text-xs font-medium bg-blue-100 text-blue-700 hover:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors">
                           ✓ Phê duyệt
                         </button>
-                        <button onClick={() => handleUpdateStatus(proc, 'Từ chối')} className="text-xs font-medium bg-red-100 text-red-700 hover:bg-red-200 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button onClick={() => { setRejectingProcurement(proc); setProcurementRejectionReason(''); setProcurementRejectionError(''); }} className="text-xs font-medium bg-red-100 text-red-700 hover:bg-red-200 px-2.5 py-1.5 rounded-md transition-colors">
                           ✕ Từ chối
                         </button>
                       </>
                     )}
-                    {user.role === 'ADMIN' && proc.status === 'TGĐ phê duyệt' && (
+                    {proc.status === 'Từ chối'
+                      && proc.procurementType !== 'Định kỳ'
+                      && !proc.procurementPlanId
+                      && proc.department === user.department
+                      && ['USER', 'MANAGER', 'HCTH'].includes(user.role) && (
+                      <button onClick={() => openReviseProcurement(proc)} className="text-xs font-medium bg-amber-100 text-amber-800 hover:bg-amber-200 px-2.5 py-1.5 rounded-md transition-colors">
+                        Điều chỉnh &amp; gửi lại
+                      </button>
+                    )}
+                    {isHcth && proc.status === 'TGĐ phê duyệt' && (
                       <button onClick={() => handleUpdateStatus(proc, 'Đang thực hiện')} className="text-xs font-medium bg-orange-100 text-orange-700 hover:bg-orange-200 px-2.5 py-1.5 rounded-md transition-colors">
                         → Tiến hành Mua sắm
                       </button>
                     )}
-                    {user.role === 'ADMIN' && proc.status === 'Đang thực hiện' && (
+                    {isHcth && proc.status === 'Đang thực hiện' && (
                       <button onClick={() => handleUpdateStatus(proc, 'Hoàn tất')} className="text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1.5 rounded-md transition-colors">
                         → Hoàn tất mua sắm
                       </button>
                     )}
-                      {user.role === 'ADMIN' && proc.status === 'Hoàn tất' && (
+                      {isHcth && proc.status === 'Hoàn tất' && (
                         <button onClick={() => openHandover(proc)} disabled={importMutation.isPending} className="inline-flex items-center text-sm font-medium bg-green-600 text-white hover:bg-green-700 px-3 py-1.5 rounded-md transition-colors disabled:opacity-50">
                           {importMutation.isPending ? 'Đang xử lý...' : 'Nghiệm thu & nhập kho'}
                         </button>
@@ -478,7 +920,7 @@ export default function ProcurementRequest() {
             <div className="bg-slate-50 border rounded-xl p-5">
                <h3 className="font-bold text-lg mb-4 flex items-center gap-2"><ShoppingCart className="w-5 h-5 text-purple-600"/> Kế hoạch Tổng thể (BM.05.02)</h3>
                <p className="text-sm text-muted-foreground mb-4">HCTH tổng hợp các phiếu đề nghị thành kế hoạch mua sắm Quý/Năm.</p>
-               {user.role === 'ADMIN' && (
+               {isHcth && (
                  <div className="space-y-2 mb-4">
                    <div className="grid grid-cols-2 gap-2">
                      {(['Định kỳ', 'Đột xuất'] as const).map((type) => (
@@ -492,22 +934,33 @@ export default function ProcurementRequest() {
                        </button>
                      ))}
                    </div>
-                   <input value={planTitle} onChange={e => setPlanTitle(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" placeholder="Tên kế hoạch" />
+                   <label htmlFor="plan-title" className="text-xs font-medium">Tên kế hoạch</label>
+                   <input id="plan-title" value={planTitle} onChange={e => setPlanTitle(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" placeholder="Tên kế hoạch" />
                    <div className="grid grid-cols-2 gap-2">
                      <input value={planPeriod} onChange={e => setPlanPeriod(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" placeholder="Kỳ/Năm" />
                      <input type="number" value={planTargetYear} min={2020} max={2100} onChange={e => setPlanTargetYear(normalizeProcurementYear(e.target.value))} className="w-full border rounded px-3 py-2 text-sm" placeholder="Năm" />
                    </div>
-                   <textarea value={planNote} onChange={e => setPlanNote(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-16" placeholder="Ghi chú kế hoạch"></textarea>
+                   <label htmlFor="plan-budget-source" className="text-xs font-medium">Nguồn kinh phí <span className="text-red-500">*</span></label>
+                   <input id="plan-budget-source" value={planBudgetSource} onChange={e => setPlanBudgetSource(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" />
+                   <label htmlFor="plan-review-basis" className="text-xs font-medium">Căn cứ rà soát <span className="text-red-500">*</span></label>
+                   <textarea id="plan-review-basis" value={planReviewBasis} onChange={e => setPlanReviewBasis(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" />
+                   <label htmlFor="plan-note" className="text-xs font-medium">Ghi chú</label>
+                   <textarea id="plan-note" value={planNote} onChange={e => setPlanNote(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-16" placeholder="Ghi chú kế hoạch"></textarea>
                    <button
                      onClick={() => {
                        const sourceProcurements = procurements
                          .filter(p => p.status === 'Đã lập kế hoạch')
+                          .filter(p => !p.procurementPlanId)
                          .filter(p => planType === 'Định kỳ'
                            ? isAnnualProcurement(p.procurementType) && (p.targetYear || currentYear) === planTargetYear
                            : !isAnnualProcurement(p.procurementType))
                          .map(p => p._id);
                        if (sourceProcurements.length === 0) return toast.error('Cần ít nhất 1 phiếu đã lập kế hoạch.');
-                       createPlanMutation.mutate({ title: planTitle, period: planPeriod, planType, targetYear: planTargetYear, note: planNote, sourceProcurements });
+                        if (!planTitle.trim() || !planBudgetSource.trim() || !planReviewBasis.trim()) return toast.error('Nhập tên kế hoạch, nguồn kinh phí và căn cứ rà soát.');
+                        createPlanMutation.mutate({
+                          title: planTitle.trim(), period: planPeriod, planType, targetYear: planTargetYear,
+                          note: planNote, budgetSource: planBudgetSource.trim(), reviewBasis: planReviewBasis.trim(), sourceProcurements,
+                        });
                      }}
                      className="w-full bg-purple-600 text-white rounded-md py-2 text-sm font-medium hover:bg-purple-700"
                    >
@@ -530,6 +983,8 @@ export default function ProcurementRequest() {
                          {plan.planType || 'Đột xuất'}{plan.targetYear ? ` • Năm ${plan.targetYear}` : ''}
                          {plan.planningDeadline ? ` • Hạn trình ${formatDate(plan.planningDeadline)}` : ''}
                        </p>
+                        <p className="text-xs text-muted-foreground">Nguồn kinh phí: {plan.budgetSource || 'Chưa khai báo'}</p>
+                        {plan.rejectionReason && <p className="text-xs text-red-700">Lý do từ chối: {plan.rejectionReason}</p>}
                        <div className="flex gap-1">
                          <button
                            onClick={() => { setSelectedPlan(plan); setTimeout(() => handlePrintPlan(), 100); }}
@@ -537,14 +992,17 @@ export default function ProcurementRequest() {
                          >
                            In BM.05.02
                          </button>
-                         {user.role === 'ADMIN' && plan.status === 'Đang lập' && (
-                           <button onClick={() => planStatusMutation.mutate({ id: plan._id, status: 'Chờ duyệt' })} className="text-xs bg-yellow-100 text-yellow-700 rounded px-2 py-1">Trình duyệt</button>
+                         {isHcth && plan.status === 'Đang lập' && (
+                            <><button onClick={() => openEditProcurementPlan(plan)} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1">Sửa nội dung</button><button onClick={() => submitPlanForApproval(plan)} className="text-xs bg-yellow-100 text-yellow-700 rounded px-2 py-1">Trình duyệt</button></>
                          )}
                          {canApprove && plan.status === 'Chờ duyệt' && (
                            <>
                              <button onClick={() => planStatusMutation.mutate({ id: plan._id, status: 'TGĐ phê duyệt' })} className="text-xs bg-blue-100 text-blue-700 rounded px-2 py-1">Duyệt</button>
-                             <button onClick={() => planStatusMutation.mutate({ id: plan._id, status: 'Từ chối' })} className="text-xs bg-red-100 text-red-700 rounded px-2 py-1">Từ chối</button>
+                              <button onClick={() => { setRejectingPlan(plan); setPlanRejectionReason(''); }} className="text-xs bg-red-100 text-red-700 rounded px-2 py-1">Từ chối</button>
                            </>
+                         )}
+                         {isHcth && plan.status === 'Từ chối' && (
+                           <button onClick={() => openEditProcurementPlan(plan)} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1">Điều chỉnh theo ý kiến</button>
                          )}
                        </div>
                     </div>
@@ -566,22 +1024,38 @@ export default function ProcurementRequest() {
               <button onClick={() => setPlanningProc(null)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
+                   {Object.keys(errors).length > 0 && (
+                     <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                       Vui lòng kiểm tra các trường bắt buộc được đánh dấu bên dưới.
+                     </div>
+                   )}
               <div className="rounded-md bg-slate-50 border p-3 text-sm">
                 <p className="font-medium">{planningProc.title}</p>
                 <p className="text-muted-foreground">Dự toán: {formatCurrency(planningProc.estimatedCost)} VNĐ</p>
                 {planningProc.estimatedCost >= 20000000 ? (
-                  <p className="mt-2 flex items-center gap-1 text-orange-700"><AlertCircle className="w-4 h-4" /> Từ 20 triệu: cần hợp đồng.</p>
+                  <p className="mt-2 flex items-center gap-1 text-orange-700"><AlertCircle className="w-4 h-4" /> Từ 20 triệu: bắt buộc số hợp đồng và file hợp đồng.</p>
                 ) : (
                   <p className="mt-2 flex items-center gap-1 text-blue-700"><AlertCircle className="w-4 h-4" /> Dưới 20 triệu: cần tối thiểu 03 báo giá.</p>
                 )}
               </div>
-              <textarea value={hcthOpinion} onChange={e => setHcthOpinion(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Ý kiến HCTH, kết quả rà soát hiện trạng/kinh phí..." />
-              <div className="space-y-2">
-                <p className="font-medium text-sm">Báo giá</p>
+              {planningErrors.length > 0 && (
+                <div role="alert" tabIndex={-1} className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                  <p className="font-semibold">Cần bổ sung trước khi lưu:</p>
+                  <ul className="mt-1 list-disc pl-5">{planningErrors.map((error) => <li key={error}>{error}</li>)}</ul>
+                </div>
+              )}
+              <div className="space-y-1">
+                <label htmlFor="hcth-opinion" className="text-sm font-medium">Ý kiến HCTH và kết quả rà soát <span className="text-red-500">*</span></label>
+                <textarea id="hcth-opinion" value={hcthOpinion} onChange={e => setHcthOpinion(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Hiện trạng, nhu cầu, kiểm kê/thanh lý và khả năng kinh phí..." />
+              </div>
+              {planningProc.estimatedCost < 20000000 && <div className="space-y-3">
+                <p className="font-medium text-sm">03 báo giá từ nhà cung cấp khác nhau <span className="text-red-500">*</span></p>
                 {quotations.map((quote, index) => (
-                  <div key={index} className="grid grid-cols-12 gap-2">
-                    <input value={quote.supplier} onChange={e => setQuotations(qs => qs.map((q, i) => i === index ? { ...q, supplier: e.target.value } : q))} className="col-span-4 border rounded px-2 py-1 text-sm" placeholder="Nhà cung cấp" />
-                    <input type="number" value={quote.price} onChange={e => setQuotations(qs => qs.map((q, i) => i === index ? { ...q, price: parseInt(e.target.value) || 0 } : q))} className="col-span-3 border rounded px-2 py-1 text-sm" placeholder="Giá" />
+                  <fieldset key={index} className="grid grid-cols-1 sm:grid-cols-12 gap-2 rounded-md border p-3">
+                    <legend className="px-1 text-xs font-medium">Báo giá {index + 1}</legend>
+                    <div className="sm:col-span-4 space-y-1"><label htmlFor={`quote-supplier-${index}`} className="text-xs">Nhà cung cấp</label><input id={`quote-supplier-${index}`} value={quote.supplier} onChange={e => setQuotations(qs => qs.map((q, i) => i === index ? { ...q, supplier: e.target.value } : q))} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <div className="sm:col-span-3 space-y-1"><label htmlFor={`quote-price-${index}`} className="text-xs">Giá (VNĐ)</label><input id={`quote-price-${index}`} type="number" min={1} value={quote.price} onChange={e => setQuotations(qs => qs.map((q, i) => i === index ? { ...q, price: parseInt(e.target.value) || 0 } : q))} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <div className="sm:col-span-5 space-y-1"><label htmlFor={`quote-file-${index}`} className="text-xs">File báo giá</label>
                     <input type="file" accept=".pdf,image/*" onChange={async e => {
                       const file = e.target.files?.[0];
                       if (!file) return;
@@ -592,16 +1066,21 @@ export default function ProcurementRequest() {
                       } catch (err) {
                         toast.error(getErrorMessage(err, 'Lỗi tải báo giá'));
                       }
-                    }} className="col-span-5 text-xs" />
-                  </div>
+                    }} id={`quote-file-${index}`} className="w-full text-xs" />
+                    {quote.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
+                  </fieldset>
                 ))}
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input value={selectedSupplier} onChange={e => setSelectedSupplier(e.target.value)} className="border rounded px-3 py-2 text-sm" placeholder="Nhà cung cấp được chọn" />
-                <input value={contractNumber} onChange={e => setContractNumber(e.target.value)} className="border rounded px-3 py-2 text-sm" placeholder="Số hợp đồng nếu có" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-sm font-medium">File hợp đồng</label>
+                <div className="space-y-1"><label htmlFor="selected-supplier" className="text-sm font-medium">Nhà cung cấp được chọn <span className="text-red-500">*</span></label>
+                  <select id="selected-supplier" value={selectedSupplier} onChange={e => setSelectedSupplier(e.target.value)} className="w-full border rounded px-3 py-2 text-sm">
+                    <option value="">Chọn từ danh sách báo giá</option>
+                    {quotations.filter((quote) => quote.supplier.trim()).map((quote, index) => <option key={`${quote.supplier}-${index}`} value={quote.supplier}>{quote.supplier}</option>)}
+                  </select>
+                </div>
+              </div>}
+              {planningProc.estimatedCost >= 20000000 && <div className="space-y-3 rounded-md border p-3">
+                <div className="space-y-1"><label htmlFor="contract-supplier" className="text-sm font-medium">Nhà cung cấp được lựa chọn <span className="text-red-500">*</span></label><input id="contract-supplier" value={selectedSupplier} onChange={e => setSelectedSupplier(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <div className="space-y-1"><label htmlFor="contract-number" className="text-sm font-medium">Số hợp đồng <span className="text-red-500">*</span></label><input id="contract-number" value={contractNumber} onChange={e => setContractNumber(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <label htmlFor="contract-file" className="text-sm font-medium">File hợp đồng đã trình duyệt <span className="text-red-500">*</span></label>
                 <input type="file" accept=".pdf,image/*" onChange={async e => {
                   const file = e.target.files?.[0];
                   if (!file) return;
@@ -611,13 +1090,13 @@ export default function ProcurementRequest() {
                   } catch (err) {
                     toast.error(getErrorMessage(err, 'Lỗi tải hợp đồng'));
                   }
-                }} className="text-sm" />
+                }} id="contract-file" className="text-sm" />
                 {contractAttachment && <p className="text-xs text-green-600">Đã đính kèm hợp đồng.</p>}
-              </div>
+              </div>}
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
               <button onClick={() => setPlanningProc(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-              <button onClick={submitPlanning} className="px-4 py-2 text-sm bg-cyan-600 text-white rounded-md">Lưu & chuyển Đã lập kế hoạch</button>
+              <button onClick={submitPlanning} disabled={updateStatusMutation.isPending} className="px-4 py-2 text-sm bg-cyan-600 text-white rounded-md disabled:opacity-50">{updateStatusMutation.isPending ? 'Đang lưu...' : 'Lưu & chuyển Đã lập kế hoạch'}</button>
             </div>
           </div>
         </div>
@@ -628,17 +1107,24 @@ export default function ProcurementRequest() {
           <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
              <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
                 <div className="p-6 border-b flex justify-between items-center">
-                   <h2 className="text-xl font-bold flex items-center gap-2"><ShoppingCart className="text-purple-600 w-5 h-5"/> Tạo Phiếu Đề nghị Mua sắm (BM.05.01)</h2>
-                   <button onClick={() => setIsModalOpen(false)} className="text-muted-foreground hover:bg-slate-100 p-1 rounded"><X className="w-5 h-5"/></button>
+                   <h2 className="text-xl font-bold flex items-center gap-2"><ShoppingCart className="text-purple-600 w-5 h-5"/> {revisingProcurement ? 'Điều chỉnh & gửi lại Phiếu BM.05.01' : 'Tạo Phiếu Đề nghị Mua sắm (BM.05.01)'}</h2>
+                   <button type="button" onClick={closeProcurementForm} aria-label="Đóng biểu mẫu" className="text-muted-foreground hover:bg-slate-100 p-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"><X className="w-5 h-5"/></button>
                 </div>
                 <form onSubmit={handleFormSubmit(onSubmitProc)}>
                 <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
+                   {revisingProcurement && (
+                     <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                       <p className="font-semibold">Phiếu bị từ chối đang được điều chỉnh</p>
+                       <p className="mt-1 whitespace-pre-wrap">{revisingProcurement.rejectionReason || 'Chưa có lý do từ chối trong dữ liệu cũ.'}</p>
+                       <p className="mt-1 text-xs">Khi gửi lại, phiếu sẽ về trạng thái “Chờ duyệt”; kết quả thẩm định và chứng từ thương mại cũ sẽ được xóa để HCTH rà soát lại.</p>
+                     </div>
+                   )}
                    <div className="space-y-2">
                      <label className="text-sm font-medium">Tiêu đề phiếu đề nghị <span className="text-red-500">*</span></label>
                      <input type="text" {...register('title')} className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ${errors.title ? 'border-red-500' : 'border-input'}`} placeholder="VD: Đề nghị mua 5 Laptop Dell mới" />
                      {errors.title && <p className="text-xs text-red-500">{errors.title.message}</p>}
                    </div>
-                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                   {!revisingProcurement ? <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div className="sm:col-span-2 space-y-2">
                          <label className="text-sm font-medium">Loại đề nghị</label>
                          <div className="grid grid-cols-2 gap-2">
@@ -658,7 +1144,7 @@ export default function ProcurementRequest() {
                          <label className="text-sm font-medium">Năm kế hoạch</label>
                          <input type="number" min={2020} max={2100} value={targetYear} onChange={e => setTargetYear(normalizeProcurementYear(e.target.value))} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" />
                       </div>
-                   </div>
+                   </div> : <div className="rounded-md border bg-slate-50 px-3 py-2 text-sm"><span className="font-medium">Loại đề nghị:</span> Đột xuất • gửi lại qua đúng luồng thẩm định</div>}
                     <div className="grid grid-cols-2 gap-4">
                        <div className="space-y-2">
                           <label className="text-sm font-medium">Phòng/Đơn vị</label>
@@ -670,6 +1156,13 @@ export default function ProcurementRequest() {
                           {errors.requesterName && <p className="text-xs text-red-500">{errors.requesterName.message}</p>}
                        </div>
                     </div>
+
+                    {procurementType === 'Định kỳ' && nowMs > ((procurementNotices.find((notice) => notice.targetYear === targetYear)?.requestExtension?.deadline ? new Date(procurementNotices.find((notice) => notice.targetYear === targetYear)!.requestExtension!.deadline) : getAnnualProcurementDeadlines(targetYear).requestDeadline).getTime()) && (
+                      <div className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-2">
+                        <p className="text-sm text-amber-800">Đã quá hạn gửi BM.05.01. {isHcth ? 'HCTH phải ghi rõ lý do gửi muộn.' : 'Tài khoản đơn vị không thể gửi muộn; vui lòng liên hệ HCTH.'}</p>
+                        {isHcth && <><label htmlFor="annual-late-reason" className="text-sm font-medium">Lý do gửi muộn <span className="text-red-500">*</span></label><textarea id="annual-late-reason" value={annualLateReason} onChange={e => setAnnualLateReason(e.target.value)} className="w-full min-h-16 border rounded px-3 py-2 text-sm" /></>}
+                      </div>
+                    )}
 
                     <div className="space-y-2">
                       <label className="text-sm font-medium">Lý do đề nghị mua sắm <span className="text-red-500">*</span></label>
@@ -711,16 +1204,17 @@ export default function ProcurementRequest() {
                    </div>
 
                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Đính kèm báo giá (Quy định: Tối thiểu 03 báo giá)</label>
-                      <input type="file" accept=".pdf,image/*" onChange={handleFileUpload} className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm file:border-0 file:bg-transparent file:text-sm file:font-medium" />
+                      <label htmlFor="procurement-supporting-file" className="text-sm font-medium">Tài liệu minh chứng ban đầu (tùy chọn)</label>
+                      <p className="text-xs text-muted-foreground">Báo giá chính thức sẽ được HCTH nhập riêng khi thẩm định.</p>
+                      <input id="procurement-supporting-file" type="file" accept=".pdf,image/*" onChange={handleFileUpload} className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm file:border-0 file:bg-transparent file:text-sm file:font-medium" />
                       {isUploading && <p className="text-xs text-blue-500">Đang tải tài liệu lên...</p>}
                       {formAttachment && <p className="text-xs text-green-600">Đã đính kèm 1 file tài liệu.</p>}
                    </div>
                 </div>
                 <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                   <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
-                   <button type="submit" disabled={formSubmitting} className="px-4 py-2 text-sm bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50">
-                     {formSubmitting ? 'Đang gửi...' : 'Trình HCTH Phê duyệt'}
+                   <button type="button" onClick={closeProcurementForm} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500">Hủy</button>
+                   <button type="submit" disabled={formSubmitting || addMutation.isPending || reviseMutation.isPending || isUploading} className="min-h-11 px-4 py-2 text-sm bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500">
+                      {formSubmitting || addMutation.isPending || reviseMutation.isPending ? 'Đang gửi...' : revisingProcurement ? 'Lưu thay đổi & gửi lại' : 'Gửi HCTH thẩm định'}
                    </button>
                 </div>
                 </form>
@@ -728,41 +1222,185 @@ export default function ProcurementRequest() {
           </div>
       )}
 
-      {handoverProc && (
+      {handoverProc && handoverDraft && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card w-full max-w-xl rounded-xl border shadow-lg overflow-hidden">
+          <div className="bg-card w-full max-w-4xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
-              <h2 className="text-xl font-bold">Nghiệm thu, bàn giao & nhập kho</h2>
+              <div><h2 className="text-xl font-bold">Nghiệm thu, bàn giao & nhập kho</h2><p className="text-sm text-muted-foreground">BM.HCTH.05.03 — chỉ nhập kho sau khi đủ biên bản đã ký.</p></div>
               <button onClick={() => setHandoverProc(null)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
             </div>
-            <div className="p-6 space-y-4">
+            <div className="p-6 space-y-5 max-h-[72vh] overflow-auto">
               <div className="rounded-md bg-slate-50 border p-3 text-sm">
                 <p className="font-medium">{handoverProc.title}</p>
                 <p className="text-muted-foreground">{handoverProc.items.length} hạng mục sẽ được tạo thành tài sản.</p>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input value={handoverReceiver} onChange={e => setHandoverReceiver(e.target.value)} className="border rounded px-3 py-2 text-sm" placeholder="Người/đơn vị nhận" />
-                <input value={handoverSupplier} onChange={e => setHandoverSupplier(e.target.value)} className="border rounded px-3 py-2 text-sm" placeholder="Nhà cung cấp" />
+              {handoverErrors.length > 0 && (
+                <div role="alert" tabIndex={-1} className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                  <p className="font-semibold">Chưa thể xác nhận bàn giao:</p>
+                  <ul className="mt-1 list-disc pl-5">{handoverErrors.map((error) => <li key={error}>{error}</li>)}</ul>
+                </div>
+              )}
+              <fieldset className="rounded-md border p-4">
+                <legend className="px-1 text-sm font-semibold">Thành phần tham gia</legend>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1"><label htmlFor="giver-name" className="text-sm font-medium">Bên giao HCTH — Họ tên *</label><input id="giver-name" value={handoverDraft.giverName || ''} onChange={e => setHandoverDraft({ ...handoverDraft, giverName: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                  <div className="space-y-1"><label htmlFor="giver-position" className="text-sm font-medium">Chức vụ bên giao *</label><input id="giver-position" value={handoverDraft.giverPosition || ''} onChange={e => setHandoverDraft({ ...handoverDraft, giverPosition: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                  <div className="space-y-1"><label htmlFor="receiver-name" className="text-sm font-medium">Bên nhận — Họ tên *</label><input id="receiver-name" value={handoverDraft.receiverName || ''} onChange={e => setHandoverDraft({ ...handoverDraft, receiverName: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                  <div className="space-y-1"><label htmlFor="receiver-position" className="text-sm font-medium">Chức vụ bên nhận *</label><input id="receiver-position" value={handoverDraft.receiverPosition || ''} onChange={e => setHandoverDraft({ ...handoverDraft, receiverPosition: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                </div>
+              </fieldset>
+              <fieldset className="rounded-md border p-4 space-y-3">
+                <legend className="px-1 text-sm font-semibold">Thiết bị nghiệm thu</legend>
+                {(handoverDraft.itemAcceptances || []).map((accepted, index) => (
+                  <div key={accepted.itemId || index} className="grid grid-cols-1 sm:grid-cols-12 gap-2 rounded-md bg-slate-50 p-3">
+                    <div className="sm:col-span-3 text-sm"><p className="font-medium">{handoverProc.items[index]?.name}</p><p className="text-xs text-muted-foreground">Yêu cầu: {handoverProc.items[index]?.quantity} {handoverProc.items[index]?.unit || 'Cái'}</p></div>
+                    <div className="sm:col-span-2 space-y-1"><label htmlFor={`accepted-quantity-${index}`} className="text-xs">SL nghiệm thu</label><input id={`accepted-quantity-${index}`} type="number" min={1} max={handoverProc.items[index]?.quantity} value={accepted.acceptedQuantity} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, acceptedQuantity: Number(e.target.value) } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <div className="sm:col-span-4 space-y-1"><label htmlFor={`accepted-condition-${index}`} className="text-xs">Tình trạng kỹ thuật</label><input id={`accepted-condition-${index}`} value={accepted.condition} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, condition: e.target.value } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <div className="sm:col-span-3 space-y-1"><label htmlFor={`serials-${index}`} className="text-xs">Serial (cách nhau bằng dấu phẩy)</label><input id={`serials-${index}`} value={(accepted.serialNumbers || []).join(', ')} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, serialNumbers: e.target.value.split(',').map(value => value.trim()).filter(Boolean) } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                  </div>
+                ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1"><label htmlFor="technical-condition" className="text-sm font-medium">Tình trạng chung *</label><input id="technical-condition" value={handoverDraft.technicalCondition || ''} onChange={e => setHandoverDraft({ ...handoverDraft, technicalCondition: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                  <div className="space-y-1"><label htmlFor="test-result" className="text-sm font-medium">Kết quả lắp đặt/chạy thử *</label><input id="test-result" value="Đạt" disabled className="w-full border rounded px-3 py-2 text-sm bg-slate-100" /></div>
+                </div>
+              </fieldset>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1"><label htmlFor="supplier" className="text-sm font-medium">Nhà cung cấp *</label><input id="supplier" value={handoverDraft.supplier || ''} onChange={e => setHandoverDraft({ ...handoverDraft, supplier: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <div className="space-y-1"><label htmlFor="supplier-phone" className="text-sm font-medium">Số điện thoại bảo hành *</label><input id="supplier-phone" type="tel" value={handoverDraft.supplierPhone || ''} onChange={e => setHandoverDraft({ ...handoverDraft, supplierPhone: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <div className="space-y-1"><label htmlFor="warranty-months" className="text-sm font-medium">Thời hạn bảo hành (tháng)</label><input id="warranty-months" type="number" min={0} value={handoverDraft.warrantyMonths || ''} onChange={e => setHandoverDraft({ ...handoverDraft, warrantyMonths: Number(e.target.value) || undefined })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <div className="space-y-1"><label htmlFor="warranty-until" className="text-sm font-medium">Hoặc ngày hết bảo hành</label><input id="warranty-until" type="date" value={handoverDraft.warrantyUntil?.slice(0, 10) || ''} onChange={e => setHandoverDraft({ ...handoverDraft, warrantyUntil: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
               </div>
-              <input value={handoverAccessories} onChange={e => setHandoverAccessories(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" placeholder="Phụ kiện/tài liệu kèm theo" />
-              <div className="space-y-1">
-                <label className="text-sm font-medium">Bảo hành đến</label>
-                <input type="date" value={handoverWarrantyUntil} onChange={e => setHandoverWarrantyUntil(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" />
+              <div className="space-y-1"><label htmlFor="handover-accessories" className="text-sm font-medium">Phụ kiện/tài liệu kèm theo</label><input id="handover-accessories" value={handoverDraft.accessories || ''} onChange={e => setHandoverDraft({ ...handoverDraft, accessories: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+              <div className="space-y-1"><label htmlFor="acceptance-note" className="text-sm font-medium">Kết luận nghiệm thu *</label><textarea id="acceptance-note" value={handoverDraft.acceptanceNote || ''} onChange={e => setHandoverDraft({ ...handoverDraft, acceptanceNote: e.target.value })} className="w-full border rounded px-3 py-2 text-sm min-h-20" /></div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1"><label htmlFor="handover-date" className="text-sm font-medium">Ngày bàn giao *</label><input id="handover-date" type="date" value={handoverDraft.handoverDate?.slice(0, 10) || ''} onChange={e => setHandoverDraft({ ...handoverDraft, handoverDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                <div className="space-y-1"><label htmlFor="signed-handover-file" className="text-sm font-medium">Biên bản BM.05.03 đã ký *</label><input id="signed-handover-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setHandoverUploading(true); try { const url = await uploadWorkflowFile(file); setHandoverDraft({ ...handoverDraft, handoverAttachment: url }); toast.success('Đã tải biên bản bàn giao'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setHandoverUploading(false); } }} className="w-full text-sm" />{handoverDraft.handoverAttachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
               </div>
-              <textarea value={handoverNote} onChange={e => setHandoverNote(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Ghi chú nghiệm thu/bàn giao" />
+              <label className="flex items-start gap-2 rounded-md border p-3 text-sm"><input type="checkbox" checked={Boolean(handoverDraft.usageGuidanceConfirmed)} onChange={e => setHandoverDraft({ ...handoverDraft, usageGuidanceConfirmed: e.target.checked })} className="mt-1" /> <span>Bên nhận xác nhận đã được hướng dẫn vận hành, sử dụng an toàn.</span></label>
+              <label className="flex items-start gap-2 rounded-md border p-3 text-sm"><input type="checkbox" checked={Boolean(handoverDraft.receiverCommitmentConfirmed)} onChange={e => setHandoverDraft({ ...handoverDraft, receiverCommitmentConfirmed: e.target.checked })} className="mt-1" /> <span>Bên nhận cam kết sử dụng đúng mục đích, không tự ý tháo dỡ/sửa chữa và chịu trách nhiệm bảo quản.</span></label>
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
               <button onClick={() => setHandoverProc(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-              <button onClick={submitHandover} disabled={importMutation.isPending} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md disabled:opacity-50">
-                {importMutation.isPending ? 'Đang nhập kho...' : 'Xác nhận nhập kho'}
+              <button onClick={submitHandover} disabled={importMutation.isPending || handoverUploading} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md disabled:opacity-50">
+                {importMutation.isPending || handoverUploading ? 'Đang xử lý...' : 'Xác nhận & nhập kho'}
               </button>
             </div>
           </div>
         </div>
       )}
 
+      {editingProcurementPlan && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b flex justify-between items-start gap-4">
+              <div><h2 className="text-lg font-bold">Điều chỉnh kế hoạch mua sắm</h2>{editingProcurementPlan.rejectionReason && <p className="text-sm text-red-700 mt-1">Ý kiến trả lại: {editingProcurementPlan.rejectionReason}</p>}</div>
+              <button onClick={() => setEditingProcurementPlan(null)} aria-label="Đóng"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
+              {editPlanErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><p className="font-medium">Vui lòng kiểm tra:</p><ul className="list-disc pl-5">{editPlanErrors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="text-sm">Tên kế hoạch *<input value={editPlanTitle} onChange={e => setEditPlanTitle(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label>
+                <label className="text-sm">Kỳ kế hoạch *<input value={editPlanPeriod} onChange={e => setEditPlanPeriod(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label>
+              </div>
+              <label className="block text-sm">Nguồn kinh phí *<input value={editPlanBudgetSource} onChange={e => setEditPlanBudgetSource(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label>
+              <label className="block text-sm">Căn cứ rà soát *<textarea value={editPlanReviewBasis} onChange={e => setEditPlanReviewBasis(e.target.value)} className="w-full min-h-20 border rounded p-3 mt-1" /></label>
+              <label className="block text-sm">Ghi chú<textarea value={editPlanNote} onChange={e => setEditPlanNote(e.target.value)} className="w-full min-h-16 border rounded p-3 mt-1" /></label>
+              <fieldset className="border rounded p-4 space-y-2">
+                <legend className="px-1 text-sm font-semibold">Phiếu đề nghị nguồn *</legend>
+                {getEditablePlanSources(editingProcurementPlan).length === 0 ? <p className="text-sm text-muted-foreground">Không có phiếu phù hợp để tổng hợp.</p> : getEditablePlanSources(editingProcurementPlan).map((procurement) => (
+                  <label key={procurement._id} className="flex items-start gap-2 rounded border p-3 text-sm">
+                    <input type="checkbox" className="mt-1" checked={editPlanSourceIds.includes(procurement._id)} onChange={(event) => setEditPlanSourceIds((ids) => event.target.checked ? [...ids, procurement._id] : ids.filter((id) => id !== procurement._id))} />
+                    <span><strong>{procurement.title}</strong><span className="block text-xs text-muted-foreground">{procurement.department} • {formatCurrency(procurement.estimatedCost)} VNĐ</span></span>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setEditingProcurementPlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={submitEditProcurementPlan} disabled={editPlanMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{editPlanMutation.isPending ? 'Đang lưu...' : 'Lưu điều chỉnh'}</button></div>
+          </div>
+        </div>
+      )}
+
+      {rejectingProcurement && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="procurement-rejection-title" className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b flex items-center justify-between gap-3">
+              <div>
+                <h2 id="procurement-rejection-title" className="text-lg font-bold">Từ chối phiếu mua sắm</h2>
+                <p className="mt-1 text-sm text-muted-foreground">{rejectingProcurement.title}</p>
+              </div>
+              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} aria-label="Đóng" className="p-2 rounded hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-6 space-y-2">
+              <label htmlFor="procurement-rejection-reason" className="text-sm font-medium">Lý do và yêu cầu điều chỉnh <span className="text-red-500">*</span></label>
+              <textarea
+                id="procurement-rejection-reason"
+                autoFocus
+                value={procurementRejectionReason}
+                onChange={(event) => { setProcurementRejectionReason(event.target.value); if (event.target.value.trim()) setProcurementRejectionError(''); }}
+                onBlur={() => { if (!procurementRejectionReason.trim()) setProcurementRejectionError('Nhập lý do và yêu cầu điều chỉnh.'); }}
+                aria-invalid={Boolean(procurementRejectionError)}
+                aria-describedby={procurementRejectionError ? 'procurement-rejection-error' : 'procurement-rejection-help'}
+                maxLength={3000}
+                className={`w-full min-h-28 rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${procurementRejectionError ? 'border-red-500' : 'border-input'}`}
+              />
+              {procurementRejectionError
+                ? <p id="procurement-rejection-error" role="alert" className="text-sm text-red-600">{procurementRejectionError}</p>
+                : <p id="procurement-rejection-help" className="text-xs text-muted-foreground">Nội dung này sẽ hiển thị cho đơn vị lập phiếu để điều chỉnh và gửi lại.</p>}
+            </div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
+              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">Hủy</button>
+              <button type="button" onClick={submitProcurementRejection} disabled={updateStatusMutation.isPending} className="min-h-11 px-4 py-2 text-sm bg-red-600 text-white rounded-md hover:bg-red-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+                {updateStatusMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rejectingPlan && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b flex justify-between items-center"><h2 className="text-lg font-bold">Từ chối kế hoạch mua sắm</h2><button onClick={() => setRejectingPlan(null)} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 space-y-2"><label htmlFor="proc-plan-rejection" className="text-sm font-medium">Lý do và yêu cầu điều chỉnh <span className="text-red-500">*</span></label><textarea id="proc-plan-rejection" value={planRejectionReason} onChange={e => setPlanRejectionReason(e.target.value)} className="w-full min-h-24 border rounded px-3 py-2 text-sm" /></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setRejectingPlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => planRejectionReason.trim() ? planStatusMutation.mutate({ id: rejectingPlan._id, status: 'Từ chối', rejectionReason: planRejectionReason.trim() }) : toast.error('Nhập lý do từ chối.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-red-600 text-white rounded disabled:opacity-50">Xác nhận từ chối</button></div>
+          </div>
+        </div>
+      )}
+
+      {showNoticeModal && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b flex justify-between"><div><h2 className="text-lg font-bold">{editingNoticeId ? 'Sửa dự thảo thông báo' : `Lập thông báo nhu cầu năm ${currentYear}`}</h2><p className="text-sm text-muted-foreground">Lưu dự thảo trước khi ban hành.</p></div><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 space-y-3"><label htmlFor="notice-title" className="block text-sm">Tiêu đề *<input id="notice-title" value={noticeTitle} onChange={e => setNoticeTitle(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label><label htmlFor="notice-content" className="block text-sm">Nội dung *<textarea id="notice-content" value={noticeContent} onChange={e => setNoticeContent(e.target.value)} className="w-full min-h-28 border rounded p-3 mt-1" /></label><label htmlFor="notice-file" className="block text-sm">Văn bản thông báo *<input id="notice-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setNoticeUploading(true); try { setNoticeAttachment(await uploadWorkflowFile(file)); toast.success('Đã tải văn bản'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải văn bản')); } finally { setNoticeUploading(false); } }} className="w-full mt-1" />{noticeAttachment && <span className="text-xs text-emerald-700">Đã có file văn bản</span>}</label></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => { if (!noticeTitle.trim() || !noticeContent.trim() || !noticeAttachment) return toast.error('Nhập đủ tiêu đề, nội dung và file thông báo.'); const payload = { title: noticeTitle.trim(), content: noticeContent.trim(), attachment: noticeAttachment }; if (editingNoticeId) editNoticeMutation.mutate({ id: editingNoticeId, payload }); else createNoticeMutation.mutate({ targetYear: currentYear, ...payload }); }} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{createNoticeMutation.isPending || editNoticeMutation.isPending ? 'Đang lưu...' : 'Lưu dự thảo'}</button></div>
+          </div>
+        </div>
+      )}
+
+      {extensionNotice && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b flex justify-between items-start"><div><h2 className="text-lg font-bold">Gia hạn {extensionType === 'REQUEST' ? 'nhận phiếu BM.05.01' : 'trình kế hoạch BM.05.02'}</h2><p className="text-sm text-muted-foreground mt-1">Hạn hiện tại: {formatDate(extensionType === 'REQUEST' ? extensionNotice.requestExtension?.deadline || extensionNotice.requestDeadline : extensionNotice.planExtension?.deadline || extensionNotice.planDeadline)}</p></div><button onClick={() => setExtensionNotice(null)} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 space-y-3">
+              {extensionErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><ul className="list-disc pl-5">{extensionErrors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
+              <label htmlFor="extension-deadline" className="block text-sm">Hạn mới *<input id="extension-deadline" type="date" value={extensionDeadline} onChange={e => setExtensionDeadline(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label>
+              <label htmlFor="extension-reason" className="block text-sm">Lý do gia hạn *<textarea id="extension-reason" value={extensionReason} onChange={e => setExtensionReason(e.target.value)} className="w-full min-h-24 border rounded p-3 mt-1" /></label>
+              <label htmlFor="extension-file" className="block text-sm">Văn bản gia hạn đã ký *<input id="extension-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setNoticeUploading(true); try { setExtensionAttachment(await uploadWorkflowFile(file)); toast.success('Đã tải văn bản gia hạn'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải văn bản gia hạn')); } finally { setNoticeUploading(false); } }} className="w-full mt-1" />{extensionAttachment && <span className="text-xs text-emerald-700">File đã tải lên</span>}</label>
+            </div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setExtensionNotice(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={submitNoticeExtension} disabled={extendNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{extendNoticeMutation.isPending ? 'Đang lưu...' : 'Xác nhận gia hạn'}</button></div>
+          </div>
+        </div>
+      )}
+
+      {latePlan && (
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden"><div className="p-6 border-b"><h2 className="text-lg font-bold">Trình kế hoạch muộn hạn</h2><p className="text-sm text-muted-foreground mt-1">BM.05.02 đã qua hạn hiệu lực; cần lưu lý do.</p></div><div className="p-6"><label htmlFor="plan-late-reason" className="text-sm font-medium">Lý do trình muộn *</label><textarea id="plan-late-reason" value={planLateReason} onChange={e => setPlanLateReason(e.target.value)} className="w-full min-h-24 border rounded p-3 mt-1" /></div><div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setLatePlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => planLateReason.trim() ? planStatusMutation.mutate({ id: latePlan._id, status: 'Chờ duyệt', lateReason: planLateReason.trim() }) : toast.error('Nhập lý do trình muộn.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-yellow-600 text-white rounded disabled:opacity-50">Trình duyệt</button></div></div>
+        </div>
+      )}
+
       <ProcurementPrintTemplate selectedProc={selectedProc} printRef={printRef} />
       <ProcurementPlanPrintTemplate selectedPlan={selectedPlan} printRef={planPrintRef} formatCurrency={formatCurrency} />
+      <ProcurementHandoverPrintTemplate procurement={printedHandover?.procurement || null} handover={printedHandover?.handover || null} printRef={handoverPrintRef} />
     </div>
   );
 }

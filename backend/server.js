@@ -12,11 +12,14 @@ import equipmentRoutes from './routes/equipmentRoutes.js';
 import repairRoutes from './routes/repairRoutes.js';
 import procurementRoutes from './routes/procurementRoutes.js';
 import procurementPlanRoutes from './routes/procurementPlanRoutes.js';
+import procurementNoticeRoutes from './routes/procurementNoticeRoutes.js';
 import maintenanceRoutes from './routes/maintenanceRoutes.js';
 import auditRoutes from './routes/auditRoutes.js';
 import inventoryRoutes from './routes/inventoryRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import errorHandler from './middleware/errorHandler.js';
+import { attachmentAuthMiddleware } from './middleware/auth.js';
+import { isAllowedAttachmentPath } from './helpers/attachmentSession.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,7 +58,25 @@ app.use(cors({
   credentials: true,
 }));
 app.use(express.json({ limit: '1mb' }));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use(
+  '/uploads',
+  attachmentAuthMiddleware,
+  (req, res, next) => (
+    isAllowedAttachmentPath(req.path)
+      ? next()
+      : res.status(404).json({ message: 'Không tìm thấy tài liệu đính kèm.' })
+  ),
+  express.static(path.join(__dirname, 'uploads'), {
+    dotfiles: 'deny',
+    index: false,
+    setHeaders(res) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+    },
+  }),
+);
 
 // ==========================================
 // Routes
@@ -66,6 +87,7 @@ app.use('/api/equipments', equipmentRoutes);
 app.use('/api/repairs', repairRoutes);
 app.use('/api/procurements', procurementRoutes);
 app.use('/api/procurement-plans', procurementPlanRoutes);
+app.use('/api/procurement-notices', procurementNoticeRoutes);
 app.use('/api/maintenance-plans', maintenanceRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/auditlogs', auditRoutes);

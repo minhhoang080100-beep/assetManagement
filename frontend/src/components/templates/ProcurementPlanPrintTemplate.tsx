@@ -28,6 +28,8 @@ export default function ProcurementPlanPrintTemplate({ selectedPlan, printRef, f
           <p><span className="font-bold">Kỳ/Năm:</span> {selectedPlan?.period || '..............................'}</p>
           <p><span className="font-bold">Loại kế hoạch:</span> {selectedPlan?.planType || 'Đột xuất'}{selectedPlan?.targetYear ? ` - Năm ${selectedPlan.targetYear}` : ''}</p>
           {selectedPlan?.planningDeadline && <p><span className="font-bold">Hạn trình theo SOP:</span> {new Date(selectedPlan.planningDeadline).toLocaleDateString('vi-VN')}</p>}
+          <p><span className="font-bold">Nguồn kinh phí:</span> {selectedPlan?.budgetSource || '..............................'}</p>
+          <p><span className="font-bold">Căn cứ rà soát:</span> {selectedPlan?.reviewBasis || 'Hiện trạng thiết bị, kết quả kiểm kê/thanh lý và nhu cầu sử dụng'}</p>
           {selectedPlan?.note && <p><span className="font-bold">Ghi chú:</span> {selectedPlan.note}</p>}
         </div>
 

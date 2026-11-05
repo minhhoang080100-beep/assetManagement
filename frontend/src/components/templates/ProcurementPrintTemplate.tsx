@@ -75,18 +75,22 @@ export default function ProcurementPrintTemplate({ selectedProc, printRef }: Pro
           <p><span className="font-bold">Lý do đề nghị:</span> {selectedProc?.reason || '..................................................................................................'}</p>
           <p><span className="font-bold">Ý kiến HCTH:</span> {selectedProc?.hcthOpinion || '..................................................................................................'}</p>
         </div>
-        <div className="grid grid-cols-3 gap-8 mt-12 text-center font-bold">
+        <div className="grid grid-cols-4 gap-5 mt-12 text-center font-bold text-sm">
           <div>
-            <p>NGƯỜI ĐỀ NGHỊ</p>
-            <p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p>
+            <p>TỔNG GIÁM ĐỐC</p>
+            <p className="font-normal italic text-xs">(Phê duyệt)</p>
           </div>
           <div>
             <p>PHÒNG HCTH</p>
-            <p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p>
+            <p className="font-normal italic text-xs">(Ký, ghi rõ họ tên)</p>
           </div>
           <div>
-            <p>TỔNG GIÁM ĐỐC</p>
-            <p className="font-normal italic text-sm">(Phê duyệt)</p>
+            <p>TRƯỞNG PHÒNG/ĐƠN VỊ</p>
+            <p className="font-normal italic text-xs">(Ký, ghi rõ họ tên)</p>
+          </div>
+          <div>
+            <p>NGƯỜI ĐỀ NGHỊ</p>
+            <p className="font-normal italic text-xs">(Ký, ghi rõ họ tên)</p>
           </div>
         </div>
       </div>

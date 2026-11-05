@@ -1,4 +1,13 @@
-export type UserRole = 'ADMIN' | 'MANAGER' | 'USER' | 'DIRECTOR' | 'DEPUTY_DIRECTOR';
+export type UserRole = 'ADMIN' | 'HCTH' | 'MANAGER' | 'USER' | 'DIRECTOR' | 'DEPUTY_DIRECTOR';
+export type ApprovalScope = 'PROCUREMENT' | 'REPAIR' | 'MAINTENANCE' | 'DISPOSAL';
+
+export interface ApprovalDelegation {
+  isActive: boolean;
+  reference?: string;
+  validFrom?: string;
+  validUntil?: string;
+  scopes: ApprovalScope[];
+}
 export type ProcurementType = 'Định kỳ' | 'Đột xuất';
 
 export interface AuthUser {
@@ -6,6 +15,7 @@ export interface AuthUser {
   fullName: string;
   role: UserRole;
   department: string;
+  approvalDelegation?: ApprovalDelegation;
 }
 
 export interface UserAccount {
@@ -14,6 +24,7 @@ export interface UserAccount {
   fullName: string;
   role: UserRole;
   department: string;
+  approvalDelegation?: ApprovalDelegation;
   isActive?: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -52,6 +63,7 @@ export interface Repair {
   reqCode: string;
   equipmentCode: string;
   equipmentName: string;
+  equipmentId?: string;
   department: string;
   issue: string;
   requestType: 'Sửa chữa' | 'Thay thế linh kiện';
@@ -70,9 +82,21 @@ export interface Repair {
   performedBy?: string;
   completedDate?: string;
   attachment?: string;
+  acceptance?: RepairAcceptance;
+}
+
+export interface RepairAcceptance {
+  testedBy: string;
+  receiverName: string;
+  technicalCondition: string;
+  testResult: 'Đạt';
+  acceptanceNote: string;
+  acceptanceDate: string;
+  attachment: string;
 }
 
 export interface ProcurementItem {
+  _id?: string;
   name: string;
   unit?: string;
   quantity: number;
@@ -81,14 +105,32 @@ export interface ProcurementItem {
 }
 
 export interface ProcurementHandover {
+  giverName?: string;
+  giverPosition?: string;
   receiverName?: string;
+  receiverPosition?: string;
   supplier?: string;
+  supplierPhone?: string;
+  technicalCondition?: string;
+  testResult?: 'Đạt';
   accessories?: string;
+  warrantyMonths?: number;
   warrantyUntil?: string;
+  usageGuidanceConfirmed?: boolean;
+  receiverCommitmentConfirmed?: boolean;
   acceptanceNote?: string;
   handoverDate?: string;
+  handoverAttachment?: string;
+  itemAcceptances?: ProcurementItemAcceptance[];
   createdBy?: string;
   createdAt?: string;
+}
+
+export interface ProcurementItemAcceptance {
+  itemId: string;
+  acceptedQuantity: number;
+  condition: string;
+  serialNumbers?: string[];
 }
 
 export interface Procurement {
@@ -116,8 +158,16 @@ export interface Procurement {
   dueDate?: string;
   approvedBy?: string;
   approvedDate?: string;
+  rejectionReason?: string;
+  rejectedBy?: string;
+  rejectedDate?: string;
+  revisionCount?: number;
+  lastResubmittedBy?: string;
+  lastResubmittedAt?: string;
   attachment?: string;
   handover?: ProcurementHandover;
+  procurementPlanId?: string;
+  lateSubmission?: LateSubmission;
 }
 
 export interface Quotation {
@@ -147,14 +197,52 @@ export interface ProcurementPlan {
   }>;
   totalEstimatedCost: number;
   note?: string;
+  budgetSource?: string;
+  reviewBasis?: string;
   dueDate?: string;
   status: 'Đang lập' | 'Chờ duyệt' | 'TGĐ phê duyệt' | 'Từ chối';
   approvedBy?: string;
   approvedDate?: string;
+  rejectionReason?: string;
+  lateSubmission?: LateSubmission;
   createdAt: string;
 }
 
+export interface LateSubmission {
+  reason: string;
+  submittedBy: string;
+  submittedAt: string;
+  deadline: string;
+}
+
+export interface ProcurementDeadlineExtension {
+  deadline: string;
+  reason: string;
+  attachment: string;
+}
+
+export interface ProcurementNotice {
+  _id: string;
+  targetYear: number;
+  title: string;
+  content: string;
+  attachment: string;
+  status: 'Nháp' | 'Đã ban hành';
+  noticeDeadline: string;
+  requestDeadline: string;
+  planDeadline: string;
+  documentIssueDate?: string;
+  issuedAt?: string;
+  issuedBy?: string;
+  lateReason?: string;
+  requestExtension?: ProcurementDeadlineExtension;
+  planExtension?: ProcurementDeadlineExtension;
+  archivedAt?: string;
+}
+
 export interface MaintenanceItem {
+  _id?: string;
+  equipmentId?: string;
   equipmentCode: string;
   equipmentName: string;
   department?: string;
@@ -164,6 +252,11 @@ export interface MaintenanceItem {
   result?: string;
   performedBy?: string;
   note?: string;
+  manufacturerRecommendation?: string;
+  completedDate?: string;
+  acceptance?: RepairAcceptance;
+  requiresRepair?: boolean;
+  repairIssue?: string;
 }
 
 export interface MaintenancePlan {
@@ -173,6 +266,22 @@ export interface MaintenancePlan {
   department: string;
   createdBy: string;
   items: MaintenanceItem[];
+  planYear?: number;
+  estimatedBudget?: number;
+  budgetSource?: string;
+  latePlanningReason?: string;
+  noticeDate?: string;
+  noticeAttachment?: string;
+  noticeNote?: string;
+  notification?: {
+    noticeDate: string;
+    attachment: string;
+    note?: string;
+    notifiedBy?: string;
+  };
+  rejectionReason?: string;
+  approvedBy?: string;
+  approvedDate?: string;
   dueDate?: string;
   status: 'Đang lập' | 'Chờ duyệt' | 'TGĐ phê duyệt' | 'Từ chối' | 'Đã thực hiện';
   createdAt: string;
@@ -212,6 +321,7 @@ export interface InventoryItem {
 
 export interface DisposalRequest {
   _id: string;
+  equipmentId?: string;
   equipmentCode: string;
   equipmentName: string;
   department: string;

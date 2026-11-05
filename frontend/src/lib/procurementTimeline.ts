@@ -10,9 +10,9 @@ export function normalizeProcurementYear(value?: number | string): number {
 export function getAnnualProcurementDeadlines(yearValue?: number | string) {
   const year = normalizeProcurementYear(yearValue);
   return {
-    noticeDeadline: new Date(year, 0, 15, 23, 59, 59, 999),
-    requestDeadline: new Date(year, 0, 30, 23, 59, 59, 999),
-    planDeadline: new Date(year, 2, 1, 23, 59, 59, 999),
+    noticeDeadline: new Date(Date.UTC(year, 0, 15, 16, 59, 59, 999)),
+    requestDeadline: new Date(Date.UTC(year, 0, 30, 16, 59, 59, 999)),
+    planDeadline: new Date(Date.UTC(year, 2, 1, 16, 59, 59, 999)),
   };
 }
 

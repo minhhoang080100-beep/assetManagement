@@ -1,18 +1,29 @@
 import { Router } from 'express';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import Equipment from '../models/Equipment.js';
-import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
+import ProcurementNotice from '../models/ProcurementNotice.js';
+import { authMiddleware } from '../middleware/auth.js';
 import logAudit from '../helpers/logAudit.js';
 import { validateBody } from '../middleware/validate.js';
-import { createProcurementSchema, importProcurementSchema, updateProcurementSchema } from '../helpers/schemas.js';
-import { canAccessDepartment, departmentScopedQuery, forbid } from '../helpers/accessControl.js';
+import {
+  createProcurementSchema,
+  importProcurementSchema,
+  reviseRejectedProcurementSchema,
+  updateProcurementSchema,
+} from '../helpers/schemas.js';
+import { canAccessDepartment, departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
+import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
+import { withBestEffortTransaction } from '../helpers/transaction.js';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../helpers/procurementTimeline.js';
+import { getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
+import { parseNonFutureWorkflowDate, parseWarrantyDate } from '../helpers/workflowDates.js';
 
 const router = Router();
+const CONTRACT_THRESHOLD = 20_000_000;
 
 const PROCUREMENT_TRANSITIONS = {
-  ADMIN: {
+  HCTH: {
     'Chờ duyệt': ['Đã lập kế hoạch'],
     'TGĐ phê duyệt': ['Đang thực hiện'],
     'Đang thực hiện': ['Hoàn tất'],
@@ -25,163 +36,419 @@ const PROCUREMENT_TRANSITIONS = {
   },
 };
 
-function canTransition(role, from, to) {
-  return PROCUREMENT_TRANSITIONS[role]?.[from]?.includes(to) || false;
+function roleForWorkflow(user) {
+  return isHcth(user) ? 'HCTH' : user?.role;
 }
 
-// GET /api/procurements
+function canTransition(user, from, to) {
+  return PROCUREMENT_TRANSITIONS[roleForWorkflow(user)]?.[from]?.includes(to) || false;
+}
+
+function calculateTotal(items) {
+  return items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedPrice), 0);
+}
+
+function normalizeSupplier(value) {
+  return String(value || '').trim().toLocaleLowerCase('vi-VN');
+}
+
+function addYears(dateValue, years) {
+  const date = new Date(dateValue);
+  date.setFullYear(date.getFullYear() + years);
+  return date;
+}
+
+function validateCommercialDocuments(procurement, body) {
+  const selectedSupplier = normalizeSupplier(body.selectedSupplier);
+  if (!selectedSupplier) return 'Cần ghi rõ nhà cung cấp được lựa chọn.';
+
+  if (procurement.estimatedCost < CONTRACT_THRESHOLD) {
+    const quotations = body.quotations || [];
+    const suppliers = new Set(quotations.map((quote) => normalizeSupplier(quote.supplier)));
+    if (quotations.length < 3 || suppliers.size < 3) {
+      return 'Phiếu dưới 20 triệu cần tối thiểu 03 báo giá của 03 nhà cung cấp khác nhau.';
+    }
+    if (quotations.some((quote) => !String(quote.attachment || '').trim())) {
+      return 'Mỗi báo giá phải có tệp chứng từ đính kèm.';
+    }
+    if (!suppliers.has(selectedSupplier)) {
+      return 'Nhà cung cấp được chọn phải nằm trong danh sách báo giá.';
+    }
+  } else if (!String(body.contractNumber || '').trim() || !String(body.contractAttachment || '').trim()) {
+    return 'Phiếu từ 20 triệu trở lên cần cả số hợp đồng và tệp hợp đồng.';
+  }
+
+  return null;
+}
+
+function validateItemAcceptances(procurement, itemAcceptances) {
+  const provided = new Map();
+  const serialNumbers = new Set();
+  for (const acceptance of itemAcceptances) {
+    const id = String(acceptance.itemId);
+    if (provided.has(id)) return 'Danh sách nghiệm thu có dòng hàng bị lặp.';
+    provided.set(id, acceptance);
+    for (const serialNumber of acceptance.serialNumbers || []) {
+      const normalizedSerial = String(serialNumber).trim().toLocaleLowerCase('vi-VN');
+      if (serialNumbers.has(normalizedSerial)) return `Số serial "${serialNumber}" bị lặp trong biên bản nghiệm thu.`;
+      serialNumbers.add(normalizedSerial);
+    }
+  }
+
+  if (provided.size !== procurement.items.length) {
+    return 'Phải nghiệm thu đầy đủ từng dòng hàng của phiếu mua sắm.';
+  }
+
+  for (const item of procurement.items) {
+    const acceptance = provided.get(String(item._id));
+    if (!acceptance) return `Thiếu kết quả nghiệm thu cho hàng hóa "${item.name}".`;
+    if (acceptance.acceptedQuantity !== item.quantity) {
+      return `Số lượng nghiệm thu của "${item.name}" phải bằng ${item.quantity}.`;
+    }
+    if (acceptance.serialNumbers?.length && acceptance.serialNumbers.length !== acceptance.acceptedQuantity) {
+      return `Số serial của "${item.name}" phải khớp số lượng nghiệm thu.`;
+    }
+  }
+  return null;
+}
+
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    const procurements = await ProcurementRequest.find(departmentScopedQuery(req.user)).sort({ createdAt: -1 });
+    const query = { ...departmentScopedQuery(req.user), archivedAt: null };
+    const procurements = await ProcurementRequest.find(query).sort({ createdAt: -1 });
     res.json(procurements);
   } catch (error) {
     next(error);
   }
 });
 
-// POST /api/procurements
 router.post('/', authMiddleware, validateBody(createProcurementSchema), async (req, res, next) => {
   try {
     const procurementType = req.body.procurementType || 'Đột xuất';
     const targetYear = normalizeProcurementYear(req.body.targetYear);
     const annualDeadlines = getAnnualProcurementDeadlines(targetYear);
+    const { estimatedCost: ignoredClientTotal, lateReason, ...payload } = req.body;
+    const estimatedCost = calculateTotal(payload.items);
+    const requestedDate = new Date();
+    let procurementNotice;
+    let submissionDeadline = annualDeadlines.requestDeadline;
+    let lateSubmission;
+    if (isAnnualProcurement(procurementType)) {
+      const noticeQuery = {
+        targetYear,
+        status: 'Đã ban hành',
+      };
+      if (!isHcth(req.user)) noticeQuery.archivedAt = null;
+      procurementNotice = await ProcurementNotice.findOne(noticeQuery);
+      if (!procurementNotice) {
+        return res.status(400).json({ message: `Chưa có thông báo nhu cầu mua sắm năm ${targetYear} đang có hiệu lực.` });
+      }
+      submissionDeadline = getEffectiveNoticeDeadline(procurementNotice, 'REQUEST');
+      if (isPastDeadline(requestedDate, submissionDeadline)) {
+        if (!isHcth(req.user)) {
+          return res.status(400).json({
+            message: 'Đã hết hạn tiếp nhận nhu cầu. HCTH phải ban hành gia hạn chính thức trước khi đơn vị gửi phiếu.',
+          });
+        }
+        if (!String(lateReason || '').trim()) {
+          return res.status(400).json({ message: 'HCTH gửi nhu cầu sau hạn phải ghi rõ lý do chậm.' });
+        }
+        lateSubmission = {
+          reason: lateReason,
+          submittedBy: req.user.username,
+          submittedAt: requestedDate,
+          deadline: submissionDeadline,
+        };
+      }
+    }
     const procurement = new ProcurementRequest({
-      ...req.body,
+      ...payload,
+      estimatedCost,
       procurementType,
       targetYear,
-      submissionDeadline: isAnnualProcurement(procurementType) ? annualDeadlines.requestDeadline : undefined,
+      submissionDeadline: isAnnualProcurement(procurementType) ? submissionDeadline : undefined,
+      procurementNoticeId: procurementNotice?._id,
       department: req.user.department,
       requestedBy: req.user.username,
+      requestedDate,
+      retentionUntil: addYears(requestedDate, 5),
+      lateSubmission,
       status: 'Chờ duyệt',
     });
     await procurement.save();
-    await logAudit('TẠO MỚI', 'Phiếu mua sắm', procurement._id.toString(), req.user.username, `Lập phiếu mua sắm mới: ${procurement.title}`);
+    await logAudit(
+      lateSubmission ? 'TẠO MUỘN' : 'TẠO MỚI',
+      'Phiếu mua sắm',
+      procurement._id.toString(),
+      req.user.username,
+      `Lập phiếu mua sắm mới: ${procurement.title}; tổng do hệ thống tính: ${estimatedCost}${lateSubmission ? `; lý do muộn: ${lateSubmission.reason}` : ''}`,
+    );
     res.status(201).json(procurement);
   } catch (error) {
     next(error);
   }
 });
 
-// PUT /api/procurements/:id
 router.put('/:id', authMiddleware, validateBody(updateProcurementSchema), async (req, res, next) => {
   try {
-    const existing = await ProcurementRequest.findById(req.params.id);
+    const existing = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
     if (!existing) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
     if (!canAccessDepartment(req.user, existing.department)) return forbid(res);
-    if (!canTransition(req.user.role, existing.status, req.body.status)) {
+    if (!canTransition(req.user, existing.status, req.body.status)) {
       return forbid(res, `Không được chuyển trạng thái từ "${existing.status}" sang "${req.body.status}".`);
     }
 
     const update = { status: req.body.status };
-    if (req.user.role === 'ADMIN' && req.body.status === 'Đã lập kế hoạch') {
-      const totalQuotes = req.body.quotations?.length || 0;
-      if (existing.estimatedCost < 20000000 && totalQuotes < 3) {
-        return res.status(400).json({ message: 'Phiếu dưới 20 triệu cần tối thiểu 03 báo giá theo SOP.' });
-      }
-      if (existing.estimatedCost >= 20000000 && !req.body.contractAttachment && !req.body.contractNumber) {
-        return res.status(400).json({ message: 'Phiếu từ 20 triệu trở lên cần thông tin hợp đồng hoặc file hợp đồng.' });
-      }
+    if (isHcth(req.user) && req.body.status === 'Đã lập kế hoạch') {
+      const documentError = validateCommercialDocuments(existing, req.body);
+      if (documentError) return res.status(400).json({ message: documentError });
+
       update.hcthOpinion = req.body.hcthOpinion;
       update.quotations = req.body.quotations || [];
       update.selectedSupplier = req.body.selectedSupplier;
       update.contractNumber = req.body.contractNumber;
       update.contractAttachment = req.body.contractAttachment;
-      update.requiresContract = existing.estimatedCost >= 20000000;
+      update.requiresContract = existing.estimatedCost >= CONTRACT_THRESHOLD;
       update.reviewedBy = req.user.username;
       update.reviewedDate = new Date();
       update.dueDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
     }
-    if (['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role) && req.body.status === 'TGĐ phê duyệt') {
-      update.approvedBy = req.user.username;
-      update.approvedDate = new Date();
+
+    if (['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role)
+      && ['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status)) {
+      if (!(await canApproveWorkflow(req.user, 'PROCUREMENT'))) {
+        return forbid(res, 'Phó Tổng giám đốc chưa có ủy quyền mua sắm còn hiệu lực.');
+      }
+      if (isAnnualProcurement(existing.procurementType) || existing.procurementPlanId) {
+        return res.status(400).json({ message: 'Phiếu định kỳ phải được phê duyệt thông qua kế hoạch mua sắm tổng hợp BM.HCTH.05.02.' });
+      }
+      if (req.body.status === 'Từ chối') {
+        const rejectionReason = String(req.body.rejectionReason || '').trim();
+        if (!rejectionReason) {
+          return res.status(400).json({ message: 'Phải ghi rõ lý do và yêu cầu điều chỉnh khi từ chối phiếu mua sắm.' });
+        }
+        update.rejectionReason = rejectionReason;
+        update.rejectedBy = req.user.username;
+        update.rejectedDate = new Date();
+      } else {
+        update.approvedBy = req.user.username;
+        update.approvedDate = new Date();
+      }
     }
 
-    const procurement = await ProcurementRequest.findByIdAndUpdate(req.params.id, update, { returnDocument: 'after', runValidators: true });
-    if (!procurement) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
-    await logAudit('CẬP NHẬT', 'Phiếu mua sắm', procurement._id.toString(), req.user.username, `Cập nhật trạng thái phiếu mua sắm: ${procurement.status}`);
+    const procurement = await ProcurementRequest.findOneAndUpdate(
+      { _id: existing._id, status: existing.status, archivedAt: null },
+      update,
+      { returnDocument: 'after', runValidators: true },
+    );
+    if (!procurement) return res.status(409).json({ message: 'Phiếu đã được cập nhật bởi thao tác khác. Vui lòng tải lại.' });
+    await logAudit(
+      req.body.status === 'Từ chối' ? 'TỪ CHỐI' : 'CẬP NHẬT',
+      'Phiếu mua sắm',
+      procurement._id.toString(),
+      req.user.username,
+      `Cập nhật trạng thái phiếu mua sắm: ${procurement.status}${update.rejectionReason ? `; lý do: ${update.rejectionReason}` : ''}`,
+    );
     res.json(procurement);
   } catch (error) {
     next(error);
   }
 });
 
-// DELETE /api/procurements/:id
-router.delete('/:id', authMiddleware, authorizeRoles('ADMIN'), async (req, res, next) => {
+router.patch('/:id/revise', authMiddleware, validateBody(reviseRejectedProcurementSchema), async (req, res, next) => {
   try {
-    const result = await ProcurementRequest.findByIdAndDelete(req.params.id);
-    if (!result) return res.status(404).json({ message: 'Không tìm thấy phiếu mua sắm' });
-    await logAudit('XÓA', 'Phiếu mua sắm', result._id.toString(), req.user.username, `Xóa phiếu mua sắm: ${result.title}`);
-    res.json({ message: 'Đã xóa phiếu mua sắm thành công' });
+    const existing = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
+    if (!existing) return res.status(404).json({ message: 'Không tìm thấy phiếu mua sắm' });
+    if (existing.status !== 'Từ chối') {
+      return res.status(400).json({ message: 'Chỉ được điều chỉnh phiếu đang ở trạng thái Từ chối.' });
+    }
+    if (isAnnualProcurement(existing.procurementType) || existing.procurementPlanId) {
+      return res.status(400).json({ message: 'Phiếu thuộc kế hoạch tổng hợp phải được điều chỉnh qua BM.HCTH.05.02.' });
+    }
+
+    const isOwningDepartment = String(existing.department) === String(req.user.department);
+    const isDepartmentOperator = ['USER', 'MANAGER', 'HCTH'].includes(req.user.role);
+    if (!isOwningDepartment || !isDepartmentOperator) {
+      return forbid(res, 'Chỉ đơn vị lập phiếu mới được điều chỉnh và gửi lại phiếu bị từ chối.');
+    }
+
+    const estimatedCost = calculateTotal(req.body.items);
+    const resubmittedAt = new Date();
+    const procurement = await ProcurementRequest.findOneAndUpdate(
+      { _id: existing._id, status: 'Từ chối', archivedAt: null },
+      {
+        $set: {
+          title: req.body.title,
+          reason: req.body.reason,
+          requesterName: req.body.requesterName,
+          items: req.body.items,
+          attachment: req.body.attachment || '',
+          estimatedCost,
+          status: 'Chờ duyệt',
+          lastResubmittedBy: req.user.username,
+          lastResubmittedAt: resubmittedAt,
+        },
+        $inc: { revisionCount: 1 },
+        $unset: {
+          hcthOpinion: 1,
+          quotations: 1,
+          selectedSupplier: 1,
+          contractNumber: 1,
+          contractAttachment: 1,
+          requiresContract: 1,
+          reviewedBy: 1,
+          reviewedDate: 1,
+          dueDate: 1,
+          approvedBy: 1,
+          approvedDate: 1,
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    );
+    if (!procurement) {
+      return res.status(409).json({ message: 'Phiếu vừa thay đổi; vui lòng tải lại trước khi gửi.' });
+    }
+
+    await logAudit(
+      'GỬI LẠI',
+      'Phiếu mua sắm',
+      procurement._id.toString(),
+      req.user.username,
+      `Điều chỉnh và gửi lại phiếu bị từ chối; lần ${procurement.revisionCount}; tổng dự toán do hệ thống tính: ${estimatedCost}`,
+    );
+    res.json(procurement);
   } catch (error) {
     next(error);
   }
 });
 
-// POST /api/procurements/:id/import — Nghiệm thu, bàn giao và nhập kho từ phiếu hoàn tất
-router.post('/:id/import', authMiddleware, authorizeRoles('ADMIN'), validateBody(importProcurementSchema), async (req, res, next) => {
+router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
   try {
-    const proc = await ProcurementRequest.findById(req.params.id);
-    if (!proc) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
-    if (proc.status !== 'Hoàn tất') return res.status(400).json({ message: 'Phiếu chưa hoàn tất' });
+    const current = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
+    if (!current) return res.status(404).json({ message: 'Không tìm thấy phiếu mua sắm' });
+    if (!['Chờ duyệt', 'Từ chối', 'Đã nhập kho'].includes(current.status)) {
+      return res.status(400).json({ message: 'Không được lưu trữ phiếu đang nằm trong quy trình mua sắm.' });
+    }
+    if (current.procurementPlanId && current.status !== 'Đã nhập kho') {
+      return res.status(400).json({ message: 'Phiếu đang thuộc kế hoạch tổng hợp; cần xử lý kế hoạch trước.' });
+    }
+    const result = await ProcurementRequest.findOneAndUpdate(
+      { _id: current._id, status: current.status, archivedAt: null },
+      { archivedAt: new Date(), archivedBy: req.user.username, archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ') },
+      { returnDocument: 'after' },
+    );
+    if (!result) return res.status(409).json({ message: 'Phiếu vừa thay đổi; vui lòng tải lại.' });
+    await logAudit('LƯU TRỮ', 'Phiếu mua sắm', result._id.toString(), req.user.username, `Lưu trữ phiếu mua sắm: ${result.title}`);
+    res.json({ message: 'Đã chuyển phiếu mua sắm vào kho lưu trữ' });
+  } catch (error) {
+    next(error);
+  }
+});
 
-    let importedCount = 0;
-    const handoverDate = req.body.handoverDate ? new Date(req.body.handoverDate) : new Date();
-    const warrantyUntil = req.body.warrantyUntil ? new Date(req.body.warrantyUntil) : undefined;
-    const supplier = req.body.supplier || proc.selectedSupplier || '';
-    const receiverName = req.body.receiverName || proc.requesterName || proc.department;
-    const accessories = req.body.accessories || '';
-    const acceptanceNote = req.body.acceptanceNote || 'Đã nghiệm thu, bàn giao và hướng dẫn sử dụng theo BM.HCTH.05.03.';
+router.post('/:id/import', authMiddleware, requireHcth, validateBody(importProcurementSchema), async (req, res, next) => {
+  try {
+    const procurement = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
+    if (!procurement) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
+    if (procurement.status === 'Đã nhập kho') {
+      return res.json({ message: 'Phiếu đã được nhập kho trước đó.', count: procurement.importedEquipmentIds.length, alreadyImported: true });
+    }
+    if (procurement.status !== 'Hoàn tất') return res.status(400).json({ message: 'Phiếu chưa hoàn tất' });
+    if (req.body.testResult !== 'Đạt') {
+      return res.status(400).json({ message: 'Chỉ được nhập kho khi kết quả kiểm tra/chạy thử đạt yêu cầu.' });
+    }
+    if (normalizeSupplier(req.body.supplier) !== normalizeSupplier(procurement.selectedSupplier)) {
+      return res.status(400).json({ message: 'Nhà cung cấp bàn giao không khớp nhà cung cấp đã được lựa chọn.' });
+    }
+    const acceptanceError = validateItemAcceptances(procurement, req.body.itemAcceptances);
+    if (acceptanceError) return res.status(400).json({ message: acceptanceError });
 
-    for (const item of proc.items) {
-      for (let i = 0; i < item.quantity; i++) {
-        const code = await generateSequentialCode({
-          key: 'equipment',
-          prefix: 'TB-MUA',
-          model: Equipment,
-        });
+    const handoverDate = parseNonFutureWorkflowDate(req.body.handoverDate, 'Ngày bàn giao');
+    const warrantyUntil = parseWarrantyDate(req.body.warrantyUntil, handoverDate, req.body.warrantyMonths);
+    const acceptanceByItem = new Map(req.body.itemAcceptances.map((item) => [String(item.itemId), item]));
+    const equipmentPayloads = [];
 
-        const newEq = new Equipment({
+    for (const item of procurement.items) {
+      const itemAcceptance = acceptanceByItem.get(String(item._id));
+      for (let unitIndex = 0; unitIndex < item.quantity; unitIndex += 1) {
+        const code = await generateSequentialCode({ key: 'equipment', prefix: 'TB-MUA', model: Equipment });
+        equipmentPayloads.push({
           code,
           name: item.name,
-          specs: item.specs || `Theo phiếu ĐNMS ${proc._id.toString().slice(-6)}`,
-          department: proc.department,
+          specs: item.specs || `Theo phiếu ĐNMS ${procurement._id.toString().slice(-6)}`,
+          department: procurement.department,
           status: 'Tốt',
           condition: 100,
-          purchaseYear: new Date().getFullYear(),
+          purchaseYear: handoverDate.getFullYear(),
+          price: item.estimatedPrice,
+          supplier: req.body.supplier,
+          supplierPhone: req.body.supplierPhone,
+          accessories: req.body.accessories,
+          warrantyMonths: req.body.warrantyMonths,
+          warrantyUntil,
+          custodianName: req.body.receiverName,
+          procurementSource: { requestId: procurement._id, itemId: item._id, unitIndex },
           history: [{
             date: handoverDate,
             type: 'Nghiệm thu mới',
             description: [
-              `Nghiệm thu, bàn giao từ phiếu mua sắm ${proc.title}.`,
-              supplier ? `Nhà cung cấp: ${supplier}.` : '',
-              receiverName ? `Người/đơn vị nhận: ${receiverName}.` : '',
-              accessories ? `Phụ kiện kèm theo: ${accessories}.` : '',
-              warrantyUntil ? `Bảo hành đến: ${warrantyUntil.toLocaleDateString('vi-VN')}.` : '',
-              acceptanceNote,
-            ].filter(Boolean).join(' ')
-          }]
+              `Nghiệm thu BM.HCTH.05.03 từ phiếu ${procurement.title}.`,
+              `Tình trạng: ${itemAcceptance.condition}.`,
+              itemAcceptance.serialNumbers?.[unitIndex] ? `Serial: ${itemAcceptance.serialNumbers[unitIndex]}.` : '',
+              `Bên giao: ${req.body.giverName} - ${req.body.giverPosition}.`,
+              `Bên nhận: ${req.body.receiverName} - ${req.body.receiverPosition}.`,
+              req.body.acceptanceNote,
+            ].filter(Boolean).join(' '),
+          }],
         });
-        await newEq.save();
-        importedCount++;
       }
     }
 
-    proc.status = 'Đã nhập kho';
-    proc.handover = {
-      receiverName,
-      supplier,
-      accessories,
-      warrantyUntil,
-      acceptanceNote,
-      handoverDate,
-      createdBy: req.user.username,
-      createdAt: new Date(),
-    };
-    await proc.save();
-    await logAudit('NHẬP KHO', 'Phiếu mua sắm', proc._id.toString(), req.user.username, `Nhập kho thành công ${importedCount} thiết bị từ phiếu mua sắm: ${proc.title}`);
+    let inserted = [];
+    await withBestEffortTransaction(async (session) => {
+        const current = await ProcurementRequest.findOne({
+          _id: procurement._id,
+          status: 'Hoàn tất',
+          archivedAt: null,
+        }).session(session);
+        if (!current) throw new Error('Phiếu đã thay đổi trạng thái; vui lòng tải lại trước khi nhập kho.');
 
-    res.json({ message: `Đã nhập kho thành công ${importedCount} thiết bị!` });
+        inserted = await Equipment.insertMany(equipmentPayloads, { session, ordered: true });
+        current.status = 'Đã nhập kho';
+        current.handover = {
+          giverName: req.body.giverName,
+          giverPosition: req.body.giverPosition,
+          receiverName: req.body.receiverName,
+          receiverPosition: req.body.receiverPosition,
+          supplier: req.body.supplier,
+          supplierPhone: req.body.supplierPhone,
+          accessories: req.body.accessories,
+          warrantyMonths: req.body.warrantyMonths,
+          warrantyUntil,
+          technicalCondition: req.body.technicalCondition,
+          testResult: req.body.testResult,
+          usageGuidanceConfirmed: true,
+          receiverCommitmentConfirmed: true,
+          acceptanceNote: req.body.acceptanceNote,
+          handoverAttachment: req.body.handoverAttachment,
+          itemAcceptances: req.body.itemAcceptances,
+          handoverDate,
+          createdBy: req.user.username,
+          createdAt: new Date(),
+        };
+        current.importedEquipmentIds = inserted.map((equipment) => equipment._id);
+        await current.save({ session });
+    });
+
+    await logAudit('NHẬP KHO', 'Phiếu mua sắm', procurement._id.toString(), req.user.username, `Nhập kho ${inserted.length} thiết bị có BM.HCTH.05.03: ${procurement.title}`);
+    res.json({ message: `Đã nghiệm thu và nhập kho ${inserted.length} thiết bị.`, count: inserted.length });
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    if (error.code === 11000) {
+      const imported = await ProcurementRequest.findById(req.params.id).select('status importedEquipmentIds').lean();
+      if (imported?.status === 'Đã nhập kho') {
+        return res.json({ message: 'Phiếu đã được nhập kho bởi thao tác khác.', count: imported.importedEquipmentIds?.length || 0, alreadyImported: true });
+      }
+    }
     next(error);
   }
 });

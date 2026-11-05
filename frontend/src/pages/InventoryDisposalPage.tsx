@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
-import { isApproverRole } from '../lib/access';
+import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit, InventoryItem } from '../lib/types';
 import { getErrorMessage } from '../lib/errors';
 
@@ -20,16 +20,15 @@ interface CreateInventoryPayload {
 }
 
 interface CreateDisposalPayload {
-  equipmentCode: string;
-  equipmentName: string;
-  department: string;
+  equipmentId: string;
   reason: string;
   note?: string;
 }
 
 export default function InventoryDisposalPage() {
   const { user } = useOutletContext<OutletCtx>();
-  const canApprove = isApproverRole(user.role);
+  const canApprove = canApproveScope(user, 'DISPOSAL');
+  const isHcth = isHcthRole(user.role);
   const queryClient = useQueryClient();
   const [auditTitle, setAuditTitle] = useState(`Kiểm kê tài sản ${new Date().getFullYear()}`);
   const [auditPeriod, setAuditPeriod] = useState(`${new Date().getFullYear()}`);
@@ -92,32 +91,33 @@ export default function InventoryDisposalPage() {
   });
 
   const selectedEquipment = equipments.find((eq) => eq.code === selectedCode);
+  const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
 
   const createAudit = () => {
-    if (equipments.length === 0) return toast.error('Chưa có thiết bị để kiểm kê.');
+    if (activeEquipments.length === 0) return toast.error('Chưa có tài sản đang hoạt động để kiểm kê.');
     createAuditMutation.mutate({
       title: auditTitle,
       period: auditPeriod,
       department: user.department,
-      items: equipments.map((eq) => ({
+      items: activeEquipments.map((eq) => ({
         equipmentCode: eq.code,
         equipmentName: eq.name,
         department: eq.department,
         actualStatus: eq.status,
         condition: eq.condition ?? 100,
         note: '',
-        recommendation: eq.status === 'Thanh lý' || eq.status === 'Kém phẩm chất' ? 'Thanh lý' : 'Không',
+        recommendation: eq.status === 'Kém phẩm chất' ? 'Thanh lý' : 'Không',
       })),
     });
   };
 
   const createDisposal = () => {
     if (!selectedEquipment) return toast.error('Chọn thiết bị cần thanh lý.');
+    const equipmentId = selectedEquipment._id;
+    if (!equipmentId) return toast.error('Tài sản chưa có định danh hợp lệ; vui lòng tải lại danh mục.');
     if (!disposalReason.trim()) return toast.error('Nhập lý do thanh lý.');
     createDisposalMutation.mutate({
-      equipmentCode: selectedEquipment.code,
-      equipmentName: selectedEquipment.name,
-      department: selectedEquipment.department,
+      equipmentId,
       reason: disposalReason,
     });
   };
@@ -133,12 +133,18 @@ export default function InventoryDisposalPage() {
         <p className="text-muted-foreground mt-1">Quản lý biên bản kiểm kê tài sản và hồ sơ thanh lý theo SOP.</p>
       </div>
 
-      {user.role === 'ADMIN' && (
+      {user.role === 'DEPUTY_DIRECTOR' && !canApprove && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          Chưa có ủy quyền thanh lý tài sản còn hiệu lực; các nút phê duyệt được ẩn.
+        </div>
+      )}
+
+      {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">
           <div className="rounded-xl border bg-card p-5 space-y-3">
             <h2 className="font-semibold">Lập biên bản kiểm kê</h2>
-            <input value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" />
-            <input value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" />
+            <label htmlFor="audit-title" className="block text-sm">Tên biên bản<input id="audit-title" value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="w-full border rounded px-3 py-2 text-sm mt-1" /></label>
+            <label htmlFor="audit-period" className="block text-sm">Kỳ kiểm kê<input id="audit-period" value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="w-full border rounded px-3 py-2 text-sm mt-1" /></label>
             <button onClick={createAudit} className="bg-emerald-600 text-white rounded-md px-4 py-2 text-sm hover:bg-emerald-700">Tạo từ danh mục hiện tại</button>
           </div>
 
@@ -146,7 +152,7 @@ export default function InventoryDisposalPage() {
             <h2 className="font-semibold">Lập hồ sơ thanh lý</h2>
             <select value={selectedCode} onChange={e => setSelectedCode(e.target.value)} className="w-full border rounded px-3 py-2 text-sm">
               <option value="">Chọn thiết bị</option>
-              {equipments.map((eq) => <option key={eq.code} value={eq.code}>{eq.code} - {eq.name}</option>)}
+              {activeEquipments.map((eq) => <option key={eq.code} value={eq.code}>{eq.code} - {eq.name}</option>)}
             </select>
             <textarea value={disposalReason} onChange={e => setDisposalReason(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Lý do thanh lý"></textarea>
             <button onClick={createDisposal} className="bg-red-600 text-white rounded-md px-4 py-2 text-sm hover:bg-red-700">Lập hồ sơ</button>
@@ -166,7 +172,7 @@ export default function InventoryDisposalPage() {
                 </div>
                 <span className="text-xs rounded-full bg-slate-100 px-2 py-1 h-fit">{audit.status}</span>
               </div>
-              {user.role === 'ADMIN' && audit.status === 'Đang kiểm kê' && (
+              {isHcth && audit.status === 'Đang kiểm kê' && (
                 <button onClick={() => completeAuditMutation.mutate(audit._id)} className="text-xs bg-emerald-100 text-emerald-700 rounded px-2 py-1">Hoàn tất kiểm kê</button>
               )}
             </div>
@@ -193,7 +199,7 @@ export default function InventoryDisposalPage() {
                     <button onClick={() => updateDisposalMutation.mutate({ id: item._id, status: 'Từ chối' })} className="inline-flex items-center gap-1 text-xs bg-red-100 text-red-700 rounded px-2 py-1"><XCircle className="w-3 h-3" /> Từ chối</button>
                   </>
                 )}
-                {user.role === 'ADMIN' && item.status === 'TGĐ phê duyệt' && (
+                {isHcth && item.status === 'TGĐ phê duyệt' && (
                   <button onClick={() => updateDisposalMutation.mutate({ id: item._id, status: 'Đã thanh lý' })} className="inline-flex items-center gap-1 text-xs bg-red-600 text-white rounded px-2 py-1"><Trash2 className="w-3 h-3" /> Xác nhận thanh lý</button>
                 )}
               </div>

@@ -13,6 +13,7 @@ import MaintenancePlanPage from './pages/MaintenancePlanPage';
 import InventoryDisposalPage from './pages/InventoryDisposalPage';
 import LoginPage from './pages/LoginPage';
 import type { AuthUser } from './lib/types';
+import api from './lib/api';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -47,6 +48,9 @@ function App() {
       queryClient.clear();
     };
     window.addEventListener('auth:logout', onForceLogout);
+    if (localStorage.getItem('token')) {
+      void api.refreshAttachmentSession().catch(() => undefined);
+    }
     return () => window.removeEventListener('auth:logout', onForceLogout);
   }, []);
 
@@ -57,6 +61,7 @@ function App() {
   };
 
   const handleLogout = () => {
+    void api.logout().catch(() => undefined);
     setUser(null);
     localStorage.removeItem('token');
     localStorage.removeItem('user');

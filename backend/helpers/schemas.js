@@ -4,14 +4,32 @@ import { VALID_EQUIPMENT_TYPES } from './constants.js';
 const nonEmptyString = z.string().trim().min(1);
 const optionalString = z.string().trim().optional().or(z.literal(''));
 const mongoId = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'ID không hợp lệ');
+const dateOrDateTime = z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không hợp lệ'));
+const approvalDelegationSchema = z.object({
+  isActive: z.boolean(),
+  reference: optionalString,
+  validFrom: dateOrDateTime.optional().or(z.literal('')),
+  validUntil: dateOrDateTime.optional().or(z.literal('')),
+  scopes: z.array(z.enum(['PROCUREMENT', 'REPAIR', 'MAINTENANCE', 'DISPOSAL'])).max(4),
+}).superRefine((data, ctx) => {
+  if (!data.isActive) return;
+  if (!data.reference) ctx.addIssue({ code: 'custom', path: ['reference'], message: 'Cần số/văn bản ủy quyền.' });
+  if (!data.validFrom) ctx.addIssue({ code: 'custom', path: ['validFrom'], message: 'Cần ngày bắt đầu ủy quyền.' });
+  if (!data.validUntil) ctx.addIssue({ code: 'custom', path: ['validUntil'], message: 'Cần ngày kết thúc ủy quyền.' });
+  if (data.scopes.length === 0) ctx.addIssue({ code: 'custom', path: ['scopes'], message: 'Cần ít nhất một phạm vi ủy quyền.' });
+  if (data.validFrom && data.validUntil && new Date(data.validFrom) > new Date(data.validUntil)) {
+    ctx.addIssue({ code: 'custom', path: ['validUntil'], message: 'Ngày kết thúc phải sau ngày bắt đầu.' });
+  }
+});
 
 export const equipmentStatusSchema = z.enum(['Tốt', 'Đang sửa chữa', 'Kém phẩm chất', 'Thanh lý']);
+const operationalEquipmentStatusSchema = z.enum(['Tốt', 'Kém phẩm chất']);
 export const repairStatusSchema = z.enum(['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Từ chối', 'Đang sửa chữa', 'Đã hoàn thành']);
 export const procurementStatusSchema = z.enum(['Chờ duyệt', 'Đã lập kế hoạch', 'TGĐ phê duyệt', 'Từ chối', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho']);
 export const procurementPlanStatusSchema = z.enum(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối']);
 export const maintenancePlanStatusSchema = z.enum(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối', 'Đã thực hiện']);
 export const procurementTypeSchema = z.enum(['Định kỳ', 'Đột xuất']);
-export const userRoleSchema = z.enum(['ADMIN', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR']);
+export const userRoleSchema = z.enum(['ADMIN', 'HCTH', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR']);
 const targetYearSchema = z.coerce.number().int().min(2020).max(2100).optional();
 
 export const idParamSchema = z.object({ id: mongoId });
@@ -21,7 +39,10 @@ export const createEquipmentSchema = z.object({
   name: nonEmptyString,
   specs: optionalString,
   department: nonEmptyString,
-  status: equipmentStatusSchema.optional(),
+  // Workflow-owned states are never accepted by the day-to-day create/import API.
+  // "Đang sửa chữa" belongs to a repair request and "Thanh lý" belongs to an
+  // approved disposal request.
+  status: operationalEquipmentStatusSchema.optional(),
   condition: z.coerce.number().min(0).max(100).optional(),
   purchaseYear: z.coerce.number().int().min(1990).max(2100).optional(),
   price: z.coerce.number().min(0).optional(),
@@ -50,13 +71,21 @@ export const equipmentMaintenanceSchema = z.object({
 });
 
 export const createRepairSchema = z.object({
-  equipmentId: mongoId.optional(),
-  equipmentCode: nonEmptyString,
-  equipmentName: nonEmptyString,
+  equipmentId: mongoId,
   issue: nonEmptyString.max(3000),
   requestType: z.enum(['Sửa chữa', 'Thay thế linh kiện']).default('Sửa chữa'),
   requesterName: nonEmptyString.max(200),
   attachment: optionalString,
+});
+
+const acceptanceSchema = z.object({
+  testedBy: nonEmptyString.max(200),
+  receiverName: nonEmptyString.max(200),
+  technicalCondition: nonEmptyString.max(1000),
+  testResult: z.enum(['Đạt', 'Không đạt']),
+  acceptanceNote: nonEmptyString.max(3000),
+  acceptanceDate: dateOrDateTime,
+  attachment: nonEmptyString.max(2000),
 });
 
 export const updateRepairSchema = z.object({
@@ -67,7 +96,8 @@ export const updateRepairSchema = z.object({
   solution: optionalString,
   cost: z.coerce.number().min(0).optional(),
   performedBy: optionalString,
-  completedDate: z.string().datetime().optional(),
+  completedDate: dateOrDateTime.optional(),
+  acceptance: acceptanceSchema.optional(),
 });
 
 const procurementItemSchema = z.object({
@@ -80,8 +110,8 @@ const procurementItemSchema = z.object({
 
 const quotationSchema = z.object({
   supplier: nonEmptyString.max(300),
-  price: z.coerce.number().min(0),
-  attachment: optionalString,
+  price: z.coerce.number().positive('Giá báo phải lớn hơn 0.'),
+  attachment: nonEmptyString.max(2000),
   note: optionalString,
 });
 
@@ -89,11 +119,13 @@ export const createProcurementSchema = z.object({
   title: nonEmptyString.max(500),
   reason: nonEmptyString.max(3000),
   requesterName: nonEmptyString.max(200),
-  estimatedCost: z.coerce.number().min(0),
+  // Chỉ giữ để tương thích client cũ; route luôn tự tính lại từ items.
+  estimatedCost: z.coerce.number().min(0).optional(),
   items: z.array(procurementItemSchema).min(1).max(200),
   procurementType: procurementTypeSchema.default('Đột xuất'),
   targetYear: targetYearSchema,
   attachment: optionalString,
+  lateReason: optionalString,
 });
 
 export const updateProcurementSchema = z.object({
@@ -103,16 +135,77 @@ export const updateProcurementSchema = z.object({
   selectedSupplier: optionalString,
   contractNumber: optionalString,
   contractAttachment: optionalString,
+  rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),
+}).superRefine((data, ctx) => {
+  if (data.status === 'Từ chối' && !data.rejectionReason) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['rejectionReason'],
+      message: 'Phải ghi rõ lý do và yêu cầu điều chỉnh khi từ chối.',
+    });
+  }
+});
+
+export const reviseRejectedProcurementSchema = createProcurementSchema.pick({
+  title: true,
+  reason: true,
+  requesterName: true,
+  items: true,
+  attachment: true,
+});
+
+const itemAcceptanceSchema = z.object({
+  itemId: mongoId,
+  acceptedQuantity: z.coerce.number().int().min(1).max(1000),
+  condition: nonEmptyString.max(1000),
+  serialNumbers: z.array(nonEmptyString.max(200)).max(1000).optional(),
 });
 
 export const importProcurementSchema = z.object({
-  receiverName: optionalString,
-  supplier: optionalString,
+  giverName: nonEmptyString.max(200),
+  giverPosition: optionalString,
+  giverTitle: optionalString,
+  receiverName: nonEmptyString.max(200),
+  receiverPosition: optionalString,
+  receiverTitle: optionalString,
+  supplier: nonEmptyString.max(300),
+  supplierPhone: nonEmptyString.max(100),
   accessories: optionalString,
-  warrantyUntil: z.string().datetime().optional().or(z.literal('')),
-  acceptanceNote: optionalString,
-  handoverDate: z.string().datetime().optional().or(z.literal('')),
-}).default({});
+  warrantyMonths: z.coerce.number().int().min(0).max(240).optional(),
+  warrantyUntil: dateOrDateTime.optional().or(z.literal('')),
+  technicalCondition: nonEmptyString.max(1000),
+  testResult: z.enum(['Đạt', 'Không đạt']),
+  usageGuidanceConfirmed: z.boolean().optional(),
+  guidanceConfirmed: z.boolean().optional(),
+  receiverCommitmentConfirmed: z.boolean().optional(),
+  commitmentConfirmed: z.boolean().optional(),
+  acceptanceNote: nonEmptyString.max(3000),
+  handoverDate: dateOrDateTime,
+  handoverAttachment: nonEmptyString.max(2000),
+  itemAcceptances: z.array(itemAcceptanceSchema).min(1).max(200),
+}).superRefine((data, ctx) => {
+  if (!data.giverPosition && !data.giverTitle) {
+    ctx.addIssue({ code: 'custom', path: ['giverPosition'], message: 'Cần chức vụ bên giao.' });
+  }
+  if (!data.receiverPosition && !data.receiverTitle) {
+    ctx.addIssue({ code: 'custom', path: ['receiverPosition'], message: 'Cần chức vụ bên nhận.' });
+  }
+  if (data.warrantyMonths === undefined && !data.warrantyUntil) {
+    ctx.addIssue({ code: 'custom', path: ['warrantyMonths'], message: 'Cần thời hạn bảo hành.' });
+  }
+  if (!(data.usageGuidanceConfirmed ?? data.guidanceConfirmed)) {
+    ctx.addIssue({ code: 'custom', path: ['usageGuidanceConfirmed'], message: 'Phải xác nhận đã hướng dẫn vận hành.' });
+  }
+  if (!(data.receiverCommitmentConfirmed ?? data.commitmentConfirmed)) {
+    ctx.addIssue({ code: 'custom', path: ['receiverCommitmentConfirmed'], message: 'Phải xác nhận cam kết của đơn vị nhận.' });
+  }
+}).transform((data) => ({
+  ...data,
+  giverPosition: data.giverPosition || data.giverTitle,
+  receiverPosition: data.receiverPosition || data.receiverTitle,
+  usageGuidanceConfirmed: data.usageGuidanceConfirmed ?? data.guidanceConfirmed,
+  receiverCommitmentConfirmed: data.receiverCommitmentConfirmed ?? data.commitmentConfirmed,
+}));
 
 export const createProcurementPlanSchema = z.object({
   title: nonEmptyString.max(500),
@@ -120,40 +213,114 @@ export const createProcurementPlanSchema = z.object({
   planType: procurementTypeSchema.default('Đột xuất'),
   targetYear: targetYearSchema,
   sourceProcurements: z.array(mongoId).min(1).max(100),
+  budgetSource: nonEmptyString.max(1000),
+  reviewBasis: nonEmptyString.max(3000),
   note: optionalString,
 });
 
 export const updateProcurementPlanSchema = z.object({
   status: procurementPlanStatusSchema,
+  rejectionReason: optionalString,
+  lateReason: optionalString,
+});
+
+export const createProcurementNoticeSchema = z.object({
+  targetYear: z.coerce.number().int().min(2020).max(2100),
+  title: nonEmptyString.max(500),
+  content: nonEmptyString.max(5000),
+  attachment: nonEmptyString.max(2000),
+});
+
+export const editProcurementNoticeSchema = z.object({
+  title: nonEmptyString.max(500).optional(),
+  content: nonEmptyString.max(5000).optional(),
+  attachment: nonEmptyString.max(2000).optional(),
+}).refine((data) => Object.keys(data).length > 0, {
+  message: 'Cần ít nhất một nội dung điều chỉnh.',
+});
+
+export const issueProcurementNoticeSchema = z.object({
+  issueDate: z.string().datetime(),
+  lateReason: optionalString,
+});
+
+export const extendProcurementNoticeSchema = z.object({
+  type: z.enum(['REQUEST', 'PLAN']),
+  deadline: z.string().datetime(),
+  reason: nonEmptyString.max(3000),
+  attachment: nonEmptyString.max(2000),
+});
+
+export const editProcurementPlanSchema = z.object({
+  title: nonEmptyString.max(500).optional(),
+  period: nonEmptyString.max(100).optional(),
+  sourceProcurements: z.array(mongoId).min(1).max(100).optional(),
+  budgetSource: nonEmptyString.max(1000).optional(),
+  reviewBasis: nonEmptyString.max(3000).optional(),
+  note: optionalString,
+}).refine((data) => Object.keys(data).length > 0, {
+  message: 'Cần ít nhất một nội dung điều chỉnh.',
 });
 
 const maintenanceItemSchema = z.object({
-  equipmentCode: nonEmptyString,
-  equipmentName: nonEmptyString,
-  department: optionalString,
+  equipmentId: mongoId,
   content: nonEmptyString.max(2000),
-  scheduledDate: optionalString,
-  status: z.enum(['Chưa thực hiện', 'Đã thực hiện']).optional(),
-  result: optionalString,
-  performedBy: optionalString,
-  note: optionalString,
+  scheduledDate: z.string().datetime(),
+  manufacturerRecommendation: optionalString,
 });
 
 export const createMaintenancePlanSchema = z.object({
   title: nonEmptyString.max(500),
   period: nonEmptyString.max(100),
+  planYear: z.coerce.number().int().min(2020).max(2100),
+  estimatedBudget: z.coerce.number().min(0),
+  budgetSource: nonEmptyString.max(1000),
+  latePlanningReason: optionalString,
   items: z.array(maintenanceItemSchema).min(1).max(500),
 });
 
 export const updateMaintenancePlanSchema = z.object({
   status: maintenancePlanStatusSchema,
+  rejectionReason: optionalString,
+});
+
+export const editMaintenancePlanSchema = z.object({
+  title: nonEmptyString.max(500).optional(),
+  period: nonEmptyString.max(100).optional(),
+  planYear: z.coerce.number().int().min(2020).max(2100).optional(),
+  estimatedBudget: z.coerce.number().min(0).optional(),
+  budgetSource: nonEmptyString.max(1000).optional(),
+  latePlanningReason: optionalString,
+  items: z.array(maintenanceItemSchema).min(1).max(500).optional(),
+}).refine((data) => Object.keys(data).length > 0, {
+  message: 'Cần ít nhất một nội dung điều chỉnh.',
+});
+
+export const maintenanceNoticeSchema = z.object({
+  noticeDate: z.string().datetime(),
+  attachment: nonEmptyString.max(2000),
+  note: optionalString,
+});
+
+export const maintenanceItemCompletionSchema = z.object({
+  result: nonEmptyString.max(3000),
+  performedBy: nonEmptyString.max(200),
+  completedDate: dateOrDateTime,
+  note: optionalString,
+  acceptance: acceptanceSchema,
+  requiresRepair: z.boolean().optional().default(false),
+  repairIssue: optionalString,
+}).superRefine((data, ctx) => {
+  if (data.requiresRepair && !data.repairIssue) {
+    ctx.addIssue({ code: 'custom', path: ['repairIssue'], message: 'Cần mô tả hư hỏng để lập BM.HCTH.05.04.' });
+  }
 });
 
 const inventoryItemSchema = z.object({
   equipmentCode: nonEmptyString,
   equipmentName: nonEmptyString,
   department: nonEmptyString,
-  actualStatus: equipmentStatusSchema,
+  actualStatus: z.enum(['Tốt', 'Đang sửa chữa', 'Kém phẩm chất']),
   condition: z.coerce.number().min(0).max(100).optional(),
   note: optionalString,
   recommendation: z.enum(['Không', 'Sửa chữa', 'Thanh lý']).default('Không'),
@@ -171,11 +338,13 @@ export const updateInventoryAuditSchema = z.object({
 });
 
 export const createDisposalRequestSchema = z.object({
-  equipmentCode: nonEmptyString,
-  equipmentName: nonEmptyString,
-  department: nonEmptyString,
+  equipmentId: mongoId.optional(),
+  equipmentCode: nonEmptyString.optional(),
   reason: nonEmptyString.max(3000),
   note: optionalString,
+}).refine((data) => data.equipmentId || data.equipmentCode, {
+  message: 'Cần chọn một tài sản có trong danh mục.',
+  path: ['equipmentId'],
 });
 
 export const updateDisposalRequestSchema = z.object({
@@ -195,6 +364,15 @@ export const createUserSchema = z.object({
   role: userRoleSchema.default('USER'),
   department: nonEmptyString.max(300),
   isActive: z.boolean().optional(),
+  approvalDelegation: approvalDelegationSchema.optional(),
+}).superRefine((data, ctx) => {
+  if (data.role === 'DEPUTY_DIRECTOR' && !data.approvalDelegation) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['approvalDelegation'],
+      message: 'Tài khoản PTGĐ phải có hồ sơ ủy quyền rõ ràng (có thể để chưa kích hoạt).',
+    });
+  }
 });
 
 export const updateUserSchema = z.object({
@@ -202,6 +380,7 @@ export const updateUserSchema = z.object({
   role: userRoleSchema.optional(),
   department: nonEmptyString.max(300).optional(),
   isActive: z.boolean().optional(),
+  approvalDelegation: approvalDelegationSchema.optional(),
 }).refine((data) => Object.keys(data).length > 0, {
   message: 'Cần ít nhất một thông tin cập nhật',
 });

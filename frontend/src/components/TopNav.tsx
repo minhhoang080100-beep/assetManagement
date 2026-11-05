@@ -3,7 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { Package, Wrench, CalendarCheck, Home, Bell, LogOut, ChevronDown, User, History, ClipboardList, Clock, ClipboardCheck, Users } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
-import { getRoleName, isApproverRole } from '../lib/access';
+import { canApproveScope, getRoleName, isApproverRole, isHcthRole } from '../lib/access';
 import { countOverdue } from '../lib/sla';
 import { getAnnualProcurementDeadlines, isAnnualProcurement } from '../lib/procurementTimeline';
 import type { AuthUser, MaintenancePlan, NotificationItem, Procurement, ProcurementPlan, Repair } from '../lib/types';
@@ -17,6 +17,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const navigate = useNavigate();
+  const isHcth = isHcthRole(user.role);
 
   const { data: notifications = [] } = useQuery({
     queryKey: ['notifications', user.role],
@@ -26,7 +27,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           api.get<Repair[]>('/api/repairs').catch(() => [] as Repair[]),
           api.get<Procurement[]>('/api/procurements').catch(() => [] as Procurement[]),
           api.get<MaintenancePlan[]>('/api/maintenance-plans').catch(() => [] as MaintenancePlan[]),
-          isApproverRole(user.role) || user.role === 'ADMIN'
+          isApproverRole(user.role) || isHcth
             ? api.get<ProcurementPlan[]>('/api/procurement-plans').catch(() => [] as ProcurementPlan[])
             : Promise.resolve([] as ProcurementPlan[]),
         ]);
@@ -38,7 +39,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
         const annualRequests = procs.filter(p => isAnnualProcurement(p.procurementType) && (p.targetYear || currentYear) === currentYear);
         const annualPlans = procurementPlans.filter(p => isAnnualProcurement(p.planType) && (p.targetYear || currentYear) === currentYear);
         
-        if (user.role === 'ADMIN') {
+        if (isHcth) {
           const now = Date.now();
           const annualPending = annualRequests.filter(p => p.status === 'Chờ duyệt').length;
           if (annualPending > 0 && now > annualDeadlines.requestDeadline.getTime()) {
@@ -58,28 +59,31 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           const pCount2 = procs.filter(p => p.status === 'TGĐ phê duyệt').length;
           if (pCount2 > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${pCount2} kế hoạch đã duyệt, cần tiến hành mua sắm.`, link: '/procurement' });
         } else if (isApproverRole(user.role)) {
-          const overdueRepairs = countOverdue(repairs, 'Đã tiếp nhận');
+          const canApproveRepair = canApproveScope(user, 'REPAIR');
+          const canApproveProcurement = canApproveScope(user, 'PROCUREMENT');
+          const canApproveMaintenance = canApproveScope(user, 'MAINTENANCE');
+          const overdueRepairs = canApproveRepair ? countOverdue(repairs, 'Đã tiếp nhận') : 0;
           if (overdueRepairs > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueRepairs} phiếu sửa chữa quá hạn phê duyệt theo KPI 02 ngày.`, link: '/maintenance' });
 
-          const overdueProcs = countOverdue(procs, 'Đã lập kế hoạch');
+          const overdueProcs = canApproveProcurement ? countOverdue(procs, 'Đã lập kế hoạch') : 0;
           if (overdueProcs > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueProcs} đề nghị mua sắm quá hạn phê duyệt theo KPI 03 ngày.`, link: '/procurement' });
 
-          const overdueProcPlans = countOverdue(procurementPlans, 'Chờ duyệt');
+          const overdueProcPlans = canApproveProcurement ? countOverdue(procurementPlans, 'Chờ duyệt') : 0;
           if (overdueProcPlans > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueProcPlans} kế hoạch mua sắm BM.05.02 quá hạn phê duyệt.`, link: '/procurement' });
 
-          const overdueMaintenance = countOverdue(plans, 'Chờ duyệt');
+          const overdueMaintenance = canApproveMaintenance ? countOverdue(plans, 'Chờ duyệt') : 0;
           if (overdueMaintenance > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueMaintenance} kế hoạch bảo dưỡng quá hạn phê duyệt.`, link: '/maintenance-plan' });
 
-          const rCount = repairs.filter(r => r.status === 'Đã tiếp nhận').length;
+          const rCount = canApproveRepair ? repairs.filter(r => r.status === 'Đã tiếp nhận').length : 0;
           if (rCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${rCount} phiếu sửa chữa đang chờ phê duyệt.`, link: '/maintenance' });
           
-          const pCount = procs.filter(p => p.status === 'Đã lập kế hoạch').length;
+          const pCount = canApproveProcurement ? procs.filter(p => p.status === 'Đã lập kế hoạch').length : 0;
           if (pCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${pCount} đề nghị mua sắm đang chờ phê duyệt.`, link: '/procurement' });
 
-          const planCount = procurementPlans.filter(p => p.status === 'Chờ duyệt').length;
+          const planCount = canApproveProcurement ? procurementPlans.filter(p => p.status === 'Chờ duyệt').length : 0;
           if (planCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${planCount} kế hoạch mua sắm BM.05.02 đang chờ phê duyệt.`, link: '/procurement' });
           
-          const mCount = plans.filter(p => p.status === 'Chờ duyệt').length;
+          const mCount = canApproveMaintenance ? plans.filter(p => p.status === 'Chờ duyệt').length : 0;
           if (mCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${mCount} kế hoạch bảo dưỡng đang chờ phê duyệt.`, link: '/maintenance-plan' });
         }
         return notifs;
@@ -120,7 +124,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
             <NavLink to="/maintenance-plan" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
               <span className="flex items-center gap-1"><ClipboardList className="w-4 h-4"/> Bảo dưỡng</span>
             </NavLink>
-            {(user.role === 'ADMIN' || isApproverRole(user.role)) && (
+            {(isHcth || isApproverRole(user.role)) && (
               <NavLink to="/inventory" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
                 <span className="flex items-center gap-1"><ClipboardCheck className="w-4 h-4"/> Kiểm kê</span>
               </NavLink>

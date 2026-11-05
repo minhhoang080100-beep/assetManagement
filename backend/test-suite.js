@@ -3,6 +3,16 @@
  * Kiểm tra toàn bộ nghiệp vụ hệ thống QLTS
  */
 
+const LEGACY_MUTATION_ACKNOWLEDGEMENT = 'I_UNDERSTAND_THIS_MUTATES_THE_CONFIGURED_SERVER';
+if (process.env.ALLOW_LEGACY_MUTATING_TEST_SUITE !== LEGACY_MUTATION_ACKNOWLEDGEMENT) {
+  console.error(
+    'Đã khóa test-suite.js vì bộ test cũ gửi POST/PUT/DELETE tới server đang chạy và có thể sửa dữ liệu thật. '
+    + 'Hãy dùng npm run test:e2e để chạy trên database cách ly. Chỉ đặt '
+    + `ALLOW_LEGACY_MUTATING_TEST_SUITE=${LEGACY_MUTATION_ACKNOWLEDGEMENT} nếu bạn đã tự xác minh server đích là dữ liệu dùng một lần.`,
+  );
+  process.exit(1);
+}
+
 const BASE = 'http://localhost:5000';
 const TEST_USER_PASSWORD = process.env.TEST_USER_PASSWORD || process.env.SEED_USER_PASSWORD;
 const WRONG_PASSWORD = `${TEST_USER_PASSWORD || 'missing'}-wrong`;

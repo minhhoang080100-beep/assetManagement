@@ -9,6 +9,17 @@ interface Repair {
   hcthAssessment?: string;
   hcthAssessmentNote?: string;
   hcthProposal?: string;
+  solution?: string;
+  performedBy?: string;
+  completedDate?: string;
+  acceptance?: {
+    testedBy: string;
+    receiverName: string;
+    technicalCondition: string;
+    testResult: string;
+    acceptanceNote: string;
+    acceptanceDate: string;
+  };
 }
 
 interface RepairPrintTemplateProps {
@@ -55,6 +66,24 @@ export default function RepairPrintTemplate({ selectedRepair, printRef }: Repair
             <p className="font-normal italic text-sm">(Xác nhận)</p>
           </div>
         </div>
+        {selectedRepair?.acceptance && (
+          <div className="mt-10 border-t-2 border-black pt-6 break-before-page">
+            <h2 className="text-lg font-bold text-center uppercase mb-5">Kết quả sửa chữa và nghiệm thu bàn giao</h2>
+            <div className="space-y-2 leading-relaxed">
+              <p><strong>Nội dung đã xử lý:</strong> {selectedRepair.solution}</p>
+              <p><strong>Người/đơn vị thực hiện:</strong> {selectedRepair.performedBy}</p>
+              <p><strong>Người kiểm tra/chạy thử:</strong> {selectedRepair.acceptance.testedBy}</p>
+              <p><strong>Tình trạng kỹ thuật:</strong> {selectedRepair.acceptance.technicalCondition}</p>
+              <p><strong>Kết quả chạy thử:</strong> {selectedRepair.acceptance.testResult}</p>
+              <p><strong>Kết luận:</strong> {selectedRepair.acceptance.acceptanceNote}</p>
+              <p><strong>Ngày nghiệm thu:</strong> {new Date(selectedRepair.acceptance.acceptanceDate).toLocaleDateString('vi-VN')}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-8 mt-12 text-center font-bold">
+              <div><p>PHÒNG HCTH</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div>
+              <div><p>NGƯỜI NHẬN THIẾT BỊ</p><p className="font-normal italic text-sm">{selectedRepair.acceptance.receiverName}</p></div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

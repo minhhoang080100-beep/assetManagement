@@ -5,7 +5,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Equipment from './models/Equipment.js';
 import { cleanDepartmentName } from './helpers/departments.js';
-import { seedDepartmentAccounts } from './helpers/departmentAccounts.js';
+import { seedDepartmentAccounts, seedSystemAdminAccount } from './helpers/departmentAccounts.js';
+import { assertDestructiveDatabaseTarget } from './helpers/databaseSafety.js';
 
 dotenv.config();
 
@@ -98,9 +99,20 @@ const rowsToObjects = (rows, headerRowIndex) => {
 };
 
 const seedDatabase = async () => {
+    // Seed xóa toàn bộ Equipment hiện có, vì vậy phải kiểm tra đích trước khi kết nối.
+    const target = assertDestructiveDatabaseTarget({
+        uri: process.env.MONGODB_URI,
+        operation: 'SEED',
+        confirmation: process.env.CONFIRM_DATABASE_RESET,
+        allowRemote: process.env.ALLOW_REMOTE_DATABASE_RESET,
+        nodeEnv: process.env.NODE_ENV,
+    });
+
+    console.log(`Đã xác minh database dùng một lần: ${target.databaseName} (${target.isLocal ? 'local' : 'remote'}).`);
+    console.log('Đang kết nối MongoDB...');
+    await mongoose.connect(process.env.MONGODB_URI);
+
     try {
-        console.log('Đang kết nối MongoDB...');
-        await mongoose.connect(process.env.MONGODB_URI);
         console.log('✅ Connected to MongoDB for Seeding');
 
         const filePath = path.join(__dirname, '../Kiểm kê 2024.xlsx');
@@ -121,8 +133,7 @@ const seedDatabase = async () => {
         }
 
         if (headerRowIndex === -1) {
-            console.error('❌ Không tìm thấy dòng tiêu đề trong file Excel.');
-            process.exit(1);
+            throw new Error('Không tìm thấy dòng tiêu đề trong file Excel.');
         }
 
         // Đọc lại data với cấu trúc header chuẩn xác
@@ -220,17 +231,26 @@ const seedDatabase = async () => {
         await Equipment.insertMany(equipments);
         
         console.log('✅ Đã nạp thành công dữ liệu vào MongoDB!');
+        const systemAdminPassword = process.env.SEED_SYSTEM_ADMIN_PASSWORD || process.env.SEED_USER_PASSWORD;
+        if (systemAdminPassword) {
+            const systemAdmin = await seedSystemAdminAccount(systemAdminPassword, {
+                username: process.env.SEED_SYSTEM_ADMIN_USERNAME || undefined,
+                fullName: process.env.SEED_SYSTEM_ADMIN_FULL_NAME || undefined,
+            });
+            console.log(`✅ Đã tạo/cập nhật tài khoản quản trị hệ thống riêng: ${systemAdmin.username}.`);
+        }
         if (process.env.SEED_USER_PASSWORD) {
             const userSeedResult = await seedDepartmentAccounts(process.env.SEED_USER_PASSWORD);
             console.log(`✅ Đã tạo/cập nhật ${userSeedResult.accountCount} tài khoản người dùng từ danh sách phòng ban.`);
         } else {
             console.log('ℹ️ Bỏ qua tạo tài khoản người dùng vì chưa đặt SEED_USER_PASSWORD.');
         }
-        process.exit(0);
-    } catch(err) {
-        console.error('❌ Lỗi khi import:', err);
-        process.exit(1);
+    } finally {
+        await mongoose.disconnect();
     }
 }
 
-seedDatabase();
+seedDatabase().catch((error) => {
+    console.error(`❌ Lỗi khi import: ${error.message}`);
+    process.exitCode = 1;
+});
