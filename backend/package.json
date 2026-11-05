@@ -9,8 +9,9 @@
     "dev": "nodemon server.js",
     "seed": "node seed.js",
     "db:clear": "node clear-db.js",
+    "audit:data": "node audit-data.js",
     "test": "npm run test:safety",
-    "test:safety": "node --test helpers/databaseSafety.test.js helpers/procurementNotice.test.js helpers/accessControl.test.js helpers/attachmentSession.test.js helpers/departmentAccounts.test.js helpers/delegation.test.js helpers/inventoryWorkflow.test.js helpers/maintenanceTimeline.test.js helpers/workflowDates.test.js",
+    "test:safety": "node --test helpers/databaseSafety.test.js helpers/procurementNotice.test.js helpers/accessControl.test.js helpers/attachmentSession.test.js helpers/dataAudit.test.js helpers/departmentAccounts.test.js helpers/delegation.test.js helpers/inventoryWorkflow.test.js helpers/maintenanceTimeline.test.js helpers/workflowDates.test.js",
     "test:e2e": "node e2e.test.js"
   },
   "dependencies": {

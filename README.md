@@ -89,3 +89,39 @@ cd frontend
 npm run lint
 npm run build
 ```
+
+## Audit dữ liệu hiện có trước migration
+
+Công cụ `audit:data` chỉ đọc raw collection, tắt `autoCreate`/`autoIndex` và
+không import model. Công cụ không backfill, không tạo index và không sửa/xóa dữ
+liệu. Báo cáo kiểm tra tài khoản ADMIN/HCTH, ủy quyền PTGĐ, liên kết tài sản cũ,
+hồ sơ thanh lý active, phiếu mua sắm bị từ chối, unique index và khả năng
+transaction của topology MongoDB.
+
+Trên Atlas/replica set có primary, dữ liệu giữa các collection được đọc tuần tự
+trong cùng một snapshot transaction. Nếu topology không hỗ trợ snapshot nhất
+quán (ví dụ MongoDB standalone), báo cáo sẽ trả blocker; chỉ nên dùng kết quả để
+tham khảo sau khi đã dừng toàn bộ thao tác ghi, không dùng làm căn cứ chạy
+migration tự động.
+
+Khuyến nghị tạo user Atlas chỉ có quyền `read`, điền URI trong `.env` cục bộ
+(không gửi hoặc commit URI), sau đó chạy:
+
+```bash
+cd backend
+npm run audit:data -- --verbose
+```
+
+Các tùy chọn:
+
+- `--json`: xuất JSON ra stdout;
+- `--sample-limit=20`: thay đổi số mẫu tối đa trong mỗi kiểm tra (1–100);
+- `--fail-on-blocker`: trả exit code 2 nếu có blocker, phù hợp cổng CI;
+- `--verbose`: hiển thị cả các kiểm tra đạt.
+
+Để tránh vô tình dùng database ứng dụng, mặc định phải đặt
+`AUDIT_MONGODB_URI`. Nếu chủ động dùng `MONGODB_URI` hiện có, chỉ đặt
+`ALLOW_APPLICATION_DATABASE_AUDIT=READ_ONLY_ONLY` trong đúng phiên terminal.
+Báo cáo có thể chứa định danh bản ghi và dữ liệu nghiệp vụ như username, mã tài
+sản, đơn vị, tiêu đề phiếu; không commit hoặc gửi công khai kết quả audit. Sau
+khi có báo cáo và backup đã kiểm thử, mới xây/chạy migration ghi.
