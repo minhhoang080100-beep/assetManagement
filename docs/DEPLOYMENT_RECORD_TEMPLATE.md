@@ -11,9 +11,6 @@
 - Frontend project ID:
 - Backend URL:
 - Frontend URL:
-- Backend service/project ID:
-- Frontend service/project ID:
-- Node/npm quan sát trên build/runtime:
 - Backend build/start/health-check config:
 - Frontend build/publish config:
 - Persistent disk mount (không ghi secret):
