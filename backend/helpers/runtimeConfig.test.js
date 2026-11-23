@@ -77,6 +77,10 @@ test('production durable paths are absolute, non-root and separated', () => {
     /không được lồng nhau/,
   );
   assert.throws(
+    () => buildRuntimeConfig({ ...productionEnv, AUDIT_SPOOL_DIR: path.join(durableUploadDir, '..spool') }),
+    /không được lồng nhau/,
+  );
+  assert.throws(
     () => buildRuntimeConfig({
       ...productionEnv,
       UPLOAD_DIR: path.join(durableAuditSpoolDir, 'uploads'),

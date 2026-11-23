@@ -21,8 +21,7 @@ ghi URI, mật khẩu, JWT secret hoặc nội dung manifest tài khoản vào b
 
 - Còn tài khoản dùng chung mật khẩu hoặc chưa bắt buộc đổi mật khẩu tạm.
 - Không có ADMIN hệ thống riêng và HCTH hoạt động.
-- Hai hồ sơ sửa chữa/bảo dưỡng mồ côi chưa có quyết định nghiệp vụ.
-- Chưa có xác nhận nghiệp vụ cho trường hợp tổng giá trị đúng 20.000.000 đồng.
+- Hai hồ sơ sửa chữa/bảo dưỡng đang chờ HCTH đối chiếu, hoặc audit vẫn báo lỗi liên kết sau khi đã xử lý.
 - Còn thiếu unique index bắt buộc hoặc audit dữ liệu còn blocker.
 - Collection `auditoutboxes` chưa được tạo, còn event chờ drain hoặc audit spool chưa sạch.
 - Backend production không chạy đúng một instance trong khi rate limiter còn dùng bộ nhớ process.
@@ -119,7 +118,7 @@ Không chạy migration production nếu chưa hoàn tất bước khôi phục 
 2. Chạy audit và dry-run của cả migration tài khoản lẫn migration index.
 3. Dùng mã backup rehearsal riêng, actor riêng và đúng các marker xác nhận để chạy `--apply` trên bản khôi phục (database vẫn tên `asset-management`).
 4. Với migration tài khoản, ghi manifest rehearsal vào thư mục bí mật tạm ngoài repository; dùng nó đăng nhập thử `system_admin` và `admin_hcth`, rồi hủy an toàn manifest này. Không phân phối mật khẩu rehearsal cho người dùng.
-5. Chạy audit lại, kiểm tra năm unique index cùng collection outbox, đăng nhập/đổi mật khẩu và một luồng nghiệp vụ có tệp đính kèm.
+5. Chạy audit lại, kiểm tra tám unique index cùng collection outbox, đăng nhập/đổi mật khẩu và một luồng nghiệp vụ có tệp đính kèm.
 6. Ghi kết quả vào biên bản rồi xóa cluster/project khôi phục theo quy trình của đơn vị.
 
 Không đổi tên bản khôi phục thành `restore-test` trong cùng cluster production để
@@ -178,27 +177,25 @@ Không gửi cả manifest qua email/chat, không tải lên kho chia sẻ và k
 
 Nếu lệnh báo manifest đã tạo nhưng không xác nhận commit, **không phân phối mật khẩu và không chạy lại ngay**. Trước tiên kiểm tra journal `2026-11-23-account-rotation-v1` và audit trạng thái tài khoản.
 
-## Quyết định dữ liệu cần người nghiệp vụ xác nhận
+## Đối chiếu hồ sơ và quy tắc mua sắm đã chốt ngày 23/11/2026
 
 Hai hồ sơ hiện không có tài sản phù hợp để liên kết:
 
 - Phiếu sửa chữa `SC-26-001`, mã cũ `CL.KT-MT.25-001`, trạng thái `Đã tiếp nhận`.
 - Kế hoạch bảo dưỡng có dòng mã cũ `VP.HCTH-MT.25-001`, trạng thái `Chờ duyệt`.
 
-Với từng hồ sơ, người phụ trách HCTH phải chọn một trong hai phương án:
-
-1. Từ chối/lưu trữ hồ sơ cũ rồi lập hồ sơ mới từ đúng tài sản trong danh mục; đây là phương án phần mềm hiện hỗ trợ; hoặc
-2. Nếu bắt buộc giữ nguyên hồ sơ cũ, xác định đúng tài sản theo hồ sơ giấy rồi yêu cầu kỹ thuật xây và kiểm thử một migration relink riêng trước khi ghi. Bản release hiện **không** có API relink tự do.
-
-Không tự suy đoán tài sản dựa trên tên gần giống.
+Theo quyết định ngày 23/11, giữ nguyên cả hai hồ sơ và trạng thái hiện tại.
+HCTH ghi mã tài sản thực tế, đơn vị và căn cứ hồ sơ giấy vào
+[phiếu đối chiếu](DOI_CHIEU_TAI_SAN_HCTH.md). Khi có kết quả xác định được
+tài sản, kỹ thuật kiểm tra mã/ID với danh mục, diễn tập liên kết trên bản khôi
+phục, kiểm tra lịch sử và trạng thái giữ tài sản của từng quy trình. Nếu còn
+thiếu căn cứ, tiếp tục giữ hồ sơ chờ HCTH.
 
 PTGĐ phải có số văn bản, ngày hiệu lực, ngày hết hạn và phạm vi ủy quyền được xác nhận. Nếu chưa có, để ủy quyền không hoạt động và dùng tài khoản TGĐ để phê duyệt.
 
-Quy trình nguồn ghi “dưới 20 triệu” dùng ba báo giá và “trên 20 triệu” dùng hợp
-đồng, nên chưa bao phủ đúng 20.000.000 đồng. Bản release hiện chọn kiểm soát thận
-trọng: **từ 20.000.000 đồng trở lên bắt buộc số và file hợp đồng**. HCTH/TGĐ phải
-ký xác nhận cách hiểu này trước UAT; nếu quy định nội bộ khác, phải sửa đồng thời
-backend, giao diện và checklist trước khi đóng mã.
+Người phụ trách dự án xác nhận ngày 23/11 rằng gói mua sắm **từ 20.000.000
+đồng trở lên bắt buộc có số và tệp hợp đồng**. Dưới ngưỡng này cần tối thiểu
+ba báo giá. UAT kiểm tra riêng số tiền đúng ngưỡng và ghi kết quả vào biên bản.
 
 ## Migration unique index
 
@@ -230,8 +227,8 @@ cd backend
 npm run migrate:release-indexes -- --dry-run
 ```
 
-Kết quả phải báo `duplicates=0` cho cả năm index (`counters.key`, thông báo năm,
-thanh lý active, nguồn nhập kho và `auditlogs.eventId`) và báo collection
+Kết quả phải báo `duplicates=0` cho cả tám index (tên đăng nhập, mã tài sản, mã phiếu sửa chữa,
+`counters.key`, năm thông báo, tài sản đang thanh lý, nguồn nhập kho và `auditlogs.eventId`) và báo collection
 `auditoutboxes` đang có hoặc sẽ được tạo. Sau khi có backup, dùng
 URI migration có quyền phù hợp trong đúng phiên terminal:
 
@@ -250,15 +247,15 @@ npm run migrate:release-indexes -- --apply
 npm run audit:data -- --verbose --fail-on-blocker
 ```
 
-Migration tạo trước collection `auditoutboxes`, chỉ tạo năm index còn thiếu,
+Migration tạo trước collection `auditoutboxes`, bổ sung các index còn thiếu trong tám index bắt buộc,
 kiểm tra duplicate lại trước từng index và ghi journal có `_id` cố định vào
 `release_migrations`; lệnh apply đồng
 thời thứ hai bị từ chối. Không dùng `syncIndexes` vì lệnh đó có thể xóa index
 ngoài schema. Metadata collection/index được đọc ngoài snapshot transaction;
 audit cuối chỉ có giá trị khi ingress/backend writer và mọi index DDL đã đóng băng.
 
-Nếu process bị dừng hoặc migration báo lỗi sau khi journal đã ở trạng thái
-`applying`/`failed`, không sửa hoặc xóa journal bằng tay:
+Nếu migration bị ngắt ở trạng thái `applying`/`failed`, hoặc lần chạy cũ ghi
+`completed` nhưng dry-run mới phát hiện index/collection còn thiếu, dùng quy trình sau.
 
 1. Giữ writer/ingress đóng băng và dùng kiểm tra hai người để xác nhận process
    migration cũ đã kết thúc hoàn toàn.
@@ -283,6 +280,10 @@ tuyệt đối không trỏ tới `asset-management`. Script chỉ dùng URI nà
 xác nhận máy chủ, sau đó tự sinh một database riêng `codex_e2e_*` cho mỗi lần
 chạy để các tiến trình song song không thể xóa outbox/dữ liệu của nhau:
 
+Các luồng ghi cần transaction. Với replica set thử nghiệm cục bộ, đặt
+`replicaSet=<tên replica set>` trong URI để driver nhận diện primary.
+E2E mở cổng HTTP trên loopback và tạo thư mục audit spool riêng cho mỗi lần chạy.
+
 ```text
 TEST_MONGODB_URI=<URI database disposable có nhãn test/e2e trên máy chủ đã duyệt>
 ALLOW_REMOTE_E2E_DATABASE=REMOTE_E2E_DISPOSABLE_ONLY
@@ -305,7 +306,7 @@ mở server, chờ `/health/ready`, tạo dữ liệu tạm và chỉ xóa đún
 2. Bật maintenance ở ingress và **scale backend cũ về 0/khóa toàn bộ writer**; xác nhận không còn request ghi hay index DDL đang chạy.
 3. Tạo backup cuối của database, kho file và audit spool trong cùng cửa sổ đóng băng; ghi mã backup.
 4. Kiểm tra hai người đối với hostname/project/database và `targetFingerprint` trong cả URI audit/migration; phải đúng production `asset-management` và khớp dry-run đã duyệt.
-5. Chạy migration tài khoản bằng manifest bí mật ngoài repository, đúng `sourceFingerprint`; sau đó chạy migration collection audit outbox/năm unique index và xác nhận journal.
+5. Chạy migration tài khoản bằng manifest bí mật ngoài repository, đúng `sourceFingerprint`. Chạy tiếp migration collection audit outbox và tám unique index rồi xác nhận journal.
 6. Cấu hình runtime user chỉ `readWrite` trên `asset-management`, GridFS/persistent disk, audit spool, `NODE_ENV`, CORS, health check và **JWT_SECRET mới**; xóa URI/marker migration khỏi runtime.
 7. Deploy backend ứng viên và frontend ứng viên nhưng vẫn giữ ingress maintenance/chỉ cho nhóm triển khai truy cập; chờ `/health/ready` HTTP 200.
 8. Dùng bản ứng viên để đăng nhập `system_admin`, xác nhận `admin_hcth` là HCTH. Trong maintenance, allowlist lần lượt từng chủ tài khoản đã xác minh để nhận riêng mật khẩu tạm và đổi mật khẩu; gỡ khỏi allowlist ngay khi hoàn tất. Khóa tài khoản chưa có chủ sở hữu/chưa sẵn sàng và đóng lại allowlist người dùng trước audit cuối.

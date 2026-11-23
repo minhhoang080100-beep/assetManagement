@@ -84,6 +84,13 @@ test('state inspection rejects normalized duplicate usernames and empty database
   ]), /trùng sau chuẩn hóa/i);
 });
 
+test('legacy login names are canonical in both the account plan and temporary credentials', () => {
+  const [hcth, director] = users();
+  const plan = buildReleaseAccountPlan([hcth, { ...director, username: ' TgD ' }]);
+  assert.equal(plan.accounts.find((row) => row.id === director._id).username, 'tgd');
+  assert.ok(buildReleaseManifest(plan).accounts.some((row) => row.username === 'tgd'));
+});
+
 test('account source fingerprint is order-independent and detects profile drift', () => {
   const current = users();
   assert.equal(releaseAccountSourceFingerprint(current), releaseAccountSourceFingerprint([...current].reverse()));
@@ -105,6 +112,10 @@ test('manifest path must be absolute and outside the repository', () => {
     () => validateReleaseManifestPath(path.join(repositoryRoot, 'secrets.json'), repositoryRoot),
     /ngoài repository/i,
   );
+  assert.throws(
+    () => validateReleaseManifestPath(path.join(repositoryRoot, '..private', 'rotation.json'), repositoryRoot),
+    /ngoài repository/i,
+  );
   const outside = path.resolve(repositoryRoot, '..', 'secure', 'account-rotation.json');
   assert.equal(validateReleaseManifestPath(outside, repositoryRoot), outside);
 });
@@ -117,6 +128,13 @@ test('manifest writer is exclusive and verifies the stored content', async () =>
   await fs.mkdir(secureDirectory);
   const outputPath = path.join(secureDirectory, 'rotation.json');
   try {
+    const alias = path.join(tempRoot, 'repo-alias');
+    await fs.symlink(repositoryRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(
+      writeReleaseManifestExclusive({ outputPath: path.join(alias, 'rotation.json'), repositoryRoot, manifest: {} }),
+      /ngoài repository/i,
+    );
+    assert.deepEqual(await fs.readdir(repositoryRoot), []);
     const result = await writeReleaseManifestExclusive({
       outputPath,
       repositoryRoot,

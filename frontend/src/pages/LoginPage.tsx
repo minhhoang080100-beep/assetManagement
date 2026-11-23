@@ -1,11 +1,10 @@
 import React, { useState } from 'react';
 import { Ship, LogIn, Eye, EyeOff } from 'lucide-react';
 import api from '../lib/api';
-import type { AuthUser } from '../lib/types';
 import { getErrorMessage } from '../lib/errors';
 
 interface LoginPageProps {
-  onLogin: (user: AuthUser, token: string) => void;
+  onLogin: (token: string) => void;
 }
 
 export default function LoginPage({ onLogin }: LoginPageProps) {
@@ -33,7 +32,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
         setLoading(false);
         return;
       }
-      onLogin(data.user, data.token);
+      onLogin(data.token);
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Không thể kết nối tới máy chủ. Vui lòng thử lại.'));
       setLoading(false);

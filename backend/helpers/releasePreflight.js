@@ -4,11 +4,10 @@ import {
 } from './releaseIndexes.js';
 
 const asNonNegativeInteger = (value, field) => {
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(`Release preflight nhận ${field} không hợp lệ.`);
   }
-  return number;
+  return value;
 };
 
 const requireObject = (value, field) => {
@@ -109,9 +108,10 @@ export function buildReleasePreflightReport({
   const missingIndexes = requiredIndexNames
     .filter((name) => indexByName.get(name)?.exists !== true);
   const duplicateIndexGroups = requiredIndexNames
+    .filter((name) => indexByName.has(name))
     .map((name) => ({
       index: name,
-      count: asNonNegativeInteger(indexByName.get(name)?.duplicateCount ?? 0, 'duplicateCount'),
+      count: asNonNegativeInteger(indexByName.get(name).duplicateCount, 'duplicateCount'),
     }))
     .filter((entry) => entry.count > 0);
   const indexJournalStatus = indexes.journal?.status || 'missing';

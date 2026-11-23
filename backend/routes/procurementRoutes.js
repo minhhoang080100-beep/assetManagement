@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import ProcurementRequest from '../models/ProcurementRequest.js';
+import ProcurementPlan from '../models/ProcurementPlan.js';
 import Equipment from '../models/Equipment.js';
 import ProcurementNotice from '../models/ProcurementNotice.js';
 import { authMiddleware } from '../middleware/auth.js';
@@ -18,9 +19,9 @@ import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcuremen
 import { getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
 import { parseNonFutureWorkflowDate, parseWarrantyDate } from '../helpers/workflowDates.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
+import { CONTRACT_REQUIRED_MESSAGE, CONTRACT_THRESHOLD, missingProcurementContract } from '../helpers/procurementContract.js';
 
 const router = Router();
-const CONTRACT_THRESHOLD = 20_000_000;
 
 const requestError = (statusCode, message) => Object.assign(new Error(message), {
   statusCode,
@@ -79,8 +80,8 @@ function validateCommercialDocuments(procurement, body) {
     if (!suppliers.has(selectedSupplier)) {
       return 'Nhà cung cấp được chọn phải nằm trong danh sách báo giá.';
     }
-  } else if (!String(body.contractNumber || '').trim() || !String(body.contractAttachment || '').trim()) {
-    return 'Phiếu từ 20 triệu trở lên cần cả số hợp đồng và tệp hợp đồng.';
+  } else if (missingProcurementContract(procurement, body)) {
+    return CONTRACT_REQUIRED_MESSAGE;
   }
 
   return null;
@@ -205,12 +206,27 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementSchema), async 
     const existing = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
     if (!existing) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
     if (!canAccessDepartment(req.user, existing.department)) return forbid(res);
-    if (!canTransition(req.user, existing.status, req.body.status)) {
+    const supplementContract = isHcth(req.user)
+      && existing.status === 'Đã lập kế hoạch' && req.body.status === existing.status
+      && missingProcurementContract(existing);
+    if (!supplementContract && !canTransition(req.user, existing.status, req.body.status)) {
       return forbid(res, `Không được chuyển trạng thái từ "${existing.status}" sang "${req.body.status}".`);
     }
 
     const update = { status: req.body.status };
-    if (isHcth(req.user) && req.body.status === 'Đã lập kế hoạch') {
+    if (supplementContract) {
+      for (const field of ['contractNumber', 'contractAttachment']) {
+        if (existing[field]?.trim() && req.body[field] !== undefined && req.body[field] !== existing[field]) {
+          return res.status(409).json({ message: 'Chỉ được bổ sung phần hợp đồng còn thiếu.' });
+        }
+        update[field] = existing[field]?.trim() || req.body[field];
+      }
+      if (missingProcurementContract(existing, update)) return res.status(400).json({ message: CONTRACT_REQUIRED_MESSAGE });
+      await assertOwnedAttachmentPaths(req.user, [update.contractAttachment], {
+        requireHcthUpload: true, allowExisting: [existing.contractAttachment],
+      });
+      update.requiresContract = true;
+    } else if (isHcth(req.user) && req.body.status === 'Đã lập kế hoạch') {
       const documentError = validateCommercialDocuments(existing, req.body);
       if (documentError) return res.status(400).json({ message: documentError });
       await assertOwnedAttachmentPaths(req.user, [
@@ -243,19 +259,36 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementSchema), async 
         update.rejectedBy = req.user.username;
         update.rejectedDate = new Date();
       } else {
+        if (missingProcurementContract(existing)) return res.status(400).json({ message: CONTRACT_REQUIRED_MESSAGE });
         update.approvedBy = req.user.username;
         update.approvedDate = new Date();
       }
     }
 
     const procurement = await withTransactionalAudit(async ({ session, audit }) => {
+      if (supplementContract && existing.procurementPlanId) {
+        // Write the plan in this transaction to serialize with its submission.
+        const editable = await ProcurementPlan.updateOne({
+          _id: existing.procurementPlanId, sourceProcurements: existing._id,
+          status: { $in: ['Đang lập', 'Từ chối'] }, archivedAt: null,
+        }, { $inc: { __v: 1 } }, { session });
+        if (!editable.matchedCount) throw requestError(409, 'Chỉ bổ sung hợp đồng khi kế hoạch đang lập hoặc đã được trả lại.');
+      }
       if (['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role)
         && ['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status)
         && !(await canApproveWorkflow(req.user, 'PROCUREMENT', { session }))) {
         throw requestError(403, 'Phó Tổng giám đốc chưa có ủy quyền mua sắm còn hiệu lực.');
       }
       const document = await ProcurementRequest.findOneAndUpdate(
-        { _id: existing._id, status: existing.status, archivedAt: null },
+        {
+          _id: existing._id, status: existing.status, archivedAt: null,
+          ...(supplementContract ? {
+            procurementPlanId: existing.procurementPlanId ?? null,
+            contractNumber: existing.contractNumber ?? null,
+            contractAttachment: existing.contractAttachment ?? null,
+          } : {}),
+          ...(['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status) ? { procurementPlanId: null } : {}),
+        },
         update,
         { returnDocument: 'after', runValidators: true, session },
       );
@@ -267,7 +300,8 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementSchema), async 
         entity: 'Phiếu mua sắm',
         entityId: document._id.toString(),
         user: req.user.username,
-        details: `Cập nhật trạng thái phiếu mua sắm: ${document.status}${update.rejectionReason ? `; lý do: ${update.rejectionReason}` : ''}`,
+        details: supplementContract ? 'HCTH bổ sung chứng từ hợp đồng cho phiếu đã lập kế hoạch.'
+          : `Cập nhật trạng thái phiếu mua sắm: ${document.status}${update.rejectionReason ? `; lý do: ${update.rejectionReason}` : ''}`,
       });
       return document;
     });

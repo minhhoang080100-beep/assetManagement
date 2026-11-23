@@ -157,7 +157,7 @@ app.use(errorHandler);
 // ==========================================
 // Database connection & Server start
 // ==========================================
-export const startServer = async () => {
+export const startServer = async ({ host = '0.0.0.0' } = {}) => {
   try {
     await mongoose.connect(runtimeConfig.mongodbUri, {
       autoIndex: runtimeConfig.autoIndex,
@@ -188,9 +188,9 @@ export const startServer = async () => {
       });
     }, 5000);
     auditOutboxTimer.unref?.();
-    console.log('✅ Connected to MongoDB Atlas');
+    console.log('✅ Connected to MongoDB');
     const server = await new Promise((resolve, reject) => {
-      const candidate = app.listen(runtimeConfig.port, '0.0.0.0');
+      const candidate = app.listen(runtimeConfig.port, host);
       const onError = (error) => reject(error);
       candidate.once('error', onError);
       candidate.once('listening', () => {
@@ -201,6 +201,10 @@ export const startServer = async () => {
     });
     server.keepAliveTimeout = 65000;
     server.headersTimeout = 66000;
+    server.once('close', () => {
+      clearInterval(auditOutboxTimer);
+      auditOutboxTimer = undefined;
+    });
     return server;
   } catch (error) {
     console.error('❌ MongoDB connection error:', error.message);

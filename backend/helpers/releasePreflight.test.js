@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { REQUIRED_RELEASE_INDEXES } from './releaseIndexes.js';
 import {
   buildReleasePreflightReport,
   formatReleasePreflightReport,
@@ -8,13 +9,6 @@ import {
 } from './releasePreflight.js';
 
 const FINGERPRINT = 'a'.repeat(64);
-const REQUIRED_INDEX_ROWS = [
-  ['counters', 'key_1'],
-  ['procurementnotices', 'targetYear_1'],
-  ['disposalrequests', 'unique_active_disposal_per_equipment'],
-  ['equipment', 'unique_procurement_import_unit'],
-  ['auditlogs', 'unique_audit_event_id'],
-].map(([collection, name]) => ({ collection, name, exists: true, duplicateCount: 0 }));
 
 function readyInput() {
   return {
@@ -44,7 +38,9 @@ function readyInput() {
       dryRun: true,
       targetFingerprint: FINGERPRINT,
       collections: [{ name: 'auditoutboxes', exists: true }],
-      indexes: REQUIRED_INDEX_ROWS.map((entry) => ({ ...entry })),
+      indexes: REQUIRED_RELEASE_INDEXES.map(({ collection, options }) => ({
+        collection, name: options.name, exists: true, duplicateCount: 0,
+      })),
       journal: { status: 'completed' },
     },
   };
@@ -66,8 +62,9 @@ test('release preflight aggregates no-go state without business-record samples',
   input.accountReport.invalidPasswordVersionCount = 3;
   input.accountReport.pendingPasswordChangeCount = 4;
   input.indexReport.collections[0].exists = false;
-  input.indexReport.indexes[4].exists = false;
-  input.indexReport.indexes[4].duplicateCount = 2;
+  const auditLogIndex = input.indexReport.indexes.find((row) => row.name === 'unique_audit_event_id');
+  auditLogIndex.exists = false;
+  auditLogIndex.duplicateCount = 2;
   input.indexReport.journal = null;
 
   const report = buildReleasePreflightReport(input);
@@ -99,6 +96,17 @@ test('release preflight rejects mixed targets and non-dry-run inputs', () => {
   const unsafe = readyInput();
   unsafe.accountReport.dryRun = false;
   assert.throws(() => buildReleasePreflightReport(unsafe), /chỉ đọc/);
+});
+
+test('malformed or missing counts cannot turn incomplete evidence into a pass', () => {
+  for (const invalidCount of [null, '', false, '0', undefined]) {
+    const input = readyInput();
+    input.auditReport.summary.blockers = invalidCount;
+    assert.throws(() => buildReleasePreflightReport(input), /audit blockers/);
+  }
+  const input = readyInput();
+  delete input.indexReport.indexes[0].duplicateCount;
+  assert.throws(() => buildReleasePreflightReport(input), /duplicateCount/);
 });
 
 test('release CLI errors redact MongoDB credentials and password query values', () => {

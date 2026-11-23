@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import bcrypt from 'bcrypt';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -18,15 +19,14 @@ const expectedIndexes = () => {
   for (const expected of EXPECTED_UNIQUE_INDEXES) {
     indexes[expected.collection] ||= [];
     indexes[expected.collection].push({
-      name: expected.name || `${Object.keys(expected.key).join('_')}_test`,
+      ...expected.options,
       key: expected.key,
-      unique: expected.unique,
-      sparse: expected.sparse,
-      partialFilterExpression: expected.partialFilterExpression,
     });
   }
   return indexes;
 };
+
+const loginHashes = ['admin', 'hcth', 'deputy', 'director'].map((name) => bcrypt.hashSync(name, 4));
 
 function healthySnapshot() {
   return {
@@ -39,15 +39,15 @@ function healthySnapshot() {
     users: [
       {
         _id: 'u1', username: 'system_admin', role: 'ADMIN', department: 'CNTT', isActive: true,
-        password: 'hash-admin', passwordVersion: 1, mustChangePassword: false,
+        password: loginHashes[0], passwordVersion: 1, mustChangePassword: false,
       },
       {
         _id: 'u2', username: 'hcth_operator', role: 'HCTH', department: 'Phòng Hành chính tổng hợp', isActive: true,
-        password: 'hash-hcth', passwordVersion: 1, mustChangePassword: false,
+        password: loginHashes[1], passwordVersion: 1, mustChangePassword: false,
       },
       {
         _id: 'u3', username: 'deputy', role: 'DEPUTY_DIRECTOR', department: 'Ban TGĐ', isActive: true,
-        password: 'hash-deputy', passwordVersion: 1, mustChangePassword: false,
+        password: loginHashes[2], passwordVersion: 1, mustChangePassword: false,
         approvalDelegation: {
           isActive: true,
           reference: '01/UQ',
@@ -292,6 +292,34 @@ test('rejected repair and disposal records require reasons and trace fields', ()
   }
 });
 
+test('contract audit checks both documents starting at appraisal for requests of 20 million or more', () => {
+  const snapshot = healthySnapshot();
+  const reviewed = {
+    status: 'Đã lập kế hoạch', estimatedCost: 20_000_000, requiresContract: false,
+    contractNumber: 'HD-TEST', contractAttachment: '/uploads/contract-test.pdf',
+  };
+  snapshot.procurements = [
+    { ...reviewed, _id: 'planned', contractNumber: '' },
+    { ...reviewed, _id: 'approved', status: 'TGĐ phê duyệt', contractAttachment: '   ' },
+    { ...reviewed, _id: 'implementing', status: 'Đang thực hiện', contractNumber: null },
+    { ...reviewed, _id: 'completed', status: 'Hoàn tất', contractNumber: null },
+    { ...reviewed, _id: 'imported', status: 'Đã nhập kho', estimatedCost: 30_000_000, contractNumber: null },
+    { ...reviewed, _id: 'valid' },
+    { ...reviewed, _id: 'below', estimatedCost: 19_999_999, contractAttachment: null },
+    { ...reviewed, _id: 'archived', archivedAt: new Date(), contractAttachment: null },
+    { ...reviewed, _id: 'new', status: 'Chờ duyệt', contractAttachment: null },
+    { ...reviewed, _id: 'rejected', status: 'Từ chối', contractAttachment: null },
+  ];
+  const report = analyzeDataAudit(snapshot);
+  const check = report.checks.find((row) => row.id === 'REVIEWED_PROCUREMENT_MISSING_CONTRACT');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.deepEqual(check.samples.map((row) => row.procurementId), [
+    'planned', 'approved', 'implementing', 'completed', 'imported',
+  ]);
+  assert.doesNotMatch(JSON.stringify(report), /HD-TEST|contract-test\.pdf/);
+  assert.equal(report.checks.find((row) => row.id === 'REJECTED_PROCUREMENT_MISSING_REASON').count, 1);
+});
+
 test('workflow approver audit requires current coverage for every approval scope', () => {
   const snapshot = healthySnapshot();
   const now = new Date('2026-06-01T00:00:00.000Z');
@@ -317,7 +345,7 @@ test('workflow approver audit requires current coverage for every approval scope
 
   snapshot.users.push({
     _id: 'u4', username: 'director', role: 'DIRECTOR', department: 'Ban TGĐ', isActive: true,
-    password: 'hash-director', passwordVersion: 1, mustChangePassword: false,
+    password: loginHashes[3], passwordVersion: 1, mustChangePassword: false,
   });
   report = analyzeDataAudit(snapshot, { now });
   assert.equal(
@@ -346,6 +374,29 @@ test('password audit blocks duplicate active hashes without exposing hash materi
   assert.deepEqual(Object.keys(check.samples[0]).sort(), ['count', 'reason', 'username']);
   assert.doesNotMatch(JSON.stringify(report), /SECRET_HASH_MUST_NEVER_APPEAR/);
   assert.doesNotMatch(formatHumanAuditReport(report), /SECRET_HASH_MUST_NEVER_APPEAR/);
+});
+
+test('audit flags unusable active logins and never includes the credential value', () => {
+  const snapshot = healthySnapshot();
+  snapshot.users[0].username = ' System_Admin ';
+  delete snapshot.users[1].password;
+  snapshot.users[2].password = 'MALFORMED_CREDENTIAL';
+  snapshot.users.push({ ...snapshot.users[1], _id: 'inactive', username: 'inactive', isActive: false });
+  const report = analyzeDataAudit(snapshot);
+  const check = report.checks.find((item) => item.id === 'INVALID_ACTIVE_LOGIN_RECORD');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.deepEqual(check.samples, [{ recordId: 'u1' }, { recordId: 'u2' }, { recordId: 'u3' }]);
+  assert.doesNotMatch(JSON.stringify(report), /MALFORMED_CREDENTIAL/);
+});
+
+test('audit rejects partial and sparse substitutes for ordinary unique indexes', () => {
+  const snapshot = healthySnapshot();
+  snapshot.indexes.users[0].partialFilterExpression = { role: 'ADMIN' };
+  snapshot.indexes.equipment.find((index) => index.key.code).sparse = true;
+  const report = analyzeDataAudit(snapshot);
+  const check = report.checks.find((item) => item.id === 'MISSING_REQUIRED_UNIQUE_INDEX');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.deepEqual(check.samples.map((sample) => sample.index).sort(), ['code_1', 'username_1']);
 });
 
 test('password audit blocks invalid versions and unfinished active rotations', () => {

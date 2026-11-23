@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "node scripts/verify-deployment-config.js && node scripts/clean-dist.js && tsc -b && vite build",
     "lint": "eslint .",
+    "test": "node --test scripts/page-session.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

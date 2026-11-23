@@ -78,7 +78,7 @@ function hasMongoTransportSecurity(uri, target) {
 
 function isPathInside(parentPath, candidatePath) {
   const relative = path.relative(path.resolve(parentPath), path.resolve(candidatePath));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 function assertAbsoluteNonRootPath(value, name) {

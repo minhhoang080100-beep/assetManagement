@@ -20,8 +20,8 @@
 
 ## Bằng chứng trước migration
 
-- [ ] Quyết định hai hồ sơ orphan đã được ghi nhận.
-- [ ] Quy tắc đúng 20.000.000 đồng đã được HCTH/TGĐ xác nhận.
+- [ ] Đính kèm kết quả HCTH đối chiếu hai hồ sơ giữ nguyên và bằng chứng kiểm tra liên kết sau xử lý.
+- [ ] Ghi kết quả kiểm thử yêu cầu số và tệp hợp đồng tại đúng 20.000.000 đồng.
 - [ ] Mã backup rehearsal đã khôi phục thử:
 - [ ] Mã backup cuối trong maintenance window:
 - [ ] Cluster/project khôi phục cô lập đã được xác minh.

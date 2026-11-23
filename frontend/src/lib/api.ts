@@ -1,10 +1,11 @@
 import type { AuthUser } from './types';
+import { assertPageSession, pageToken, replaceSession } from './pageSession';
 
 /**
  * Centralized API Service
  * - Base URL từ biến môi trường VITE_API_URL
  * - Tự động gắn JWT token vào header Authorization
- * - Xử lý lỗi 401 → dispatch event để App.tsx tự động logout
+ * - Xử lý lỗi 401 của phiên hiện tại
  * - Hỗ trợ upload file (multipart/form-data)
  */
 
@@ -29,15 +30,10 @@ export class ApiError extends Error {
   }
 }
 
-function getToken(): string | null {
-  return localStorage.getItem('token');
-}
-
 function getHeaders(hasBody: boolean = false): HeadersInit {
   const headers: HeadersInit = {};
-  const token = getToken();
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  if (pageToken) {
+    headers['Authorization'] = `Bearer ${pageToken}`;
   }
   if (hasBody) {
     headers['Content-Type'] = 'application/json';
@@ -46,19 +42,15 @@ function getHeaders(hasBody: boolean = false): HeadersInit {
 }
 
 function handleUnauthorized(res: Response): void {
-  if (res.status === 401) {
-    // Token hết hạn hoặc không hợp lệ → dispatch event để App.tsx xử lý logout
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    void fetch(`${BASE_URL}/api/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(() => undefined);
-    window.dispatchEvent(new CustomEvent('auth:logout'));
+  assertPageSession();
+  if (res.status === 401 && pageToken) {
+    void api.logout().catch(() => undefined);
+    replaceSession(null);
   }
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  assertPageSession();
   const res = await fetch(`${BASE_URL}${endpoint}`, options);
 
   if (!res.ok) {
@@ -67,7 +59,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     throw new ApiError(errorData.message || `HTTP ${res.status}`, res.status, errorData.code);
   }
 
-  return res.json();
+  const data = await res.json();
+  assertPageSession();
+  return data;
 }
 
 const api = {
@@ -109,15 +103,10 @@ const api = {
    * Không set Content-Type header để browser tự thêm boundary.
    */
   upload: async <T = unknown>(endpoint: string, formData: FormData): Promise<T> => {
-    const headers: HeadersInit = {};
-    const token = getToken();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
     // Không set Content-Type — fetch tự thêm multipart/form-data + boundary
     return request<T>(endpoint, {
       method: 'POST',
-      headers,
+      headers: getHeaders(),
       body: formData,
     });
   },
@@ -129,6 +118,7 @@ const api = {
     token: string;
     user: AuthUser & { mustChangePassword?: boolean };
   }> => {
+    assertPageSession();
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -136,6 +126,7 @@ const api = {
       body: JSON.stringify({ username, password }),
     });
     const data = await res.json();
+    assertPageSession();
     if (!res.ok) {
       throw new Error(data.message || 'Đăng nhập thất bại');
     }
@@ -148,6 +139,7 @@ const api = {
     newPassword: string,
     token: string,
   ): Promise<{ message: string }> => {
+    assertPageSession();
     const res = await fetch(`${BASE_URL}/api/auth/change-password`, {
       method: 'POST',
       headers: {
@@ -158,6 +150,7 @@ const api = {
       body: JSON.stringify({ currentPassword, newPassword }),
     });
     const data = await res.json().catch(() => ({ message: 'Không thể đổi mật khẩu.' }));
+    assertPageSession();
     if (!res.ok) {
       throw new Error(data.message || `HTTP ${res.status}`);
     }
@@ -166,9 +159,11 @@ const api = {
 
   /** Clear the HttpOnly session used only for protected attachment links. */
   logout: async (): Promise<void> => {
+    assertPageSession();
     const res = await fetch(`${BASE_URL}/api/auth/logout`, {
       method: 'POST',
       credentials: 'include',
+      keepalive: true,
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -177,6 +172,7 @@ const api = {
 
   /** Restore protected attachment links after a frontend reload/deployment. */
   refreshAttachmentSession: async (): Promise<void> => {
+    assertPageSession();
     const res = await fetch(`${BASE_URL}/api/auth/attachment-session`, {
       method: 'POST',
       headers: getHeaders(),
@@ -194,6 +190,7 @@ const api = {
    * origins (for example Vercel + Render).
    */
   openAttachment: async (attachmentPath: string): Promise<void> => {
+    assertPageSession();
     if (!/^\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp|gif|pdf)$/i.test(attachmentPath)) {
       throw new Error('Đường dẫn tài liệu không hợp lệ.');
     }
@@ -215,7 +212,9 @@ const api = {
         const errorData = await res.json().catch(() => ({ message: 'Không thể mở tài liệu.' }));
         throw new Error(errorData.message || `HTTP ${res.status}`);
       }
-      const blobUrl = URL.createObjectURL(await res.blob());
+      const blob = await res.blob();
+      assertPageSession();
+      const blobUrl = URL.createObjectURL(blob);
       if (previewWindow) {
         previewWindow.location.replace(blobUrl);
       } else {

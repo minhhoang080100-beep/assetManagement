@@ -52,10 +52,10 @@ thời hạn và phạm vi) cho từng tài khoản `DEPUTY_DIRECTOR` trước k
 Tài khoản phòng Hành chính tổng hợp do seed tạo có vai trò `HCTH`, không phải `ADMIN`.
 Quản trị hệ thống luôn là tài khoản riêng (mặc định `system_admin`) và được tạo trước khi chuyển `admin_hcth` sang `HCTH`, tránh làm mất ADMIN cuối cùng. Nên đặt `SEED_SYSTEM_ADMIN_PASSWORD` khác mật khẩu tài khoản phòng ban.
 
-Các thao tác nhiều collection sử dụng transaction khi MongoDB chạy dưới Atlas,
-replica set hoặc mongos. Chế độ MongoDB standalone ở localhost vẫn chạy được
-nhờ khóa trạng thái/unique key, nhưng không có cam kết atomic xuyên collection;
-không dùng topology standalone cho production.
+Để sử dụng đầy đủ các chức năng ghi và chạy E2E, kết nối MongoDB Atlas,
+replica set có primary hoặc mongos. Khi chạy replica set cục bộ, dùng URI
+có `replicaSet=<tên replica set>` để driver nhận diện topology. Trên
+MongoDB standalone, các luồng yêu cầu transaction như quản lý tài khoản sẽ dừng.
 
 Audit log dùng write-ahead spool: mỗi sự kiện được `fsync` xuống
 `AUDIT_SPOOL_DIR` trước khi ghi MongoDB. Nếu MongoDB tạm thời không nhận bản ghi,

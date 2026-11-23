@@ -30,6 +30,16 @@ test('release index confirmation is bound to database and migration id', () => {
   );
 });
 
+test('release requires the three original identity indexes and the ordered import key', () => {
+  for (const [collection, field] of [['users', 'username'], ['equipment', 'code'], ['repairrequests', 'reqCode']]) {
+    const index = REQUIRED_RELEASE_INDEXES.find((entry) => entry.collection === collection && entry.key[field] === 1);
+    assert.ok(index);
+    assert.deepEqual(index.options, { unique: true, name: `${field}_1` });
+  }
+  const imported = REQUIRED_RELEASE_INDEXES.find((entry) => entry.options.name === 'unique_procurement_import_unit');
+  assert.equal(indexMatches({ ...imported.options, key: Object.fromEntries(Object.entries(imported.key).reverse()) }, imported), false);
+});
+
 const createIndexMigrationDb = (initialJournal) => {
   let journalEntry = initialJournal ? { ...initialJournal } : null;
   const collectionNames = new Set(REQUIRED_RELEASE_INDEXES.map((definition) => definition.collection));
@@ -131,6 +141,22 @@ test('release index resume is attempt-bound, CAS-protected and idempotently comp
 test('release migration pre-creates the transactional audit outbox collection', async () => {
   const { db } = createIndexMigrationDb();
   assert.deepEqual(await inspectReleaseCollections(db), [{ name: 'auditoutboxes', exists: false }]);
+});
+
+test('repairing drift after an older completed migration preserves the original DDL evidence', async () => {
+  const prior = {
+    _id: '2026-11-23-required-unique-indexes-v1',
+    status: 'completed', attemptId: 'first-run', appliedAt: new Date(), created: ['counters.key_1'],
+    createdCollections: ['auditoutboxes'], appliedBy: 'operator-A', backupReference: 'snapshot-initial',
+  };
+  const { db, getJournal } = createIndexMigrationDb(prior);
+  const options = { backupReference: 'snapshot-current', appliedBy: 'operator-B' };
+  await assert.rejects(applyReleaseIndexes(db, options), /--resume/);
+  await applyReleaseIndexes(db, { ...options, resume: true, expectedAttemptId: prior.attemptId });
+  const history = getJournal().resumeHistory[0];
+  assert.deepEqual(history.previousCreated, prior.created);
+  assert.equal(history.previousBackupReference, prior.backupReference);
+  assert.equal((await applyReleaseIndexes(db, options)).alreadyApplied, true);
 });
 
 test('release migration includes the idempotency index for durable audit replay', () => {

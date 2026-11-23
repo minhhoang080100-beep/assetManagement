@@ -127,7 +127,7 @@ export function buildReleaseAccountPlan(users, {
   const accounts = users.map((user) => ({
     existing: true,
     id: user._id,
-    username: String(user.username).trim(),
+    username: normalizeReleaseUsername(user.username),
     fullName: user.fullName,
     role: user.role,
     department: user.department,
@@ -185,7 +185,7 @@ export function buildReleaseAccountPlan(users, {
 
 function pathIsInside(parentPath, candidatePath) {
   const relative = path.relative(path.resolve(parentPath), path.resolve(candidatePath));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 export function validateReleaseManifestPath(outputPath, repositoryRoot) {
@@ -203,12 +203,12 @@ export function validateReleaseManifestPath(outputPath, repositoryRoot) {
 }
 
 export async function writeReleaseManifestExclusive({ outputPath, repositoryRoot, manifest }) {
-  const resolved = validateReleaseManifestPath(outputPath, repositoryRoot);
-  const directory = path.dirname(resolved);
-  const directoryStat = await fs.stat(directory).catch(() => null);
-  if (!directoryStat?.isDirectory()) {
+  const requested = validateReleaseManifestPath(outputPath, repositoryRoot);
+  const directory = await fs.realpath(path.dirname(requested)).catch(() => null);
+  if (!directory || !(await fs.stat(directory)).isDirectory()) {
     throw new Error('Thư mục chứa manifest chưa tồn tại; không tự tạo thư mục bí mật.');
   }
+  const resolved = validateReleaseManifestPath(path.join(directory, path.basename(requested)), await fs.realpath(repositoryRoot));
 
   const contents = `${JSON.stringify(manifest, null, 2)}\n`;
   let handle;

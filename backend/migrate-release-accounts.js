@@ -123,7 +123,6 @@ async function applyRotation(client, db, {
 
         if (account.existing) {
           const profileFields = isReleaseRole ? {
-            username: account.username,
             fullName: account.fullName,
             role: account.role,
             department: account.department,
@@ -131,7 +130,7 @@ async function applyRotation(client, db, {
           } : {};
           const result = await usersCollection.updateOne(
             { _id: account.id },
-            { $set: { ...passwordFields, ...profileFields } },
+            { $set: { username: account.username, ...passwordFields, ...profileFields } },
             { session },
           );
           if (result.matchedCount !== 1) {

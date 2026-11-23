@@ -31,7 +31,8 @@
 - [ ] Đề nghị đột xuất không bị buộc vào kỳ mua sắm năm.
 - [ ] Giá trị dưới 20 triệu yêu cầu tối thiểu ba báo giá.
 - [ ] Giá trị trên 20 triệu yêu cầu thông tin và file hợp đồng.
-- [ ] HCTH/TGĐ xác nhận quy tắc đúng 20.000.000 đồng; bản release hiện áp dụng nhánh hợp đồng (từ 20 triệu trở lên).
+- [ ] Tại đúng 20.000.000 đồng, thử thiếu số hợp đồng và thiếu tệp hợp đồng trong hai lượt riêng. Cả hai lượt phải bị chặn. Bổ sung đủ số và tệp hợp lệ rồi trình lại thành công.
+- [ ] Thử phiếu cũ đã lập kế hoạch nhưng thiếu chứng từ. Kiểm tra cả phê duyệt phiếu đột xuất và phê duyệt kế hoạch tổng hợp. HCTH bổ sung chứng từ khi hồ sơ ở bước cho phép rồi kiểm tra lại thông tin thẩm định ban đầu.
 - [ ] TGĐ/PTGĐ duyệt hoặc từ chối có lý do; đơn vị chỉnh sửa và trình lại được.
 - [ ] Lý do, người và thời điểm từ chối kế hoạch được giữ trong lịch sử dù hồ sơ đã chỉnh sửa/trình lại.
 - [ ] Nghiệm thu, bàn giao lưu đủ người giao/nhận, tình trạng, bảo hành và file.

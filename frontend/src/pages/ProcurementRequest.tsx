@@ -20,6 +20,12 @@ import { formatVietnamDateInput } from '../lib/storedDate';
 import QueryErrorState from '../components/QueryErrorState';
 import AttachmentLink from '../components/AttachmentLink';
 
+const CONTRACT_THRESHOLD = 20_000_000;
+
+function missingContract(proc: Procurement) {
+  return proc.estimatedCost >= CONTRACT_THRESHOLD && (!proc.contractNumber?.trim() || !proc.contractAttachment?.trim());
+}
+
 const procFormSchema = z.object({
   title: z.string().min(1, 'Vui lòng nhập tiêu đề phiếu đề nghị'),
   requesterName: z.string().min(1, 'Vui lòng nhập tên người yêu cầu'),
@@ -570,12 +576,23 @@ export default function ProcurementRequest() {
       setPlanningErrors(['Chờ tất cả tệp báo giá/hợp đồng tải xong trước khi lưu.']);
       return;
     }
+    if (planningProc.status === 'Đã lập kế hoạch') {
+      if (!contractNumber.trim() || !contractAttachment) {
+        setPlanningErrors(['Cần cả số và tệp hợp đồng.']);
+        return;
+      }
+      updateStatusMutation.mutate({
+        id: planningProc._id,
+        data: { status: planningProc.status, contractNumber: contractNumber.trim(), contractAttachment },
+      });
+      return;
+    }
     const cleanQuotes = quotations
       .map((quote) => ({ ...quote, supplier: quote.supplier.trim() }))
       .filter((quote) => quote.supplier || quote.price > 0 || quote.attachment);
     const errors: string[] = [];
     if (!hcthOpinion.trim()) errors.push('Nhập ý kiến HCTH và kết quả rà soát.');
-    if (planningProc.estimatedCost < 20_000_000) {
+    if (planningProc.estimatedCost < CONTRACT_THRESHOLD) {
       if (cleanQuotes.length < 3) errors.push('Cần ít nhất 03 báo giá hợp lệ.');
       if (cleanQuotes.some((quote) => !quote.supplier || quote.price <= 0 || !quote.attachment)) {
         errors.push('Mỗi báo giá phải có nhà cung cấp, giá và file đính kèm.');
@@ -895,6 +912,7 @@ export default function ProcurementRequest() {
                   {(proc.quotations || []).map((quotation, index) => (
                     <AttachmentLink key={`${quotation.supplier}-${index}`} path={quotation.attachment} label={`Báo giá ${index + 1}`} className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
                   ))}
+                  {proc.contractNumber && <span className="inline-flex items-center px-2 text-xs">Số hợp đồng: {proc.contractNumber}</span>}
                   <AttachmentLink path={proc.contractAttachment} label="Hợp đồng" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
                   <AttachmentLink path={proc.handover?.handoverAttachment} label="Biên bản bàn giao" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
                 </div>
@@ -908,13 +926,19 @@ export default function ProcurementRequest() {
                     )}
                     {canApprove && proc.procurementType !== 'Định kỳ' && !proc.procurementPlanId && proc.status === 'Đã lập kế hoạch' && (
                       <>
-                        <button onClick={() => handleUpdateStatus(proc, 'TGĐ phê duyệt')} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-blue-100 text-blue-700 hover:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
+                        <button onClick={() => handleUpdateStatus(proc, 'TGĐ phê duyệt')} disabled={updateStatusMutation.isPending || missingContract(proc)} className="text-xs font-medium bg-blue-100 text-blue-700 hover:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                           ✓ Phê duyệt
                         </button>
                         <button onClick={() => { setRejectingProcurement(proc); setProcurementRejectionReason(''); setProcurementRejectionError(''); }} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-red-100 text-red-700 hover:bg-red-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                           ✕ Từ chối
                         </button>
                       </>
+                    )}
+                    {proc.status === 'Đã lập kế hoạch' && missingContract(proc) && (
+                      isHcth && (!proc.procurementPlanId || procurementPlans.some((plan) =>
+                        plan._id === proc.procurementPlanId && ['Đang lập', 'Từ chối'].includes(plan.status)))
+                        ? <button type="button" onClick={() => openPlanning(proc)} className="min-h-11 rounded-md border px-3 py-1 text-xs font-medium">Bổ sung hợp đồng</button>
+                        : <span className="text-xs text-amber-800">Cần bổ sung số và tệp hợp đồng trước khi phê duyệt.</span>
                     )}
                     {proc.status === 'Từ chối'
                       && proc.procurementType !== 'Định kỳ'
@@ -1057,7 +1081,7 @@ export default function ProcurementRequest() {
         <div role="dialog" aria-modal="true" aria-labelledby="planning-dialog-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
-              <h2 id="planning-dialog-title" className="text-xl font-bold flex items-center gap-2"><FileCheck2 className="w-5 h-5 text-cyan-600" aria-hidden="true" /> Thẩm định & lập kế hoạch</h2>
+              <h2 id="planning-dialog-title" className="text-xl font-bold flex items-center gap-2"><FileCheck2 className="w-5 h-5 text-cyan-600" aria-hidden="true" />{planningProc.status === 'Đã lập kế hoạch' ? 'Bổ sung hợp đồng' : 'Thẩm định & lập kế hoạch'}</h2>
               <button type="button" aria-label="Đóng thẩm định" onClick={() => setPlanningProc(null)} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 min-w-11 p-2 hover:bg-slate-100 rounded disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" aria-hidden="true" /></button>
             </div>
             <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
@@ -1069,7 +1093,7 @@ export default function ProcurementRequest() {
               <div className="rounded-md bg-slate-50 border p-3 text-sm">
                 <p className="font-medium">{planningProc.title}</p>
                 <p className="text-muted-foreground">Dự toán: {formatCurrency(planningProc.estimatedCost)} VNĐ</p>
-                {planningProc.estimatedCost >= 20000000 ? (
+                {planningProc.estimatedCost >= CONTRACT_THRESHOLD ? (
                   <p className="mt-2 flex items-center gap-1 text-orange-700"><AlertCircle className="w-4 h-4" /> Từ 20 triệu: bắt buộc số hợp đồng và file hợp đồng.</p>
                 ) : (
                   <p className="mt-2 flex items-center gap-1 text-blue-700"><AlertCircle className="w-4 h-4" /> Dưới 20 triệu: cần tối thiểu 03 báo giá.</p>
@@ -1081,11 +1105,11 @@ export default function ProcurementRequest() {
                   <ul className="mt-1 list-disc pl-5">{planningErrors.map((error) => <li key={error}>{error}</li>)}</ul>
                 </div>
               )}
-              <div className="space-y-1">
+              {planningProc.status !== 'Đã lập kế hoạch' && <div className="space-y-1">
                 <label htmlFor="hcth-opinion" className="text-sm font-medium">Ý kiến HCTH và kết quả rà soát <span className="text-red-500">*</span></label>
                 <textarea id="hcth-opinion" value={hcthOpinion} onChange={e => setHcthOpinion(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Hiện trạng, nhu cầu, kiểm kê/thanh lý và khả năng kinh phí..." />
-              </div>
-              {planningProc.estimatedCost < 20000000 && <div className="space-y-3">
+              </div>}
+              {planningProc.estimatedCost < CONTRACT_THRESHOLD && <div className="space-y-3">
                 <p className="font-medium text-sm">03 báo giá từ nhà cung cấp khác nhau <span className="text-red-500">*</span></p>
                 {quotations.map((quote, index) => (
                   <fieldset key={index} className="grid grid-cols-1 sm:grid-cols-12 gap-2 rounded-md border p-3">
@@ -1117,9 +1141,9 @@ export default function ProcurementRequest() {
                   </select>
                 </div>
               </div>}
-              {planningProc.estimatedCost >= 20000000 && <div className="space-y-3 rounded-md border p-3">
-                <div className="space-y-1"><label htmlFor="contract-supplier" className="text-sm font-medium">Nhà cung cấp được lựa chọn <span className="text-red-500">*</span></label><input id="contract-supplier" value={selectedSupplier} onChange={e => setSelectedSupplier(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>
-                <div className="space-y-1"><label htmlFor="contract-number" className="text-sm font-medium">Số hợp đồng <span className="text-red-500">*</span></label><input id="contract-number" value={contractNumber} onChange={e => setContractNumber(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>
+              {planningProc.estimatedCost >= CONTRACT_THRESHOLD && <div className="space-y-3 rounded-md border p-3">
+                {planningProc.status !== 'Đã lập kế hoạch' && <div className="space-y-1"><label htmlFor="contract-supplier" className="text-sm font-medium">Nhà cung cấp được lựa chọn <span className="text-red-500">*</span></label><input id="contract-supplier" value={selectedSupplier} onChange={e => setSelectedSupplier(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>}
+                <div className="space-y-1"><label htmlFor="contract-number" className="text-sm font-medium">Số hợp đồng <span className="text-red-500">*</span></label><input id="contract-number" readOnly={planningProc.status === 'Đã lập kế hoạch' && Boolean(planningProc.contractNumber?.trim())} value={contractNumber} onChange={e => setContractNumber(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" /></div>
                 <label htmlFor="contract-file" className="text-sm font-medium">File hợp đồng đã trình duyệt <span className="text-red-500">*</span></label>
                 <input type="file" accept=".pdf,image/*" onChange={async e => {
                   const file = e.target.files?.[0];
@@ -1133,14 +1157,14 @@ export default function ProcurementRequest() {
                   } finally {
                     setPlanningUploadCount((count) => Math.max(0, count - 1));
                   }
-                }} disabled={planningUploadCount > 0 || updateStatusMutation.isPending} id="contract-file" className="text-sm disabled:opacity-50" />
+                }} disabled={planningUploadCount > 0 || updateStatusMutation.isPending || (planningProc.status === 'Đã lập kế hoạch' && Boolean(planningProc.contractAttachment?.trim()))} id="contract-file" className="text-sm disabled:opacity-50" />
                 {contractAttachment && <p className="text-xs text-green-600">Đã đính kèm hợp đồng.</p>}
               </div>}
               {planningUploadCount > 0 && <p role="status" aria-live="polite" className="text-sm text-blue-700">Đang tải chứng từ; chưa thể đóng hoặc lưu biểu mẫu...</p>}
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
               <button onClick={() => setPlanningProc(null)} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
-              <button onClick={submitPlanning} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 px-4 py-2 text-sm bg-cyan-600 text-white rounded-md disabled:opacity-50">{planningUploadCount > 0 ? 'Đang tải tệp...' : updateStatusMutation.isPending ? 'Đang lưu...' : 'Lưu & chuyển Đã lập kế hoạch'}</button>
+              <button onClick={submitPlanning} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 px-4 py-2 text-sm bg-cyan-600 text-white rounded-md disabled:opacity-50">{planningUploadCount > 0 ? 'Đang tải tệp...' : updateStatusMutation.isPending ? 'Đang lưu...' : planningProc.status === 'Đã lập kế hoạch' ? 'Lưu hợp đồng bổ sung' : 'Lưu & chuyển Đã lập kế hoạch'}</button>
             </div>
           </div>
         </div>

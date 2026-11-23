@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import bcrypt from 'bcrypt';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
@@ -41,8 +45,15 @@ const { uri: testMongoUri, dbName } = buildIsolatedE2eMongoTarget({
 });
 
 process.env.MONGODB_URI = testMongoUri;
-process.env.JWT_SECRET ||= 'codex-e2e-secret';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.PORT = '0';
+process.env.NODE_ENV = 'test';
+process.env.MONGOOSE_AUTO_INDEX = 'true';
+process.env.MONGOOSE_AUTO_CREATE = 'true';
+// The startup replay consumes spool files. Give this run its own directory
+// even when a development or deployment .env configures a persistent spool.
+const testSpool = await mkdtemp(path.join(tmpdir(), 'asset-e2e-spool-'));
+process.env.AUDIT_SPOOL_DIR = testSpool;
 // Keep uploaded test bytes inside the disposable database so cleanup removes
 // both metadata and content without leaving local files behind.
 process.env.UPLOAD_STORAGE = 'gridfs';
@@ -64,22 +75,23 @@ const [
 ]);
 
 async function prepareDisposableDatabase() {
-  await mongoose.connect(testMongoUri);
+  const client = new mongoose.mongo.MongoClient(testMongoUri);
   try {
-    assert.equal(mongoose.connection.db.databaseName, dbName);
-    assert.match(dbName, /codex_e2e|test|e2e/i);
-    await mongoose.connection.dropDatabase();
-    // Production pre-creates this through the release migration because
-    // autoCreate is disabled. Prepare it before listening so startServer's
-    // readiness contract is never invalidated after the port opens.
-    await mongoose.connection.db.createCollection('auditoutboxes');
+    await client.connect();
+    const db = client.db();
+    assert.equal(db.databaseName, dbName);
+    assert.match(dbName, /^codex_e2e_/);
+    const { supportsTransactions } = await import('./helpers/transaction.js');
+    assert.ok(supportsTransactions({ getClient: () => client }),
+      'E2E cần URI replica set hoặc mongos hỗ trợ transaction. Với replica set local, đặt replicaSet=<tên> và bỏ directConnection=true.');
+    assert.equal(await db.listCollections({}, { nameOnly: true }).hasNext(), false, 'Generated E2E database is already in use');
+    await db.createCollection('auditoutboxes');
   } finally {
-    await mongoose.disconnect();
+    await client.close();
   }
 }
 
-await prepareDisposableDatabase();
-const server = await startServer();
+let server;
 let baseUrl;
 
 async function request(method, path, { token, body, headers } = {}) {
@@ -859,26 +871,21 @@ async function run() {
         title: `Đề nghị mua máy chủ E2E ${runId}`,
         reason: 'Nâng cấp hạ tầng',
         requesterName: 'Người dùng E2E',
-        estimatedCost: 30000000,
-        items: [{ name: 'Máy chủ', quantity: 1, estimatedPrice: 30000000 }],
+        estimatedCost: 19_999_999, // client total is ignored
+        items: [{ name: 'Máy chủ', quantity: 2, estimatedPrice: 10_000_000 }],
       },
     }),
     201,
     'USER creates high-cost procurement request',
   );
-  expectStatus(
-    await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
+  assert.equal(highCostProcurement.estimatedCost, 20_000_000);
+  for (const partial of [{}, { contractNumber: 'HĐ-E2E-01' }, { contractAttachment: '/uploads/contract-e2e.pdf' }]) {
+    expectStatus(await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
       token: hcthToken,
-      body: {
-        status: S.planned,
-        quotations: quotations(),
-        selectedSupplier: 'Nhà cung cấp A',
-      },
-    }),
-    400,
-    'high-cost procurement requires contract information',
-  );
-  expectStatus(
+      body: { status: S.planned, quotations: quotations(), selectedSupplier: 'Nhà cung cấp A', ...partial },
+    }), 400, 'at exactly 20M, neither quotations nor a partial contract suffice');
+  }
+  const contractReview = expectStatus(
     await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
       token: hcthToken,
       body: {
@@ -891,6 +898,41 @@ async function run() {
     200,
     'high-cost procurement accepts a contract at the threshold branch',
   );
+  assert.equal(contractReview.requiresContract, true);
+  // Model an older already-reviewed request, whose first review predates the contract rule.
+  await ProcurementRequest.updateOne({ _id: highCostProcurement._id }, { $unset: { contractNumber: 1 } });
+  expectStatus(await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
+    token: directorToken, body: { status: S.directorApproved },
+  }), 400, 'direct approval rechecks a stored 20M contract');
+  const supplement = (data, token = hcthToken) => request('PUT', `/api/procurements/${highCostProcurement._id}`, {
+    token, body: { status: S.planned, ...data },
+  });
+  expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01' }, userToken), 403, 'only HCTH supplements the contract');
+  expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01', contractAttachment: '/uploads/other.pdf' }), 409,
+    'an existing contract file cannot be replaced during supplementation');
+  const supplemented = expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01' }), 200, 'HCTH supplements missing number');
+  for (const field of ['contractAttachment', 'selectedSupplier', 'reviewedBy', 'reviewedDate', 'dueDate']) {
+    assert.equal(supplemented[field], contractReview[field], `supplement preserves ${field}`);
+  }
+  expectStatus(await supplement({ contractNumber: 'CHANGED' }), 403, 'completed contract is immutable');
+
+  const legacyPlan = expectStatus(await request('POST', '/api/procurement-plans', {
+    token: hcthToken,
+    body: { title: 'Kế hoạch đơn nguồn E2E', period: String(annualYear), planType: 'Đột xuất',
+      sourceProcurements: [highCostProcurement._id], budgetSource: 'Chi phí hoạt động', reviewBasis: 'Nhu cầu đơn vị' },
+  }), 201, 'assemble a single-source plan');
+  const updateLegacyPlan = (token, status, fields = {}) => request('PUT', `/api/procurement-plans/${legacyPlan._id}`, {
+    token, body: { status, ...fields },
+  });
+  expectStatus(await updateLegacyPlan(hcthToken, S.waitingApproval), 200, 'submit single-source plan');
+  await ProcurementRequest.updateOne({ _id: highCostProcurement._id }, { $unset: { contractAttachment: 1 } });
+  expectStatus(await updateLegacyPlan(directorToken, S.directorApproved), 400, 'plan approval rechecks source contract file');
+  expectStatus(await supplement({ contractAttachment: '/uploads/contract-e2e.pdf' }), 409, 'submitted plan documents are locked');
+  expectStatus(await updateLegacyPlan(directorToken, S.rejected, { rejectionReason: 'Thiếu tệp hợp đồng' }), 200,
+    'director can return a plan missing its contract');
+  expectStatus(await supplement({ contractAttachment: '/uploads/contract-e2e.pdf' }), 200, 'supplement sole source on a returned plan');
+  expectStatus(await request('DELETE', `/api/procurement-plans/${legacyPlan._id}`, { token: hcthToken }), 200,
+    'archiving returned plan detaches the direct request');
   expectStatus(
     await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
       token: directorToken,
@@ -1508,25 +1550,40 @@ async function run() {
 }
 
 let failed = false;
+let ownsTestDatabase = false;
 try {
+  await prepareDisposableDatabase();
+  ownsTestDatabase = true;
+  server = await startServer({ host: '127.0.0.1' });
   await run();
-  console.log(`E2E PASS: ${dbName}`);
 } catch (error) {
   console.error('E2E FAIL:', error);
   failed = true;
 } finally {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  const { stopAuditReliability } = await import('./helpers/auditReliability.js');
   try {
-    if (mongoose.connection.readyState === 1 && /codex_e2e|test|e2e/i.test(mongoose.connection.db.databaseName)) {
-      await mongoose.connection.dropDatabase().catch((error) => {
-        console.error('E2E cleanup warning:', error.message);
-      });
+    await stopAuditReliability({ replay: false });
+    await mongoose.disconnect();
+    if (ownsTestDatabase) {
+      const client = new mongoose.mongo.MongoClient(testMongoUri);
+      try {
+        await client.connect();
+        assert.equal(client.db().databaseName, dbName);
+        await client.db().dropDatabase();
+      } finally {
+        await client.close();
+      }
     }
-  } finally {
-    await mongoose.disconnect().catch(() => {});
-    await new Promise((resolve) => server.close(resolve));
+    // Only an empty spool is a successful cleanup.
+    await rmdir(testSpool);
+  } catch (error) {
+    console.error('E2E cleanup failed:', error.message);
+    failed = true;
   }
 }
 
 // Set the final status only after cleanup, so a failed assertion cannot be
 // accidentally reported as success by later cleanup work.
 if (failed) process.exit(1);
+console.log(`E2E PASS: ${dbName}`);

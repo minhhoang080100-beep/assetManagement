@@ -4,17 +4,18 @@ export const RELEASE_INDEX_MIGRATION_ID = '2026-11-23-required-unique-indexes-v1
 export const RELEASE_INDEX_LEGACY_ATTEMPT_ID = 'LEGACY_NO_ATTEMPT_ID';
 export const REQUIRED_RELEASE_COLLECTIONS = Object.freeze(['auditoutboxes']);
 
+const singleUniqueIndex = (collection, field) => Object.freeze({
+  collection,
+  key: Object.freeze({ [field]: 1 }),
+  options: Object.freeze({ unique: true, name: `${field}_1` }),
+});
+
 export const REQUIRED_RELEASE_INDEXES = Object.freeze([
-  Object.freeze({
-    collection: 'counters',
-    key: Object.freeze({ key: 1 }),
-    options: Object.freeze({ unique: true, name: 'key_1' }),
-  }),
-  Object.freeze({
-    collection: 'procurementnotices',
-    key: Object.freeze({ targetYear: 1 }),
-    options: Object.freeze({ unique: true, name: 'targetYear_1' }),
-  }),
+  singleUniqueIndex('counters', 'key'),
+  singleUniqueIndex('users', 'username'),
+  singleUniqueIndex('equipment', 'code'),
+  singleUniqueIndex('repairrequests', 'reqCode'),
+  singleUniqueIndex('procurementnotices', 'targetYear'),
   Object.freeze({
     collection: 'disposalrequests',
     key: Object.freeze({ activeEquipmentId: 1 }),
@@ -49,7 +50,7 @@ const stableObject = (value) => {
 const sameObject = (left, right) => JSON.stringify(stableObject(left)) === JSON.stringify(stableObject(right));
 
 export function indexMatches(index, expected) {
-  return sameObject(index?.key, expected.key)
+  return JSON.stringify(Object.entries(index?.key || {})) === JSON.stringify(Object.entries(expected.key))
     && index?.unique === true
     && Boolean(index?.sparse) === Boolean(expected.options?.sparse)
     && sameObject(index?.partialFilterExpression || null, expected.options?.partialFilterExpression || null);
@@ -87,35 +88,16 @@ export async function inspectReleaseIndexJournal(db) {
 }
 
 async function findDuplicateKeys(collection, definition) {
-  if (definition.collection === 'counters') {
+  const fields = Object.keys(definition.key);
+  if (fields.length === 1) {
+    const [field] = fields;
+    const indexedValue = `$${field}`;
+    // Non-sparse unique indexes include missing fields as null. Sparse ones
+    // skip missing fields but still include explicit null.
+    const sparse = definition.options.sparse;
     return collection.aggregate([
-      { $group: { _id: { $ifNull: ['$key', null] }, count: { $sum: 1 } } },
-      { $match: { count: { $gt: 1 } } },
-      { $limit: 20 },
-    ]).toArray();
-  }
-  if (definition.collection === 'procurementnotices') {
-    return collection.aggregate([
-      // A non-sparse unique single-field index also treats missing/null values
-      // as one key. Group them together so preflight cannot false-pass.
-      { $group: { _id: { $ifNull: ['$targetYear', null] }, count: { $sum: 1 } } },
-      { $match: { count: { $gt: 1 } } },
-      { $limit: 20 },
-    ]).toArray();
-  }
-  if (definition.collection === 'disposalrequests') {
-    return collection.aggregate([
-      // Sparse indexes omit missing fields but still index explicit null.
-      { $match: { activeEquipmentId: { $exists: true } } },
-      { $group: { _id: '$activeEquipmentId', count: { $sum: 1 } } },
-      { $match: { count: { $gt: 1 } } },
-      { $limit: 20 },
-    ]).toArray();
-  }
-  if (definition.collection === 'auditlogs') {
-    return collection.aggregate([
-      { $match: { eventId: { $exists: true } } },
-      { $group: { _id: '$eventId', count: { $sum: 1 } } },
+      ...(sparse ? [{ $match: { [field]: { $exists: true } } }] : []),
+      { $group: { _id: sparse ? indexedValue : { $ifNull: [indexedValue, null] }, count: { $sum: 1 } } },
       { $match: { count: { $gt: 1 } } },
       { $limit: 20 },
     ]).toArray();
@@ -125,9 +107,9 @@ async function findDuplicateKeys(collection, definition) {
     {
       $group: {
         _id: {
-          requestId: '$procurementSource.requestId',
-          itemId: '$procurementSource.itemId',
-          unitIndex: '$procurementSource.unitIndex',
+          requestId: { $ifNull: ['$procurementSource.requestId', null] },
+          itemId: { $ifNull: ['$procurementSource.itemId', null] },
+          unitIndex: { $ifNull: ['$procurementSource.unitIndex', null] },
         },
         count: { $sum: 1 },
       },
@@ -137,10 +119,10 @@ async function findDuplicateKeys(collection, definition) {
   ]).toArray();
 }
 
-export async function inspectReleaseIndexes(db) {
+export async function inspectReleaseIndexes(db, definitions = REQUIRED_RELEASE_INDEXES) {
   const collectionNames = new Set((await db.listCollections({}, { nameOnly: true }).toArray()).map((entry) => entry.name));
   const results = [];
-  for (const definition of REQUIRED_RELEASE_INDEXES) {
+  for (const definition of definitions) {
     const collectionExists = collectionNames.has(definition.collection);
     const collection = db.collection(definition.collection);
     const indexes = collectionExists ? await collection.listIndexes().toArray() : [];
@@ -197,7 +179,9 @@ export async function applyReleaseIndexes(db, {
     if (!resume) {
       throw new Error(`Journal migration index đang ở trạng thái ${prior.status || 'không xác định'}; chỉ tiếp tục bằng quy trình --resume đã xác minh.`);
     }
-    if (!['applying', 'failed'].includes(prior.status)) {
+    // A completed older run can lack an index required by the current build.
+    // The explicit attempt-bound resume preserves its original history.
+    if (!['applying', 'failed', 'completed'].includes(prior.status)) {
       throw new Error(`Journal migration index ở trạng thái ${prior.status || 'không xác định'} và không thể tự động resume.`);
     }
     const priorAttemptId = releaseIndexJournalAttemptId(prior);
@@ -227,6 +211,13 @@ export async function applyReleaseIndexes(db, {
           resumeHistory: {
             previousAttemptId: priorAttemptId,
             previousStatus: prior.status,
+            ...(prior.status === 'completed' && {
+              previousAppliedAt: prior.appliedAt,
+              previousAppliedBy: prior.appliedBy,
+              previousBackupReference: prior.backupReference,
+              previousCreated: prior.created || [],
+              previousCreatedCollections: prior.createdCollections || [],
+            }),
             resumedAt,
             resumedBy: appliedBy,
           },
@@ -289,7 +280,7 @@ export async function applyReleaseIndexes(db, {
       }
     }
     for (const definition of REQUIRED_RELEASE_INDEXES) {
-      const current = (await inspectReleaseIndexes(db)).find((result) => result.name === definition.options.name);
+      const [current] = await inspectReleaseIndexes(db, [definition]);
       if (current.duplicateCount > 0) {
         throw new Error(`Dữ liệu thay đổi trong lúc migration; dừng trước index ${current.name}.`);
       }

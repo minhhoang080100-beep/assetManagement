@@ -2,6 +2,12 @@ import {
   canUserApproveScope,
   delegationValidationErrors,
 } from './delegation.js';
+import { REQUIRED_RELEASE_INDEXES, indexMatches } from './releaseIndexes.js';
+import { missingProcurementContract } from './procurementContract.js';
+
+export const REVIEWED_PROCUREMENT_STATUSES = Object.freeze([
+  'Đã lập kế hoạch', 'TGĐ phê duyệt', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho',
+]);
 
 export const APPLICATION_DATABASE_AUDIT_CONFIRMATION = 'READ_ONLY_ONLY';
 
@@ -23,42 +29,10 @@ export const TRANSACTION_TOPOLOGIES = new Set([
   'LoadBalanced',
 ]);
 
-export const EXPECTED_UNIQUE_INDEXES = Object.freeze([
-  { collection: 'counters', key: { key: 1 }, unique: true, label: 'counters.key' },
-  { collection: 'users', key: { username: 1 }, unique: true, label: 'users.username' },
-  { collection: 'equipment', key: { code: 1 }, unique: true, label: 'equipment.code' },
-  { collection: 'repairrequests', key: { reqCode: 1 }, unique: true, label: 'repairrequests.reqCode' },
-  { collection: 'procurementnotices', key: { targetYear: 1 }, unique: true, label: 'procurementnotices.targetYear' },
-  {
-    collection: 'disposalrequests',
-    key: { activeEquipmentId: 1 },
-    unique: true,
-    sparse: true,
-    name: 'unique_active_disposal_per_equipment',
-    label: 'disposalrequests.activeEquipmentId',
-  },
-  {
-    collection: 'equipment',
-    key: {
-      'procurementSource.requestId': 1,
-      'procurementSource.itemId': 1,
-      'procurementSource.unitIndex': 1,
-    },
-    unique: true,
-    partialFilterExpression: { 'procurementSource.requestId': { $exists: true } },
-    name: 'unique_procurement_import_unit',
-    label: 'equipment.procurementSource',
-  },
-  {
-    collection: 'auditlogs',
-    key: { eventId: 1 },
-    unique: true,
-    sparse: true,
-    label: 'auditlogs.eventId',
-  },
-]);
+export const EXPECTED_UNIQUE_INDEXES = REQUIRED_RELEASE_INDEXES;
 
 const ALLOWED_ROLES = new Set(['ADMIN', 'HCTH', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR']);
+const BCRYPT_HASH_FORMAT = /^\$2[ab]?\$(?:0[4-9]|[12]\d|3[01])\$[./A-Za-z0-9]{53}$/;
 const REPAIRING_STATUS = 'Đang sửa chữa';
 const ACTIVE_REPAIR_STATUSES = new Set(['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa']);
 const ACTIVE_MAINTENANCE_STATUSES = new Set(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt']);
@@ -93,30 +67,6 @@ function groupDuplicates(values, keyOf) {
   return [...groups.entries()]
     .filter(([, group]) => group.length > 1)
     .map(([key, group]) => ({ key, group }));
-}
-
-function keysEqual(actual = {}, expected = {}) {
-  const actualEntries = Object.entries(actual);
-  const expectedEntries = Object.entries(expected);
-  return actualEntries.length === expectedEntries.length
-    && actualEntries.every(([key, direction], index) => (
-      key === expectedEntries[index][0] && direction === expectedEntries[index][1]
-    ));
-}
-
-function objectsEqual(actual, expected) {
-  return JSON.stringify(actual ?? null) === JSON.stringify(expected ?? null);
-}
-
-function matchesExpectedIndex(index, expected) {
-  if (!keysEqual(index?.key, expected.key)) return false;
-  if (expected.unique === true && index.unique !== true) return false;
-  if (expected.sparse === true && index.sparse !== true) return false;
-  // Index names are operational labels; key and safety options enforce the
-  // invariant. Accept an equivalent existing index under another name.
-  if (expected.partialFilterExpression
-    && !objectsEqual(index.partialFilterExpression, expected.partialFilterExpression)) return false;
-  return true;
 }
 
 function addCheck(checks, {
@@ -208,7 +158,8 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   const repairs = snapshot.repairs || [];
   const maintenancePlans = snapshot.maintenancePlans || [];
   const disposals = snapshot.disposals || [];
-  const rejectedProcurements = snapshot.rejectedProcurements || [];
+  const procurements = snapshot.procurements || snapshot.rejectedProcurements || [];
+  const rejectedProcurements = procurements.filter((item) => item.status === 'Từ chối');
   const procurementNotices = snapshot.procurementNotices || [];
   const auditOutboxPendingCount = Number(snapshot.auditOutboxPendingCount || 0);
   const collectionsPresent = new Set(snapshot.collectionsPresent || []);
@@ -293,6 +244,21 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     recommendedAction: 'Đổi username trùng trước khi chuẩn hóa tài khoản hoặc index.',
     sampleLimit,
     mapSample: ({ key, group }) => ({ normalizedUsername: key, usernames: group.map((user) => user.username) }),
+  });
+
+  const invalidLoginRecords = activeUsers.filter((user) => (
+    typeof user.username !== 'string' || !user.username || user.username.length > 100
+    || user.username !== user.username.trim().toLowerCase()
+    || typeof user.password !== 'string' || !BCRYPT_HASH_FORMAT.test(user.password)
+  ));
+  addCheck(checks, {
+    id: 'INVALID_ACTIVE_LOGIN_RECORD',
+    severity: 'BLOCKER',
+    issues: invalidLoginRecords,
+    message: 'Tài khoản đang hoạt động cần tên đăng nhập chuẩn hóa và mật khẩu lưu đúng định dạng bcrypt.',
+    recommendedAction: 'Kiểm tra tên đăng nhập và cấp lại mật khẩu qua quy trình quản trị cho tài khoản bị ảnh hưởng.',
+    sampleLimit,
+    mapSample: (user) => ({ recordId: toId(user._id) }),
   });
 
   const duplicateActivePasswordHashes = groupDuplicates(
@@ -818,6 +784,18 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     mapSample: (item) => item,
   });
 
+  const missingContracts = procurements.filter((item) => (
+    !isArchived(item) && REVIEWED_PROCUREMENT_STATUSES.includes(item.status)
+    && missingProcurementContract(item)
+  ));
+  addCheck(checks, {
+    id: 'REVIEWED_PROCUREMENT_MISSING_CONTRACT', severity: 'BLOCKER', issues: missingContracts,
+    message: 'Phiếu từ 20.000.000 đồng trở lên đã qua thẩm định phải có số hợp đồng và tệp hợp đồng.',
+    recommendedAction: 'HCTH đối chiếu hợp đồng gốc và bổ sung chứng từ cho từng phiếu thiếu.',
+    sampleLimit,
+    mapSample: (item) => ({ procurementId: toId(item._id), status: item.status }),
+  });
+
   const rejectedMissingReason = rejectedProcurements.filter((item) => !hasText(item.rejectionReason));
   const rejectedMissingTrace = rejectedProcurements.filter((item) => !hasText(item.rejectedBy) || !safeDate(item.rejectedDate));
   addCheck(checks, {
@@ -929,14 +907,14 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   });
   const missingIndexes = EXPECTED_UNIQUE_INDEXES.filter((expected) => (
     !indexReadErrors.has(expected.collection)
-    && !(indexes[expected.collection] || []).some((index) => matchesExpectedIndex(index, expected))
+    && !(indexes[expected.collection] || []).some((index) => indexMatches(index, expected))
   ));
   addCheck(checks, {
     id: 'MISSING_REQUIRED_UNIQUE_INDEX', severity: 'BLOCKER', issues: missingIndexes,
     message: 'Các unique index bảo vệ định danh và tính idempotent phải tồn tại đúng key/options.',
     recommendedAction: 'Chỉ tạo index sau khi các kiểm tra dữ liệu trùng đã sạch và đã có backup.',
     sampleLimit,
-    mapSample: (expected) => ({ collection: expected.collection, index: expected.name || expected.label, key: expected.key }),
+    mapSample: (expected) => ({ collection: expected.collection, index: expected.options.name, key: expected.key }),
   });
 
   const requiredCollections = Object.values(AUDIT_COLLECTIONS);

@@ -4,6 +4,7 @@ import { inspectMongoTarget } from './helpers/databaseSafety.js';
 import {
   AUDIT_COLLECTIONS,
   EXPECTED_UNIQUE_INDEXES,
+  REVIEWED_PROCUREMENT_STATUSES,
   TRANSACTION_TOPOLOGIES,
   analyzeDataAudit,
   formatHumanAuditReport,
@@ -106,8 +107,14 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
       _id: 1, equipmentId: 1, activeEquipmentId: 1, equipmentCode: 1,
       equipmentName: 1, department: 1, status: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
     }, maxTimeMS, session);
-    const rejectedProcurements = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurements, { status: 'Từ chối' }, {
+    const procurements = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurements, {
+      $or: [
+        { status: 'Từ chối' },
+        { archivedAt: null, status: { $in: REVIEWED_PROCUREMENT_STATUSES } },
+      ],
+    }, {
       _id: 1, title: 1, department: 1, status: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
+      archivedAt: 1, estimatedCost: 1, contractNumber: 1, contractAttachment: 1,
     }, maxTimeMS, session);
     const procurementNotices = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurementNotices, {}, {
       _id: 1, targetYear: 1,
@@ -121,7 +128,7 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
       repairs,
       maintenancePlans,
       disposals,
-      rejectedProcurements,
+      procurements,
       procurementNotices,
       auditOutboxPendingCount,
     };

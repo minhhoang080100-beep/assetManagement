@@ -12,6 +12,7 @@ import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../helpers/procurementTimeline.js';
 import { getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
 import { clearCurrentRejection, recordRejectionTrace } from '../helpers/rejectionTrace.js';
+import { CONTRACT_REQUIRED_MESSAGE, missingProcurementContract } from '../helpers/procurementContract.js';
 
 const router = Router();
 
@@ -293,6 +294,12 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         plan.approvedDate = undefined;
       }
       if (isApprover(req.user) && req.body.status === 'TGĐ phê duyệt') {
+        const sources = await ProcurementRequest.find({ _id: { $in: plan.sourceProcurements } })
+          .select('title estimatedCost contractNumber contractAttachment').session(session).lean();
+        const incomplete = sources.find((source) => missingProcurementContract(source));
+        if (incomplete) {
+          throw Object.assign(new Error(`${incomplete.title}: ${CONTRACT_REQUIRED_MESSAGE}`), { statusCode: 400 });
+        }
         const updated = await ProcurementRequest.updateMany(
           {
             _id: { $in: plan.sourceProcurements },
