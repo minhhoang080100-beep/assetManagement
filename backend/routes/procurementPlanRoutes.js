@@ -8,10 +8,10 @@ import { validateBody } from '../middleware/validate.js';
 import { createProcurementPlanSchema, editProcurementPlanSchema, updateProcurementPlanSchema } from '../helpers/schemas.js';
 import { forbid, isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
-import { withBestEffortTransaction } from '../helpers/transaction.js';
-import logAudit from '../helpers/logAudit.js';
+import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../helpers/procurementTimeline.js';
 import { getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
+import { clearCurrentRejection, recordRejectionTrace } from '../helpers/rejectionTrace.js';
 
 const router = Router();
 
@@ -60,7 +60,7 @@ router.post('/', authMiddleware, requireHcth, validateBody(createProcurementPlan
 
   try {
     let createdPlan;
-    await withBestEffortTransaction(async (session) => {
+    await withTransactionalAudit(async ({ session, audit }) => {
       const requests = await ProcurementRequest.find({
         _id: { $in: uniqueSourceIds },
         archivedAt: null,
@@ -134,9 +134,15 @@ router.post('/', authMiddleware, requireHcth, validateBody(createProcurementPlan
       }
       await plan.save({ session });
       createdPlan = plan;
+      await audit({
+        action: 'TẠO MỚI',
+        entity: 'Kế hoạch mua sắm',
+        entityId: plan._id.toString(),
+        user: req.user.username,
+        details: `Lập kế hoạch mua sắm: ${plan.title}`,
+      });
     });
 
-    await logAudit('TẠO MỚI', 'Kế hoạch mua sắm', createdPlan._id.toString(), req.user.username, `Lập kế hoạch mua sắm: ${createdPlan.title}`);
     res.status(201).json(createdPlan);
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
@@ -148,7 +154,7 @@ router.post('/', authMiddleware, requireHcth, validateBody(createProcurementPlan
 router.patch('/:id', authMiddleware, requireHcth, validateBody(editProcurementPlanSchema), async (req, res, next) => {
   try {
     let result;
-    await withBestEffortTransaction(async (session) => {
+    await withTransactionalAudit(async ({ session, audit }) => {
       const plan = await ProcurementPlan.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!plan) throw Object.assign(new Error('Không tìm thấy kế hoạch mua sắm'), { statusCode: 404 });
       if (!['Đang lập', 'Từ chối'].includes(plan.status)) {
@@ -216,13 +222,18 @@ router.patch('/:id', authMiddleware, requireHcth, validateBody(editProcurementPl
         if (req.body[field] !== undefined) plan[field] = req.body[field];
       }
       plan.status = 'Đang lập';
-      plan.rejectionReason = undefined;
       plan.approvedBy = undefined;
       plan.approvedDate = undefined;
       await plan.save({ session });
       result = plan;
+      await audit({
+        action: 'ĐIỀU CHỈNH',
+        entity: 'Kế hoạch mua sắm',
+        entityId: plan._id.toString(),
+        user: req.user.username,
+        details: `Điều chỉnh kế hoạch bị trả lại: ${plan.title}${plan.rejectionReason ? `; ý kiến đã xử lý: ${plan.rejectionReason}` : ''}`,
+      });
     });
-    await logAudit('ĐIỀU CHỈNH', 'Kế hoạch mua sắm', result._id.toString(), req.user.username, `Điều chỉnh kế hoạch bị trả lại: ${result.title}`);
     res.json(result);
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
@@ -233,7 +244,7 @@ router.patch('/:id', authMiddleware, requireHcth, validateBody(editProcurementPl
 router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), async (req, res, next) => {
   try {
     let result;
-    await withBestEffortTransaction(async (session) => {
+    await withTransactionalAudit(async ({ session, audit }) => {
       const plan = await ProcurementPlan.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!plan) throw Object.assign(new Error('Không tìm thấy kế hoạch mua sắm'), { statusCode: 404 });
       if (!canTransition(req.user, plan.status, req.body.status)) {
@@ -241,7 +252,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
       }
 
       if (isApprover(req.user)) {
-        if (!(await canApproveWorkflow(req.user, 'PROCUREMENT'))) {
+        if (!(await canApproveWorkflow(req.user, 'PROCUREMENT', { session }))) {
           throw Object.assign(new Error('Phó Tổng giám đốc chưa có ủy quyền mua sắm còn hiệu lực.'), { statusCode: 403 });
         }
         if (req.body.status === 'Từ chối' && !String(req.body.rejectionReason || '').trim()) {
@@ -278,7 +289,6 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         plan.dueDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
       }
       if (isHcth(req.user) && req.body.status === 'Đang lập') {
-        plan.rejectionReason = undefined;
         plan.approvedBy = undefined;
         plan.approvedDate = undefined;
       }
@@ -298,25 +308,25 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         }
         plan.approvedBy = req.user.username;
         plan.approvedDate = new Date();
-        plan.rejectionReason = undefined;
+        clearCurrentRejection(plan);
       }
       if (isApprover(req.user) && req.body.status === 'Từ chối') {
-        plan.rejectionReason = req.body.rejectionReason;
-        plan.approvedBy = req.user.username;
-        plan.approvedDate = new Date();
+        recordRejectionTrace(plan, {
+          reason: req.body.rejectionReason,
+          rejectedBy: req.user.username,
+        });
       }
       plan.status = req.body.status;
       await plan.save({ session });
       result = plan;
+      await audit({
+        action: plan.lateSubmission && plan.status === 'Chờ duyệt' ? 'TRÌNH MUỘN' : 'CẬP NHẬT',
+        entity: 'Kế hoạch mua sắm',
+        entityId: plan._id.toString(),
+        user: req.user.username,
+        details: `Cập nhật kế hoạch mua sắm: ${plan.status}${plan.status === 'Từ chối' ? `; lý do: ${plan.rejectionReason}; người từ chối: ${plan.rejectedBy}` : ''}${plan.lateSubmission && plan.status === 'Chờ duyệt' ? `; lý do muộn: ${plan.lateSubmission.reason}` : ''}`,
+      });
     });
-
-    await logAudit(
-      result.lateSubmission && result.status === 'Chờ duyệt' ? 'TRÌNH MUỘN' : 'CẬP NHẬT',
-      'Kế hoạch mua sắm',
-      result._id.toString(),
-      req.user.username,
-      `Cập nhật kế hoạch mua sắm: ${result.status}${result.lateSubmission && result.status === 'Chờ duyệt' ? `; lý do muộn: ${result.lateSubmission.reason}` : ''}`,
-    );
     res.json(result);
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
@@ -327,7 +337,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
 router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
   try {
     let archivedPlan;
-    await withBestEffortTransaction(async (session) => {
+    await withTransactionalAudit(async ({ session, audit }) => {
       const plan = await ProcurementPlan.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!plan) throw Object.assign(new Error('Không tìm thấy kế hoạch mua sắm'), { statusCode: 404 });
       if (!['Đang lập', 'Từ chối'].includes(plan.status)) {
@@ -343,8 +353,14 @@ router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
         { session },
       );
       archivedPlan = plan;
+      await audit({
+        action: 'LƯU TRỮ',
+        entity: 'Kế hoạch mua sắm',
+        entityId: plan._id.toString(),
+        user: req.user.username,
+        details: `Lưu trữ kế hoạch mua sắm: ${plan.title}`,
+      });
     });
-    await logAudit('LƯU TRỮ', 'Kế hoạch mua sắm', archivedPlan._id.toString(), req.user.username, `Lưu trữ kế hoạch mua sắm: ${archivedPlan.title}`);
     res.json({ message: 'Đã chuyển kế hoạch mua sắm vào kho lưu trữ' });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });

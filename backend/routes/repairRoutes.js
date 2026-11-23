@@ -1,17 +1,52 @@
 import { Router } from 'express';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
+import MaintenancePlan from '../models/MaintenancePlan.js';
+import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
-import logAudit from '../helpers/logAudit.js';
 import { validateBody } from '../middleware/validate.js';
 import { createRepairSchema, updateRepairSchema } from '../helpers/schemas.js';
 import { canAccessDepartment, departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
-import { withBestEffortTransaction } from '../helpers/transaction.js';
+import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
+import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
+import {
+  EQUIPMENT_WORKFLOW_TYPES,
+  equipmentReferenceFilter,
+  releaseEquipmentReservation,
+  reservationOwnerFilter,
+  reserveEquipment,
+  workflowConflictError,
+} from '../helpers/equipmentWorkflowReservation.js';
 
 const router = Router();
+const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
+
+async function assertNoCompetingEquipmentWorkflow(equipment, repairId, session) {
+  const competingRepair = await RepairRequest.exists({
+    ...(repairId ? { _id: { $ne: repairId } } : {}),
+    archivedAt: null,
+    status: { $in: ACTIVE_REPAIR_STATUSES },
+    ...equipmentReferenceFilter(equipment),
+  }).session(session);
+  const maintenance = competingRepair ? null : await MaintenancePlan.exists({
+    archivedAt: null,
+    status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
+    items: {
+      $elemMatch: {
+        status: { $ne: 'Đã thực hiện' },
+        ...equipmentReferenceFilter(equipment),
+      },
+    },
+  }).session(session);
+  const disposal = (competingRepair || maintenance) ? null : await DisposalRequest.exists({
+    status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
+    ...equipmentReferenceFilter(equipment, { idFields: ['equipmentId', 'activeEquipmentId'] }),
+  }).session(session);
+  if (competingRepair || maintenance || disposal) throw workflowConflictError();
+}
 
 const REPAIR_TRANSITIONS = {
   HCTH: {
@@ -52,33 +87,64 @@ router.get('/', authMiddleware, async (req, res, next) => {
 
 router.post('/', authMiddleware, validateBody(createRepairSchema), async (req, res, next) => {
   try {
-    const equipment = await Equipment.findOne({ _id: req.body.equipmentId, archivedAt: null });
-    if (!equipment) return res.status(404).json({ message: 'Không tìm thấy thiết bị trong danh mục tài sản.' });
-    if (!canAccessDepartment(req.user, equipment.department)) return forbid(res, 'Không được báo sửa thiết bị của đơn vị khác.');
-    if (equipment.status === 'Thanh lý') {
-      return res.status(400).json({ message: 'Thiết bị đã thanh lý, không thể lập phiếu sửa chữa.' });
-    }
-
-    const year = String(new Date().getFullYear()).slice(-2);
-    const reqCode = await generateSequentialCode({ key: 'repair', prefix: `SC-${year}`, model: RepairRequest, field: 'reqCode' });
     const requestedDate = new Date();
-    const repair = new RepairRequest({
-      equipmentId: equipment._id,
-      equipmentCode: equipment.code,
-      equipmentName: equipment.name,
-      department: equipment.department,
-      issue: req.body.issue,
-      requestType: req.body.requestType,
-      requesterName: req.body.requesterName,
-      attachment: req.body.attachment,
-      reqCode,
-      requestedDate,
-      requestedBy: req.user.username,
-      retentionUntil: addYears(requestedDate, 2),
-      status: 'Chờ duyệt',
+    let repair;
+    await withTransactionalAudit(async ({ session, audit }) => {
+      const equipment = await Equipment.findOne({
+        _id: req.body.equipmentId,
+        archivedAt: null,
+        status: { $ne: 'Thanh lý' },
+      }).session(session);
+      if (!equipment) {
+        throw Object.assign(new Error('Không tìm thấy thiết bị đang hoạt động trong danh mục tài sản.'), { statusCode: 404 });
+      }
+      if (!canAccessDepartment(req.user, equipment.department)) {
+        throw Object.assign(new Error('Không được báo sửa thiết bị của đơn vị khác.'), { statusCode: 403 });
+      }
+      await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
+        requiredDepartment: equipment.department,
+        session,
+      });
+      repair = new RepairRequest({
+        equipmentId: equipment._id,
+        equipmentCode: equipment.code,
+        equipmentName: equipment.name,
+        department: equipment.department,
+        issue: req.body.issue,
+        requestType: req.body.requestType,
+        requesterName: req.body.requesterName,
+        attachment: req.body.attachment,
+        requestedDate,
+        requestedBy: req.user.username,
+        retentionUntil: addYears(requestedDate, 2),
+        status: 'Chờ duyệt',
+      });
+      await assertNoCompetingEquipmentWorkflow(equipment, null, session);
+      const reserved = await reserveEquipment({
+        equipmentId: equipment._id,
+        code: equipment.code,
+        department: equipment.department,
+        owner: { type: EQUIPMENT_WORKFLOW_TYPES.REPAIR, workflowId: repair._id },
+        session,
+      });
+      if (!reserved) throw workflowConflictError();
+      const year = String(new Date().getFullYear()).slice(-2);
+      repair.reqCode = await generateSequentialCode({
+        key: 'repair',
+        prefix: `SC-${year}`,
+        model: RepairRequest,
+        field: 'reqCode',
+        session,
+      });
+      await repair.save({ session });
+      await audit({
+        action: 'TẠO MỚI',
+        entity: 'Phiếu sửa chữa',
+        entityId: repair.reqCode,
+        user: req.user.username,
+        details: `Tạo BM.HCTH.05.04 cho thiết bị: ${repair.equipmentCode}`,
+      });
     });
-    await repair.save();
-    await logAudit('TẠO MỚI', 'Phiếu sửa chữa', repair.reqCode, req.user.username, `Tạo BM.HCTH.05.04 cho thiết bị: ${repair.equipmentCode}`);
     res.status(201).json(repair);
   } catch (error) {
     next(error);
@@ -88,7 +154,7 @@ router.post('/', authMiddleware, validateBody(createRepairSchema), async (req, r
 router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req, res, next) => {
   try {
     let result;
-    await withBestEffortTransaction(async (session) => {
+    await withTransactionalAudit(async ({ session, audit }) => {
       const repair = await RepairRequest.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!repair) throw Object.assign(new Error('Không tìm thấy phiếu'), { statusCode: 404 });
       if (!canAccessDepartment(req.user, repair.department)) {
@@ -96,6 +162,37 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
       }
       if (!canTransition(req.user, repair.status, req.body.status)) {
         throw Object.assign(new Error(`Không được chuyển trạng thái từ "${repair.status}" sang "${req.body.status}".`), { statusCode: 403 });
+      }
+
+      if (['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role)) {
+        if (!(await canApproveWorkflow(req.user, 'REPAIR', { session }))) {
+          throw Object.assign(new Error('Phó Tổng giám đốc chưa có ủy quyền sửa chữa còn hiệu lực.'), { statusCode: 403 });
+        }
+      }
+
+      // A legacy/orphan request must still be rejectable with a complete trace.
+      // Requiring a canonical asset before rejection would leave bad data stuck
+      // forever and contradict the release cleanup procedure.
+      if (req.body.status === 'Từ chối') {
+        repair.rejectionReason = req.body.rejectionReason;
+        repair.rejectedBy = req.user.username;
+        repair.rejectedDate = new Date();
+        repair.status = 'Từ chối';
+        await repair.save({ session });
+        await releaseEquipmentReservation({
+          equipmentId: repair.equipmentId,
+          owner: { type: EQUIPMENT_WORKFLOW_TYPES.REPAIR, workflowId: repair._id },
+          session,
+        });
+        result = repair;
+        await audit({
+          action: 'TỪ CHỐI',
+          entity: 'Phiếu sửa chữa',
+          entityId: result.reqCode,
+          user: req.user.username,
+          details: `Cập nhật trạng thái phiếu sửa chữa: ${result.status}; lý do: ${result.rejectionReason}`,
+        });
+        return;
       }
 
       let equipment;
@@ -120,6 +217,16 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
       if (!equipment || equipment.department !== repair.department) {
         throw Object.assign(new Error('Thiết bị liên kết không còn hợp lệ hoặc đã đổi đơn vị.'), { statusCode: 409 });
       }
+      const reservationOwner = { type: EQUIPMENT_WORKFLOW_TYPES.REPAIR, workflowId: repair._id };
+      await assertNoCompetingEquipmentWorkflow(equipment, repair._id, session);
+      equipment = await reserveEquipment({
+        equipmentId: equipment._id,
+        code: repair.equipmentCode,
+        department: repair.department,
+        owner: reservationOwner,
+        session,
+      });
+      if (!equipment) throw workflowConflictError();
 
       if (isHcth(req.user) && req.body.status === 'Đã tiếp nhận') {
         if (!req.body.hcthAssessment || !String(req.body.hcthProposal || '').trim()) {
@@ -135,12 +242,6 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
         repair.dueDate = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
       }
 
-      if (['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role)) {
-        if (!(await canApproveWorkflow(req.user, 'REPAIR'))) {
-          throw Object.assign(new Error('Phó Tổng giám đốc chưa có ủy quyền sửa chữa còn hiệu lực.'), { statusCode: 403 });
-        }
-      }
-
       if (req.body.status === 'Đang sửa chữa') {
         equipment.status = 'Đang sửa chữa';
         await equipment.save({ session });
@@ -153,6 +254,10 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
         if (req.body.acceptance.testResult !== 'Đạt') {
           throw Object.assign(new Error('Chỉ được hoàn thành khi kiểm tra vận hành đạt yêu cầu.'), { statusCode: 400 });
         }
+        await assertOwnedAttachmentPaths(req.user, [req.body.acceptance.attachment], {
+          session,
+          requireHcthUpload: true,
+        });
 
         const completedAt = parseNonFutureWorkflowDate(
           req.body.completedDate || new Date(),
@@ -171,22 +276,42 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
           ...req.body.acceptance,
           acceptanceDate: acceptanceAt,
         };
-        equipment.status = 'Tốt';
         const costText = repair.cost ? ` Chi phí: ${repair.cost.toLocaleString('vi-VN')} VNĐ.` : '';
-        equipment.history.push({
-          date: repair.completedDate,
-          type: repair.requestType,
-          description: `Khắc phục: ${repair.issue}. Giải pháp: ${repair.solution}.${costText} Nghiệm thu: ${repair.acceptance.acceptanceNote}. Mã phiếu: ${repair.reqCode}`,
-        });
-        await equipment.save({ session });
+        const updatedEquipment = await Equipment.findOneAndUpdate(
+          {
+            _id: equipment._id,
+            archivedAt: null,
+            status: { $ne: 'Thanh lý' },
+            ...reservationOwnerFilter(reservationOwner),
+          },
+          {
+            $set: { status: 'Tốt' },
+            $unset: { workflowReservation: 1 },
+            $push: {
+              history: {
+                date: repair.completedDate,
+                type: repair.requestType,
+                sourceId: `repair:${repair._id}`,
+                description: `Khắc phục: ${repair.issue}. Giải pháp: ${repair.solution}.${costText} Nghiệm thu: ${repair.acceptance.acceptanceNote}. Mã phiếu: ${repair.reqCode}`,
+              },
+            },
+          },
+          { returnDocument: 'after', runValidators: true, session },
+        );
+        if (!updatedEquipment) throw workflowConflictError();
       }
 
       repair.status = req.body.status;
       await repair.save({ session });
       result = repair;
+      await audit({
+        action: 'CẬP NHẬT',
+        entity: 'Phiếu sửa chữa',
+        entityId: result.reqCode,
+        user: req.user.username,
+        details: `Cập nhật trạng thái phiếu sửa chữa: ${result.status}`,
+      });
     });
-
-    await logAudit('CẬP NHẬT', 'Phiếu sửa chữa', result.reqCode, req.user.username, `Cập nhật trạng thái phiếu sửa chữa: ${result.status}`);
     res.json(result);
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
@@ -196,20 +321,35 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
 
 router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
   try {
-    const current = await RepairRequest.findOne({ _id: req.params.id, archivedAt: null });
-    if (!current) return res.status(404).json({ message: 'Không tìm thấy phiếu sửa chữa' });
-    if (!['Chờ duyệt', 'Từ chối', 'Đã hoàn thành'].includes(current.status)) {
-      return res.status(400).json({ message: 'Không được lưu trữ phiếu khi thiết bị đang trong quy trình sửa chữa.' });
-    }
-    const result = await RepairRequest.findOneAndUpdate(
-      { _id: current._id, status: current.status, archivedAt: null },
-      { archivedAt: new Date(), archivedBy: req.user.username, archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ') },
-      { returnDocument: 'after' },
-    );
-    if (!result) return res.status(409).json({ message: 'Phiếu vừa thay đổi; vui lòng tải lại.' });
-    await logAudit('LƯU TRỮ', 'Phiếu sửa chữa', result.reqCode, req.user.username, `Lưu trữ phiếu sửa chữa: ${result.equipmentCode}`);
+    let result;
+    await withTransactionalAudit(async ({ session, audit }) => {
+      const current = await RepairRequest.findOne({ _id: req.params.id, archivedAt: null }).session(session);
+      if (!current) throw Object.assign(new Error('Không tìm thấy phiếu sửa chữa'), { statusCode: 404 });
+      if (!['Chờ duyệt', 'Từ chối', 'Đã hoàn thành'].includes(current.status)) {
+        throw Object.assign(new Error('Không được lưu trữ phiếu khi thiết bị đang trong quy trình sửa chữa.'), { statusCode: 400 });
+      }
+      result = await RepairRequest.findOneAndUpdate(
+        { _id: current._id, status: current.status, archivedAt: null },
+        { archivedAt: new Date(), archivedBy: req.user.username, archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ') },
+        { returnDocument: 'after', session },
+      );
+      if (!result) throw Object.assign(new Error('Phiếu vừa thay đổi; vui lòng tải lại.'), { statusCode: 409 });
+      await releaseEquipmentReservation({
+        equipmentId: current.equipmentId,
+        owner: { type: EQUIPMENT_WORKFLOW_TYPES.REPAIR, workflowId: current._id },
+        session,
+      });
+      await audit({
+        action: 'LƯU TRỮ',
+        entity: 'Phiếu sửa chữa',
+        entityId: result.reqCode,
+        user: req.user.username,
+        details: `Lưu trữ phiếu sửa chữa: ${result.equipmentCode}`,
+      });
+    });
     res.json({ message: 'Đã chuyển phiếu sửa chữa vào kho lưu trữ' });
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
   }
 });

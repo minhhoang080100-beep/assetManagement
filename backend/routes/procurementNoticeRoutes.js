@@ -11,9 +11,16 @@ import {
 import { isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { getAnnualProcurementDeadlines } from '../helpers/procurementTimeline.js';
 import { addRetentionYears, getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
-import logAudit from '../helpers/logAudit.js';
+import { concurrentWriteMessage, snapshotVersionFilter } from '../helpers/optimisticWrite.js';
+import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
+import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 
 const router = Router();
+
+const requestError = (statusCode, message) => Object.assign(new Error(message), {
+  statusCode,
+  expose: true,
+});
 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
@@ -28,39 +35,71 @@ router.get('/', authMiddleware, async (req, res, next) => {
 
 router.post('/', authMiddleware, requireHcth, validateBody(createProcurementNoticeSchema), async (req, res, next) => {
   try {
+    await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
+      requireHcthUpload: true,
+    });
     const existing = await ProcurementNotice.findOne({ targetYear: req.body.targetYear });
     if (existing?.archivedAt && existing.status === 'Nháp') {
       const deadlines = getAnnualProcurementDeadlines(req.body.targetYear);
-      existing.title = req.body.title;
-      existing.content = req.body.content;
-      existing.attachment = req.body.attachment;
-      existing.noticeDeadline = deadlines.noticeDeadline;
-      existing.requestDeadline = deadlines.requestDeadline;
-      existing.planDeadline = deadlines.planDeadline;
-      existing.archivedAt = undefined;
-      existing.archivedBy = undefined;
-      existing.archiveReason = undefined;
-      existing.createdBy = req.user.username;
-      await existing.save();
-      await logAudit('KHÔI PHỤC', 'Thông báo nhu cầu mua sắm', existing._id.toString(), req.user.username, `Khôi phục dự thảo thông báo năm ${existing.targetYear}`);
-      return res.json(existing);
+      const restored = await withTransactionalAudit(async ({ session, audit }) => {
+        const document = await ProcurementNotice.findOneAndUpdate(
+          {
+            _id: existing._id,
+            status: 'Nháp',
+            archivedAt: existing.archivedAt,
+            ...snapshotVersionFilter(existing),
+          },
+          {
+            $set: {
+              title: req.body.title,
+              content: req.body.content,
+              attachment: req.body.attachment,
+              noticeDeadline: deadlines.noticeDeadline,
+              requestDeadline: deadlines.requestDeadline,
+              planDeadline: deadlines.planDeadline,
+              createdBy: req.user.username,
+            },
+            $unset: { archivedAt: 1, archivedBy: 1, archiveReason: 1 },
+          },
+          { returnDocument: 'after', runValidators: true, session },
+        );
+        if (!document) throw requestError(409, concurrentWriteMessage('Thông báo nhu cầu'));
+        await audit({
+          action: 'KHÔI PHỤC',
+          entity: 'Thông báo nhu cầu mua sắm',
+          entityId: document._id.toString(),
+          user: req.user.username,
+          details: `Khôi phục dự thảo thông báo năm ${document.targetYear}`,
+        });
+        return document;
+      });
+      return res.json(restored);
     }
     if (existing) {
       return res.status(409).json({ message: `Đã có thông báo nhu cầu cho năm ${req.body.targetYear}.` });
     }
     const deadlines = getAnnualProcurementDeadlines(req.body.targetYear);
     const createdAt = new Date();
-    const notice = await ProcurementNotice.create({
-      targetYear: req.body.targetYear,
-      title: req.body.title,
-      content: req.body.content,
-      attachment: req.body.attachment,
-      status: 'Nháp',
-      ...deadlines,
-      retentionUntil: addRetentionYears(createdAt, 10),
-      createdBy: req.user.username,
+    const notice = await withTransactionalAudit(async ({ session, audit }) => {
+      const [document] = await ProcurementNotice.create([{
+        targetYear: req.body.targetYear,
+        title: req.body.title,
+        content: req.body.content,
+        attachment: req.body.attachment,
+        status: 'Nháp',
+        ...deadlines,
+        retentionUntil: addRetentionYears(createdAt, 10),
+        createdBy: req.user.username,
+      }], { session });
+      await audit({
+        action: 'TẠO MỚI',
+        entity: 'Thông báo nhu cầu mua sắm',
+        entityId: document._id.toString(),
+        user: req.user.username,
+        details: `Tạo dự thảo thông báo nhu cầu năm ${document.targetYear}`,
+      });
+      return document;
     });
-    await logAudit('TẠO MỚI', 'Thông báo nhu cầu mua sắm', notice._id.toString(), req.user.username, `Tạo dự thảo thông báo nhu cầu năm ${notice.targetYear}`);
     res.status(201).json(notice);
   } catch (error) {
     next(error);
@@ -74,12 +113,36 @@ router.patch('/:id', authMiddleware, requireHcth, validateBody(editProcurementNo
     if (notice.status !== 'Nháp') {
       return res.status(400).json({ message: 'Chỉ được sửa thông báo khi còn ở trạng thái nháp.' });
     }
+    await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
+      allowExisting: [notice.attachment],
+      requireHcthUpload: true,
+    });
+    const changes = {};
     for (const field of ['title', 'content', 'attachment']) {
-      if (req.body[field] !== undefined) notice[field] = req.body[field];
+      if (req.body[field] !== undefined) changes[field] = req.body[field];
     }
-    await notice.save();
-    await logAudit('ĐIỀU CHỈNH', 'Thông báo nhu cầu mua sắm', notice._id.toString(), req.user.username, `Điều chỉnh dự thảo thông báo năm ${notice.targetYear}`);
-    res.json(notice);
+    const updated = await withTransactionalAudit(async ({ session, audit }) => {
+      const document = await ProcurementNotice.findOneAndUpdate(
+        {
+          _id: notice._id,
+          archivedAt: null,
+          status: 'Nháp',
+          ...snapshotVersionFilter(notice),
+        },
+        { $set: changes },
+        { returnDocument: 'after', runValidators: true, session },
+      );
+      if (!document) throw requestError(409, concurrentWriteMessage('Thông báo nhu cầu'));
+      await audit({
+        action: 'ĐIỀU CHỈNH',
+        entity: 'Thông báo nhu cầu mua sắm',
+        entityId: document._id.toString(),
+        user: req.user.username,
+        details: `Điều chỉnh dự thảo thông báo năm ${document.targetYear}`,
+      });
+      return document;
+    });
+    res.json(updated);
   } catch (error) {
     next(error);
   }
@@ -103,20 +166,37 @@ router.put('/:id/issue', authMiddleware, requireHcth, validateBody(issueProcurem
       return res.status(400).json({ message: 'Ban hành sau 15/01 phải ghi rõ lý do chậm.' });
     }
 
-    notice.status = 'Đã ban hành';
-    notice.documentIssueDate = documentIssueDate;
-    notice.issuedAt = now;
-    notice.issuedBy = req.user.username;
-    notice.lateReason = isLate ? req.body.lateReason : undefined;
-    await notice.save();
-    await logAudit(
-      isLate ? 'BAN HÀNH MUỘN' : 'BAN HÀNH',
-      'Thông báo nhu cầu mua sắm',
-      notice._id.toString(),
-      req.user.username,
-      `Ban hành thông báo nhu cầu năm ${notice.targetYear}${isLate ? `; lý do: ${req.body.lateReason}` : ''}`,
-    );
-    res.json(notice);
+    const issued = await withTransactionalAudit(async ({ session, audit }) => {
+      const document = await ProcurementNotice.findOneAndUpdate(
+        {
+          _id: notice._id,
+          archivedAt: null,
+          status: 'Nháp',
+          ...snapshotVersionFilter(notice),
+        },
+        {
+          $set: {
+            status: 'Đã ban hành',
+            documentIssueDate,
+            issuedAt: now,
+            issuedBy: req.user.username,
+            ...(isLate ? { lateReason: req.body.lateReason } : {}),
+          },
+          ...(!isLate ? { $unset: { lateReason: 1 } } : {}),
+        },
+        { returnDocument: 'after', runValidators: true, session },
+      );
+      if (!document) throw requestError(409, concurrentWriteMessage('Thông báo nhu cầu'));
+      await audit({
+        action: isLate ? 'BAN HÀNH MUỘN' : 'BAN HÀNH',
+        entity: 'Thông báo nhu cầu mua sắm',
+        entityId: document._id.toString(),
+        user: req.user.username,
+        details: `Ban hành thông báo nhu cầu năm ${document.targetYear}${isLate ? `; lý do: ${req.body.lateReason}` : ''}`,
+      });
+      return document;
+    });
+    res.json(issued);
   } catch (error) {
     next(error);
   }
@@ -137,6 +217,9 @@ router.patch('/:id/extension', authMiddleware, requireHcth, validateBody(extendP
     if (deadline.getTime() <= Date.now()) {
       return res.status(400).json({ message: 'Hạn gia hạn mới phải ở tương lai.' });
     }
+    await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
+      requireHcthUpload: true,
+    });
     const extension = {
       deadline,
       reason: req.body.reason,
@@ -144,11 +227,29 @@ router.patch('/:id/extension', authMiddleware, requireHcth, validateBody(extendP
       extendedBy: req.user.username,
       extendedAt: new Date(),
     };
-    if (req.body.type === 'REQUEST') notice.requestExtension = extension;
-    else notice.planExtension = extension;
-    await notice.save();
-    await logAudit('GIA HẠN', 'Thông báo nhu cầu mua sắm', notice._id.toString(), req.user.username, `Gia hạn ${req.body.type} đến ${deadline.toISOString()}; lý do: ${req.body.reason}`);
-    res.json(notice);
+    const extensionPath = req.body.type === 'REQUEST' ? 'requestExtension' : 'planExtension';
+    const extended = await withTransactionalAudit(async ({ session, audit }) => {
+      const document = await ProcurementNotice.findOneAndUpdate(
+        {
+          _id: notice._id,
+          archivedAt: null,
+          status: 'Đã ban hành',
+          ...snapshotVersionFilter(notice),
+        },
+        { $set: { [extensionPath]: extension } },
+        { returnDocument: 'after', runValidators: true, session },
+      );
+      if (!document) throw requestError(409, concurrentWriteMessage('Thông báo nhu cầu'));
+      await audit({
+        action: 'GIA HẠN',
+        entity: 'Thông báo nhu cầu mua sắm',
+        entityId: document._id.toString(),
+        user: req.user.username,
+        details: `Gia hạn ${req.body.type} đến ${deadline.toISOString()}; lý do: ${req.body.reason}`,
+      });
+      return document;
+    });
+    res.json(extended);
   } catch (error) {
     next(error);
   }
@@ -167,11 +268,33 @@ router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
         return res.status(400).json({ message: 'Không được lưu trữ thông báo vẫn còn trong kỳ tiếp nhận/lập kế hoạch.' });
       }
     }
-    notice.archivedAt = new Date();
-    notice.archivedBy = req.user.username;
-    notice.archiveReason = String(req.query.reason || 'Lưu trữ hồ sơ');
-    await notice.save();
-    await logAudit('LƯU TRỮ', 'Thông báo nhu cầu mua sắm', notice._id.toString(), req.user.username, `Lưu trữ thông báo năm ${notice.targetYear}`);
+    const archived = await withTransactionalAudit(async ({ session, audit }) => {
+      const document = await ProcurementNotice.findOneAndUpdate(
+        {
+          _id: notice._id,
+          archivedAt: null,
+          status: notice.status,
+          ...snapshotVersionFilter(notice),
+        },
+        {
+          $set: {
+            archivedAt: new Date(),
+            archivedBy: req.user.username,
+            archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ'),
+          },
+        },
+        { returnDocument: 'after', runValidators: true, session },
+      );
+      if (!document) throw requestError(409, concurrentWriteMessage('Thông báo nhu cầu'));
+      await audit({
+        action: 'LƯU TRỮ',
+        entity: 'Thông báo nhu cầu mua sắm',
+        entityId: document._id.toString(),
+        user: req.user.username,
+        details: `Lưu trữ thông báo năm ${document.targetYear}`,
+      });
+      return document;
+    });
     res.json({ message: 'Đã chuyển thông báo nhu cầu vào kho lưu trữ.' });
   } catch (error) {
     next(error);

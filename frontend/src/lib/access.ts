@@ -12,11 +12,24 @@ export function canApproveScope(user: Pick<AuthUser, 'role' | 'approvalDelegatio
   if (user.role === 'DIRECTOR') return true;
   if (user.role !== 'DEPUTY_DIRECTOR') return false;
   const delegation = user.approvalDelegation;
-  if (!delegation?.isActive || !delegation.scopes.includes(scope)) return false;
+  if (!delegation?.isActive
+    || !delegation.reference?.trim()
+    || !delegation.validFrom
+    || !delegation.validUntil
+    || !delegation.scopes.includes(scope)) return false;
   const now = Date.now();
-  if (delegation.validFrom && new Date(delegation.validFrom).getTime() > now) return false;
-  if (delegation.validUntil && new Date(delegation.validUntil).getTime() < now) return false;
-  return true;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+  const validFrom = new Date(dateOnly.test(delegation.validFrom)
+    ? `${delegation.validFrom}T00:00:00.000+07:00`
+    : delegation.validFrom).getTime();
+  const validUntil = new Date(dateOnly.test(delegation.validUntil)
+    ? `${delegation.validUntil}T23:59:59.999+07:00`
+    : delegation.validUntil).getTime();
+  return Number.isFinite(validFrom)
+    && Number.isFinite(validUntil)
+    && validFrom <= validUntil
+    && validFrom <= now
+    && validUntil >= now;
 }
 
 export function getRoleName(role: UserRole | string): string {

@@ -1,44 +1,52 @@
 import User from '../models/User.js';
+import { APPROVAL_SCOPES, canUserApproveScope } from './delegation.js';
 
-export const APPROVAL_SCOPES = ['PROCUREMENT', 'REPAIR', 'MAINTENANCE', 'DISPOSAL'];
+export { APPROVAL_SCOPES };
 
-export function isDeputyLegacyCompatibilityEnabled() {
-  return process.env.DEPUTY_APPROVAL_LEGACY_COMPAT === 'true';
-}
-
-function isWithinDelegationWindow(delegation, now = new Date()) {
-  if (!delegation?.isActive) return false;
-  if (delegation.validFrom && new Date(delegation.validFrom) > now) return false;
-  if (delegation.validUntil && new Date(delegation.validUntil) < now) return false;
-  return true;
+export function workflowApproverFilter(jwtUser, scope, at = new Date()) {
+  if (!APPROVAL_SCOPES.includes(scope) || !['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(jwtUser?.role)) {
+    return null;
+  }
+  const filter = {
+    _id: jwtUser.id,
+    role: jwtUser.role,
+    isActive: { $ne: false },
+  };
+  if (jwtUser.role === 'DEPUTY_DIRECTOR') {
+    Object.assign(filter, {
+      'approvalDelegation.isActive': true,
+      'approvalDelegation.reference': { $type: 'string', $regex: /\S/ },
+      'approvalDelegation.validFrom': { $type: 'date', $lte: at },
+      'approvalDelegation.validUntil': { $type: 'date', $gte: at },
+      'approvalDelegation.scopes': scope,
+    });
+  }
+  return filter;
 }
 
 /**
  * Validate approval authority against the current user record instead of the
- * potentially stale JWT. DIRECTOR always has authority. Existing deputy
- * accounts without delegation metadata remain compatible until the migration
- * switch is disabled.
+ * potentially stale JWT. DIRECTOR always has authority. Deputy authority is
+ * fail-closed unless the current database record has a complete, current,
+ * scope-specific delegation.
  */
-export async function canApproveWorkflow(jwtUser, scope) {
-  if (!['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(jwtUser?.role)) return false;
-  const account = await User.findById(jwtUser.id).select('role isActive approvalDelegation').lean();
+export async function canApproveWorkflow(jwtUser, scope, { session } = {}) {
+  const filter = workflowApproverFilter(jwtUser, scope);
+  if (!filter) return false;
+  // Inside an approval transaction, claim the current authority record with a
+  // harmless revision increment. Any concurrent role/delegation change writes
+  // the same User document and must conflict/retry, closing the stale-read race.
+  let query = session
+    ? User.findOneAndUpdate(
+      filter,
+      { $inc: { approvalAuthorityRevision: 1 } },
+      { returnDocument: 'after', session },
+    )
+    : User.findOne(filter);
+  query = query.select('role isActive approvalDelegation').lean();
+  const account = await query;
   if (!account || account.isActive === false || account.role !== jwtUser.role) return false;
-  if (account.role === 'DIRECTOR') return true;
-
-  const delegation = account.approvalDelegation;
-  const hasMetadata = Boolean(
-    delegation
-    && (delegation.isActive === true
-      || delegation.validFrom
-      || delegation.validUntil
-      || delegation.reference
-      || delegation.scopes?.length),
-  );
-
-  if (!hasMetadata) return isDeputyLegacyCompatibilityEnabled();
-  return isWithinDelegationWindow(delegation)
-    && Array.isArray(delegation.scopes)
-    && delegation.scopes.includes(scope);
+  return canUserApproveScope(account, scope);
 }
 
 export function requireWorkflowApprover(scope) {

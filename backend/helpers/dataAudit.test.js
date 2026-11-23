@@ -37,16 +37,23 @@ function healthySnapshot() {
     indexes: expectedIndexes(),
     indexReadErrors: [],
     users: [
-      { _id: 'u1', username: 'system_admin', role: 'ADMIN', department: 'CNTT', isActive: true },
-      { _id: 'u2', username: 'hcth_operator', role: 'HCTH', department: 'Phòng Hành chính tổng hợp', isActive: true },
+      {
+        _id: 'u1', username: 'system_admin', role: 'ADMIN', department: 'CNTT', isActive: true,
+        password: 'hash-admin', passwordVersion: 1, mustChangePassword: false,
+      },
+      {
+        _id: 'u2', username: 'hcth_operator', role: 'HCTH', department: 'Phòng Hành chính tổng hợp', isActive: true,
+        password: 'hash-hcth', passwordVersion: 1, mustChangePassword: false,
+      },
       {
         _id: 'u3', username: 'deputy', role: 'DEPUTY_DIRECTOR', department: 'Ban TGĐ', isActive: true,
+        password: 'hash-deputy', passwordVersion: 1, mustChangePassword: false,
         approvalDelegation: {
           isActive: true,
           reference: '01/UQ',
           validFrom: new Date('2026-01-01T00:00:00.000Z'),
           validUntil: new Date('2026-12-31T23:59:59.999Z'),
-          scopes: ['PROCUREMENT', 'REPAIR'],
+          scopes: ['PROCUREMENT', 'REPAIR', 'MAINTENANCE', 'DISPOSAL'],
         },
       },
     ],
@@ -59,9 +66,13 @@ function healthySnapshot() {
       _id: 'm1', status: 'Đã thực hiện', department: 'Phòng A',
       items: [{ _id: 'mi1', equipmentId: 'e1', equipmentCode: 'TS-001', department: 'Phòng A', status: 'Đã thực hiện' }],
     }],
-    disposals: [{ _id: 'd1', equipmentId: 'e1', equipmentCode: 'TS-001', equipmentName: 'Máy tính', department: 'Phòng A', status: 'Từ chối' }],
+    disposals: [{
+      _id: 'd1', equipmentId: 'e1', equipmentCode: 'TS-001', equipmentName: 'Máy tính', department: 'Phòng A', status: 'Từ chối',
+      rejectionReason: 'Không đủ căn cứ thanh lý', rejectedBy: 'director', rejectedDate: new Date('2026-05-01T00:00:00.000Z'),
+    }],
     rejectedProcurements: [],
     procurementNotices: [{ _id: 'n1', targetYear: 2026 }],
+    auditOutboxPendingCount: 0,
   };
 }
 
@@ -75,16 +86,151 @@ test('healthy snapshot has no blocker or warning checks', () => {
   assert.ok(report.summary.passed > 0);
 });
 
+test('pending transactional audit outbox is a blocker without exposing event details', () => {
+  const snapshot = healthySnapshot();
+  snapshot.auditOutboxPendingCount = 2;
+  const report = analyzeDataAudit(snapshot);
+  const check = report.checks.find((item) => item.id === 'PENDING_TRANSACTIONAL_AUDIT_OUTBOX');
+  assert.equal(check.status, 'FAIL');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.deepEqual(check.samples, [{ pendingCount: 2 }]);
+});
+
+test('active equipment workflows require one matching reservation and reject cross-workflow overlap', () => {
+  const snapshot = healthySnapshot();
+  snapshot.repairs = [{
+    _id: 'r-active', reqCode: 'SC-ACTIVE', equipmentId: 'e1', equipmentCode: 'TS-001',
+    department: 'Phòng A', status: 'Đang sửa chữa',
+  }];
+  snapshot.maintenancePlans = [{
+    _id: 'm-active', status: 'Chờ duyệt', department: 'Phòng A',
+    items: [{
+      _id: 'mi-active', equipmentId: 'e1', equipmentCode: 'TS-001',
+      department: 'Phòng A', status: 'Chưa thực hiện', scheduledDate: new Date('2026-07-01T00:00:00.000Z'),
+    }],
+  }];
+  snapshot.equipment[0].workflowReservation = {
+    type: 'REPAIR', workflowId: 'r-active', reservedAt: new Date('2026-06-01T00:00:00.000Z'),
+  };
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const check = report.checks.find((item) => item.id === 'EQUIPMENT_WORKFLOW_RESERVATION_BLOCKER');
+  assert.equal(check.status, 'FAIL');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.match(check.samples[0].reason, /2 workflow active/);
+});
+
+test('repairing equipment status and repairing request require each other and an exact reservation', () => {
+  const snapshot = healthySnapshot();
+  snapshot.equipment[0].status = 'Đang sửa chữa';
+
+  let report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  let check = report.checks.find((item) => item.id === 'EQUIPMENT_REPAIR_STATUS_MISMATCH');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /có 0 phiếu/);
+
+  snapshot.repairs = [{
+    _id: 'r-active', reqCode: 'SC-ACTIVE', equipmentId: 'e1', equipmentCode: 'TS-001',
+    department: 'Phòng A', status: 'Đang sửa chữa',
+  }];
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'EQUIPMENT_REPAIR_STATUS_MISMATCH');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /reservation REPAIR/);
+
+  snapshot.equipment[0].workflowReservation = {
+    type: 'REPAIR', workflowId: 'r-active', reservedAt: new Date('2026-06-01T00:00:00.000Z'),
+  };
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'EQUIPMENT_REPAIR_STATUS_MISMATCH');
+  assert.equal(check.status, 'PASS');
+
+  snapshot.equipment[0].status = 'Tốt';
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'EQUIPMENT_REPAIR_STATUS_MISMATCH');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /tài sản không ở trạng thái/);
+});
+
+test('active legacy workflows with normalized code candidates remain blockers until explicitly linked', () => {
+  const snapshot = healthySnapshot();
+  snapshot.repairs = [{
+    _id: 'r-legacy', reqCode: 'SC-LEGACY', equipmentCode: '  ts-001  ',
+    department: 'Phòng A', status: 'Chờ duyệt',
+  }];
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const check = report.checks.find((item) => item.id === 'REPAIR_EQUIPMENT_LINK_BLOCKER');
+  assert.equal(check.status, 'FAIL');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.equal(check.samples[0].recordId, 'r-legacy');
+});
+
+test('active disposal keyed only by activeEquipmentId still requires canonical link and reservation', () => {
+  const snapshot = healthySnapshot();
+  snapshot.disposals = [{
+    _id: 'd-legacy', activeEquipmentId: 'e1', equipmentCode: ' ts-001 ',
+    equipmentName: 'Máy tính', department: 'Phòng A', status: 'Chờ duyệt',
+  }];
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const disposalCheck = report.checks.find((item) => item.id === 'ACTIVE_DISPOSAL_DATA_BLOCKER');
+  const reservationCheck = report.checks.find((item) => item.id === 'EQUIPMENT_WORKFLOW_RESERVATION_BLOCKER');
+  assert.equal(disposalCheck.status, 'FAIL');
+  assert.equal(reservationCheck.status, 'FAIL');
+  assert.match(reservationCheck.samples[0].reason, /chưa có reservation/);
+});
+
+test('completed disposal requires a canonical liquidated asset and terminal records release active lock', () => {
+  const snapshot = healthySnapshot();
+  snapshot.equipment[0].status = 'Thanh lý';
+  snapshot.disposals = [{
+    _id: 'd-completed', equipmentId: 'e1', equipmentCode: 'TS-001',
+    equipmentName: 'Máy tính', department: 'Phòng A', status: 'Đã thanh lý',
+  }];
+
+  let report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  let check = report.checks.find((item) => item.id === 'TERMINAL_DISPOSAL_DATA_BLOCKER');
+  assert.equal(check.status, 'PASS');
+
+  snapshot.equipment[0].status = 'Tốt';
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'TERMINAL_DISPOSAL_DATA_BLOCKER');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /tài sản đang ở trạng thái Tốt/);
+
+  snapshot.equipment[0].status = 'Thanh lý';
+  snapshot.disposals[0].equipmentId = 'missing-equipment';
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'TERMINAL_DISPOSAL_DATA_BLOCKER');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /equipmentId không tồn tại/);
+
+  snapshot.disposals = [{
+    _id: 'd-rejected', equipmentId: 'e1', activeEquipmentId: 'e1', equipmentCode: 'TS-001',
+    equipmentName: 'Máy tính', department: 'Phòng A', status: 'Từ chối',
+    rejectionReason: 'Không đủ căn cứ', rejectedBy: 'director', rejectedDate: new Date('2026-05-01T00:00:00.000Z'),
+  }];
+  report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  check = report.checks.find((item) => item.id === 'TERMINAL_DISPOSAL_DATA_BLOCKER');
+  assert.equal(check.status, 'FAIL');
+  assert.match(check.samples[0].reason, /activeEquipmentId/);
+});
+
 test('unsafe legacy snapshot reports role, link, disposal, index and topology blockers', () => {
   const snapshot = healthySnapshot();
   snapshot.topologyType = 'Standalone';
   snapshot.consistentSnapshot = false;
   snapshot.indexes = {};
   snapshot.users = [
-    { _id: 'u1', username: 'Admin_HCTH', role: 'ADMIN', department: 'Phòng Hành chính tổng hợp', isActive: true },
-    { _id: 'u2', username: ' admin_hcth ', role: 'ADMIN', department: 'Phòng Hành chính tổng hợp', isActive: true },
+    {
+      _id: 'u1', username: 'Admin_HCTH', role: 'ADMIN', department: 'Phòng Hành chính tổng hợp', isActive: true,
+      password: 'shared-password-hash', mustChangePassword: true,
+    },
+    {
+      _id: 'u2', username: ' admin_hcth ', role: 'ADMIN', department: 'Phòng Hành chính tổng hợp', isActive: true,
+      password: 'shared-password-hash', passwordVersion: -1, mustChangePassword: true,
+    },
     {
       _id: 'u3', username: 'deputy', role: 'DEPUTY_DIRECTOR', department: 'Ban TGĐ', isActive: true,
+      password: 'deputy-password-hash', passwordVersion: 1, mustChangePassword: false,
       approvalDelegation: { isActive: true, reference: '', scopes: ['UNKNOWN'] },
     },
   ];
@@ -105,7 +251,11 @@ test('unsafe legacy snapshot reports role, link, disposal, index and topology bl
   assert.ok(report.summary.blockers > 0);
   for (const id of [
     'ACTIVE_HCTH',
+    'ACTIVE_PROCUREMENT_APPROVER',
     'DUPLICATE_NORMALIZED_USERNAME',
+    'DUPLICATE_ACTIVE_PASSWORD_HASH',
+    'INVALID_PASSWORD_VERSION',
+    'ACTIVE_USER_PASSWORD_ROTATION_PENDING',
     'INVALID_ACTIVE_DEPUTY_DELEGATION',
     'REPAIR_EQUIPMENT_LINK_BLOCKER',
     'MAINTENANCE_EQUIPMENT_LINK_BLOCKER',
@@ -116,6 +266,122 @@ test('unsafe legacy snapshot reports role, link, disposal, index and topology bl
     'CONSISTENT_READ_SNAPSHOT',
     'TRANSACTION_CAPABLE_TOPOLOGY',
   ]) assert.ok(failedIds.has(id), `expected failed check ${id}`);
+});
+
+test('rejected repair and disposal records require reasons and trace fields', () => {
+  const snapshot = healthySnapshot();
+  snapshot.repairs.push({
+    _id: 'r2', reqCode: 'SC-002', equipmentId: 'e1', equipmentCode: 'TS-001',
+    department: 'Phòng A', status: 'Từ chối',
+  });
+  snapshot.disposals = [{
+    _id: 'd2', equipmentId: 'e1', equipmentCode: 'TS-001', equipmentName: 'Máy tính',
+    department: 'Phòng A', status: 'Từ chối',
+  }];
+
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const failedIds = new Set(report.checks.filter((check) => check.status === 'FAIL').map((check) => check.id));
+
+  for (const id of [
+    'REJECTED_REPAIR_MISSING_REASON',
+    'REJECTED_REPAIR_MISSING_TRACE',
+    'REJECTED_DISPOSAL_MISSING_REASON',
+    'REJECTED_DISPOSAL_MISSING_TRACE',
+  ]) {
+    assert.ok(failedIds.has(id), `${id} should fail for incomplete rejection trace`);
+  }
+});
+
+test('workflow approver audit requires current coverage for every approval scope', () => {
+  const snapshot = healthySnapshot();
+  const now = new Date('2026-06-01T00:00:00.000Z');
+
+  let report = analyzeDataAudit(snapshot, { now });
+  assert.equal(
+    report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_APPROVER').status,
+    'PASS',
+  );
+  for (const id of ['ACTIVE_REPAIR_APPROVER', 'ACTIVE_MAINTENANCE_APPROVER', 'ACTIVE_DISPOSAL_APPROVER']) {
+    assert.equal(report.checks.find((item) => item.id === id).status, 'PASS');
+  }
+
+  snapshot.users[2].approvalDelegation.validUntil = new Date('2026-05-31T23:59:59.999Z');
+  report = analyzeDataAudit(snapshot, { now });
+  assert.equal(
+    report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_APPROVER').status,
+    'FAIL',
+  );
+  for (const id of ['ACTIVE_REPAIR_APPROVER', 'ACTIVE_MAINTENANCE_APPROVER', 'ACTIVE_DISPOSAL_APPROVER']) {
+    assert.equal(report.checks.find((item) => item.id === id).status, 'FAIL');
+  }
+
+  snapshot.users.push({
+    _id: 'u4', username: 'director', role: 'DIRECTOR', department: 'Ban TGĐ', isActive: true,
+    password: 'hash-director', passwordVersion: 1, mustChangePassword: false,
+  });
+  report = analyzeDataAudit(snapshot, { now });
+  assert.equal(
+    report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_APPROVER').status,
+    'PASS',
+  );
+  for (const id of ['ACTIVE_REPAIR_APPROVER', 'ACTIVE_MAINTENANCE_APPROVER', 'ACTIVE_DISPOSAL_APPROVER']) {
+    assert.equal(report.checks.find((item) => item.id === id).status, 'PASS');
+  }
+});
+
+test('password audit blocks duplicate active hashes without exposing hash material', () => {
+  const snapshot = healthySnapshot();
+  const secretHash = 'SECRET_HASH_MUST_NEVER_APPEAR';
+  snapshot.users[0].password = secretHash;
+  snapshot.users[1].password = secretHash;
+
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const check = report.checks.find((item) => item.id === 'DUPLICATE_ACTIVE_PASSWORD_HASH');
+  assert.equal(check.status, 'FAIL');
+  assert.equal(check.severity, 'BLOCKER');
+  assert.equal(check.count, 1);
+  assert.equal(check.samples[0].count, 2);
+  assert.match(check.samples[0].username, /system_admin/);
+  assert.match(check.samples[0].username, /hcth_operator/);
+  assert.deepEqual(Object.keys(check.samples[0]).sort(), ['count', 'reason', 'username']);
+  assert.doesNotMatch(JSON.stringify(report), /SECRET_HASH_MUST_NEVER_APPEAR/);
+  assert.doesNotMatch(formatHumanAuditReport(report), /SECRET_HASH_MUST_NEVER_APPEAR/);
+});
+
+test('password audit blocks invalid versions and unfinished active rotations', () => {
+  const snapshot = healthySnapshot();
+  delete snapshot.users[0].passwordVersion;
+  delete snapshot.users[0].mustChangePassword;
+  snapshot.users[1].passwordVersion = -1;
+  snapshot.users[2].mustChangePassword = true;
+  snapshot.users.push({
+    _id: 'u4', username: 'inactive_legacy', role: 'USER', isActive: false,
+    password: 'inactive-hash', mustChangePassword: true,
+  });
+
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  const versionCheck = report.checks.find((item) => item.id === 'INVALID_PASSWORD_VERSION');
+  const rotationCheck = report.checks.find((item) => item.id === 'ACTIVE_USER_PASSWORD_ROTATION_PENDING');
+
+  assert.equal(versionCheck.status, 'FAIL');
+  assert.equal(versionCheck.severity, 'BLOCKER');
+  assert.equal(versionCheck.count, 3);
+  assert.deepEqual(
+    versionCheck.samples.map((sample) => sample.username).sort(),
+    ['hcth_operator', 'inactive_legacy', 'system_admin'],
+  );
+  assert.ok(versionCheck.samples.every(
+    (sample) => JSON.stringify(Object.keys(sample).sort()) === JSON.stringify(['count', 'reason', 'username']),
+  ));
+
+  assert.equal(rotationCheck.status, 'FAIL');
+  assert.equal(rotationCheck.severity, 'BLOCKER');
+  assert.equal(rotationCheck.count, 2);
+  assert.deepEqual(
+    rotationCheck.samples.map((sample) => sample.username).sort(),
+    ['deputy', 'system_admin'],
+  );
+  assert.deepEqual(Object.keys(rotationCheck.samples[0]).sort(), ['count', 'reason', 'username']);
 });
 
 test('active disposal rejects an unknown activeEquipmentId even when equipmentId is missing', () => {

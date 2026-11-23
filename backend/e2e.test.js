@@ -43,15 +43,43 @@ const { uri: testMongoUri, dbName } = buildIsolatedE2eMongoTarget({
 process.env.MONGODB_URI = testMongoUri;
 process.env.JWT_SECRET ||= 'codex-e2e-secret';
 process.env.PORT = '0';
+// Keep uploaded test bytes inside the disposable database so cleanup removes
+// both metadata and content without leaving local files behind.
+process.env.UPLOAD_STORAGE = 'gridfs';
 
-const [{ default: app }, { default: User }, { default: Equipment }, { default: ProcurementRequest }] = await Promise.all([
+const [
+  { startServer },
+  { default: User },
+  { default: Equipment },
+  { default: ProcurementRequest },
+  { default: RepairRequest },
+  { default: AttachmentUpload },
+] = await Promise.all([
   import('./server.js'),
   import('./models/User.js'),
   import('./models/Equipment.js'),
   import('./models/ProcurementRequest.js'),
+  import('./models/RepairRequest.js'),
+  import('./models/AttachmentUpload.js'),
 ]);
 
-const server = app.listen(0);
+async function prepareDisposableDatabase() {
+  await mongoose.connect(testMongoUri);
+  try {
+    assert.equal(mongoose.connection.db.databaseName, dbName);
+    assert.match(dbName, /codex_e2e|test|e2e/i);
+    await mongoose.connection.dropDatabase();
+    // Production pre-creates this through the release migration because
+    // autoCreate is disabled. Prepare it before listening so startServer's
+    // readiness contract is never invalidated after the port opens.
+    await mongoose.connection.db.createCollection('auditoutboxes');
+  } finally {
+    await mongoose.disconnect();
+  }
+}
+
+await prepareDisposableDatabase();
+const server = await startServer();
 let baseUrl;
 
 async function request(method, path, { token, body, headers } = {}) {
@@ -107,9 +135,27 @@ async function loginWithPassword(username, loginPassword, expectedStatus = 200) 
   );
 }
 
+async function uploadPdf(token, filename) {
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob(['%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'], { type: 'application/pdf' }),
+    filename,
+  );
+  const response = await fetch(`${baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const body = await response.json().catch(() => ({}));
+  assert.equal(response.status, 200, `upload ${filename}: ${JSON.stringify(body)}`);
+  assert.match(body.url, /^\/uploads\/[A-Za-z0-9._-]+\.pdf$/);
+  return body.url;
+}
+
 async function seedUsers() {
   const passwordHash = await bcrypt.hash(password, 10);
-  await User.insertMany([
+  const users = [
     { username: `${runId}_admin`, password: passwordHash, fullName: 'E2E Admin', role: 'ADMIN', department: deptA },
     { username: `${runId}_hcth`, password: passwordHash, fullName: 'E2E HCTH', role: 'HCTH', department: deptA },
     { username: `${runId}_director`, password: passwordHash, fullName: 'E2E Director', role: 'DIRECTOR', department: deptA },
@@ -130,7 +176,101 @@ async function seedUsers() {
     { username: `${runId}_manager`, password: passwordHash, fullName: 'E2E Manager', role: 'MANAGER', department: deptA },
     { username: `${runId}_user`, password: passwordHash, fullName: 'E2E User', role: 'USER', department: deptA },
     { username: `${runId}_other`, password: passwordHash, fullName: 'E2E Other User', role: 'USER', department: deptB },
+  ].map((user) => ({
+    ...user,
+    mustChangePassword: false,
+    passwordVersion: 0,
+    passwordChangedAt: new Date(),
+  }));
+  await User.insertMany(users);
+}
+
+async function seedRegisteredAttachments() {
+  const hcth = await User.findOne({ username: `${runId}_hcth` }).lean();
+  const filenames = [
+    'repair-acceptance.pdf',
+    'procurement-notice.pdf',
+    'duplicate.pdf',
+    'quote-a.pdf',
+    'quote-b.pdf',
+    'quote-c.pdf',
+    'contract-e2e.pdf',
+    'procurement-handover.pdf',
+    'maintenance-notice.pdf',
+    'maintenance-acceptance.pdf',
+  ];
+  await AttachmentUpload.insertMany(filenames.map((filename) => ({
+    _id: filename,
+    path: `/uploads/${filename}`,
+    uploadedBy: hcth.username,
+    uploadedById: hcth._id,
+    uploadedRole: hcth.role,
+    uploadedDepartment: hcth.department,
+    uploadedAsHcth: true,
+    storageMode: 'disk',
+    originalName: filename,
+    contentType: 'application/pdf',
+    size: 1,
+  })));
+}
+
+async function prepareAdminRacePair(label) {
+  await User.updateMany({ role: 'ADMIN' }, { $set: { isActive: false } });
+  const passwordHash = await bcrypt.hash(password, 10);
+  const [adminA, adminB] = await User.insertMany([
+    {
+      username: `${runId}_admin_race_${label}_a`,
+      password: passwordHash,
+      fullName: `E2E Admin Race ${label} A`,
+      role: 'ADMIN',
+      department: deptA,
+      isActive: true,
+      mustChangePassword: false,
+      passwordVersion: 0,
+      passwordChangedAt: new Date(),
+    },
+    {
+      username: `${runId}_admin_race_${label}_b`,
+      password: passwordHash,
+      fullName: `E2E Admin Race ${label} B`,
+      role: 'ADMIN',
+      department: deptA,
+      isActive: true,
+      mustChangePassword: false,
+      passwordVersion: 0,
+      passwordChangedAt: new Date(),
+    },
   ]);
+  const [tokenA, tokenB] = await Promise.all([
+    login(adminA.username),
+    login(adminB.username),
+  ]);
+  assert.equal(
+    await User.countDocuments({ role: 'ADMIN', isActive: { $ne: false } }),
+    2,
+    `${label}: race starts with exactly two active ADMINs`,
+  );
+  return { adminA, adminB, tokenA, tokenB };
+}
+
+async function assertLastAdminRace(label, buildRequests) {
+  const pair = await prepareAdminRacePair(label);
+  const responses = await Promise.all(buildRequests(pair));
+  assert.equal(
+    responses.filter((response) => response.status === 200).length,
+    1,
+    `${label}: exactly one concurrent ADMIN removal succeeds (${responses.map((item) => item.status).join(', ')})`,
+  );
+  const rejected = responses.find((response) => response.status !== 200);
+  assert.ok(
+    [400, 401, 403].includes(rejected?.status),
+    `${label}: losing ADMIN removal is rejected safely (${responses.map((item) => item.status).join(', ')})`,
+  );
+  assert.equal(
+    await User.countDocuments({ role: 'ADMIN', isActive: { $ne: false } }),
+    1,
+    `${label}: one active ADMIN remains after the race`,
+  );
 }
 
 function quotations() {
@@ -145,10 +285,10 @@ async function run() {
   const address = server.address();
   baseUrl = `http://127.0.0.1:${address.port}`;
 
-  await mongoose.connect(testMongoUri);
-  assert.match(mongoose.connection.db.databaseName, /codex_e2e|test|e2e/i);
-  await mongoose.connection.dropDatabase();
+  assert.equal(mongoose.connection.db.databaseName, dbName);
+  expectStatus(await request('GET', '/health/ready'), 200, 'server is ready before E2E writes');
   await seedUsers();
+  await seedRegisteredAttachments();
 
   const invalidLogin = await request('POST', '/api/auth/login', { body: { username: 'missing', password } });
   expectStatus(invalidLogin, 401, 'invalid login is rejected');
@@ -161,6 +301,30 @@ async function run() {
   const userToken = await login(`${runId}_user`);
   const otherToken = await login(`${runId}_other`);
   const annualYear = new Date().getFullYear() + 1;
+  const realNoticeAttachment = await uploadPdf(hcthToken, `notice-${runId}.pdf`);
+  const currentIdentity = expectStatus(
+    await request('GET', '/api/auth/me', { token: userToken }),
+    200,
+    'authenticated user refreshes its current database identity',
+  );
+  assert.equal(currentIdentity.role, 'USER');
+  assert.equal(currentIdentity.department, deptA);
+
+  expectStatus(
+    await request('POST', '/api/procurements', {
+      token: otherToken,
+      body: {
+        title: 'Không được chiếm tệp của đơn vị khác',
+        reason: 'Kiểm thử cách ly tệp đính kèm',
+        requesterName: 'E2E Other User',
+        procurementType: 'Đột xuất',
+        attachment: realNoticeAttachment,
+        items: [{ name: 'Thiết bị thử', unit: 'Cái', quantity: 1, estimatedPrice: 1000 }],
+      },
+    }),
+    400,
+    'a department cannot claim an attachment uploaded by another department',
+  );
 
   expectStatus(await request('GET', '/api/users', { token: userToken }), 403, 'USER cannot list accounts');
   const users = expectStatus(await request('GET', '/api/users', { token: adminToken }), 200, 'ADMIN lists accounts');
@@ -170,7 +334,7 @@ async function run() {
       token: adminToken,
       body: {
         username: `${runId}_managed`,
-        password: 'Temp123456',
+        password: 'Temp!Pass2026',
         fullName: 'E2E Managed Account',
         role: 'USER',
         department: deptB,
@@ -181,6 +345,43 @@ async function run() {
   );
   assert.equal(managedUser.username, `${runId}_managed`, 'managed account has username');
   assert.ok(!('password' in managedUser), 'created account does not expose password hash');
+  assert.equal(managedUser.mustChangePassword, true, 'new account must rotate its temporary password');
+  const temporaryLogin = await loginWithPassword(`${runId}_managed`, 'Temp!Pass2026');
+  assert.equal(temporaryLogin.user.mustChangePassword, true, 'login reports required password rotation');
+  expectStatus(
+    await request('GET', '/api/equipments', { token: temporaryLogin.token }),
+    403,
+    'temporary password session cannot use business APIs',
+  );
+  const concurrentPasswordChanges = await Promise.all([
+    request('POST', '/api/auth/change-password', {
+      token: temporaryLogin.token,
+      body: { currentPassword: 'Temp!Pass2026', newPassword: 'Own!Password2026A' },
+    }),
+    request('POST', '/api/auth/change-password', {
+      token: temporaryLogin.token,
+      body: { currentPassword: 'Temp!Pass2026', newPassword: 'Own!Password2026B' },
+    }),
+  ]);
+  assert.equal(
+    concurrentPasswordChanges.filter((response) => response.status === 200).length,
+    1,
+    'only one concurrent password change succeeds',
+  );
+  assert.ok(
+    concurrentPasswordChanges.some((response) => [401, 409].includes(response.status)),
+    'losing concurrent password change is rejected',
+  );
+  const ownedPassword = concurrentPasswordChanges[0].status === 200
+    ? 'Own!Password2026A'
+    : 'Own!Password2026B';
+  expectStatus(
+    await request('GET', '/api/equipments', { token: temporaryLogin.token }),
+    401,
+    'password change revokes the previous session',
+  );
+  const ownedLogin = await loginWithPassword(`${runId}_managed`, ownedPassword);
+  assert.equal(ownedLogin.user.mustChangePassword, false, 'rotated password unlocks normal login');
   expectStatus(
     await request('PUT', `/api/users/${managedUser._id}`, {
       token: adminToken,
@@ -192,13 +393,19 @@ async function run() {
   expectStatus(
     await request('PUT', `/api/users/${managedUser._id}/password`, {
       token: adminToken,
-      body: { password: 'Reset123456' },
+      body: { password: 'Reset!Pass2026' },
     }),
     200,
     'ADMIN resets managed account password',
   );
-  const managedLogin = await loginWithPassword(`${runId}_managed`, 'Reset123456');
+  expectStatus(
+    await request('GET', '/api/equipments', { token: ownedLogin.token }),
+    401,
+    'administrator reset revokes the existing user session',
+  );
+  const managedLogin = await loginWithPassword(`${runId}_managed`, 'Reset!Pass2026');
   assert.ok(managedLogin.token, 'managed account can login after password reset');
+  assert.equal(managedLogin.user.mustChangePassword, true, 'administrator reset requires another password rotation');
   expectStatus(
     await request('PUT', `/api/users/${managedUser._id}`, {
       token: adminToken,
@@ -207,7 +414,7 @@ async function run() {
     200,
     'ADMIN locks managed account',
   );
-  await loginWithPassword(`${runId}_managed`, 'Reset123456', 403);
+  await loginWithPassword(`${runId}_managed`, 'Reset!Pass2026', 401);
   expectStatus(
     await request('DELETE', `/api/users/${managedUser._id}`, { token: adminToken }),
     200,
@@ -240,6 +447,40 @@ async function run() {
     'HCTH creates equipment',
   );
   assert.ok(equipment.code, 'created equipment has generated code');
+  const duplicateBulkCode = `${runId}-BULK-001`;
+  expectStatus(
+    await request('POST', '/api/equipments/bulk', {
+      token: hcthToken,
+      body: [
+        { code: duplicateBulkCode, name: 'Bulk duplicate A', department: deptA, status: S.good },
+        { code: duplicateBulkCode.toLowerCase(), name: 'Bulk duplicate B', department: deptA, status: S.good },
+      ],
+    }),
+    409,
+    'bulk equipment import rejects normalized duplicate codes before writing',
+  );
+  assert.equal(
+    await Equipment.countDocuments({ name: { $in: ['Bulk duplicate A', 'Bulk duplicate B'] } }),
+    0,
+    'rejected bulk import writes no partial equipment rows',
+  );
+  const newBulkCode = `${runId}-BULK-NEW`;
+  expectStatus(
+    await request('POST', '/api/equipments/bulk', {
+      token: hcthToken,
+      body: [
+        { code: newBulkCode, name: 'Bulk should roll back', department: deptA, status: S.good },
+        { code: equipment.code.toLowerCase(), name: 'Bulk existing conflict', department: deptA, status: S.good },
+      ],
+    }),
+    409,
+    'bulk equipment import rejects a case-insensitive existing code before writing',
+  );
+  assert.equal(
+    await Equipment.countDocuments({ code: newBulkCode }),
+    0,
+    'existing-code conflict does not insert earlier bulk rows',
+  );
   expectStatus(
     await request('POST', '/api/equipments', {
       token: hcthToken,
@@ -257,15 +498,94 @@ async function run() {
 
   expectStatus(await request('GET', `/api/equipments/${equipment.code}`, { token: otherToken }), 403, 'department isolation blocks equipment detail');
 
-  const maintainedEquipment = expectStatus(
+  expectStatus(
     await request('POST', `/api/equipments/${equipment.code}/maintenance`, {
       token: hcthToken,
       body: { type: 'Bảo dưỡng', description: 'Bảo dưỡng định kỳ E2E' },
     }),
-    200,
-    'HCTH records direct maintenance history',
+    410,
+    'direct maintenance history is retired in favor of the approved workflow',
   );
-  assert.ok(maintainedEquipment.history.some((event) => event.type === 'Bảo dưỡng'), 'equipment history includes maintenance');
+
+  const repairRaceEquipment = expectStatus(
+    await request('POST', '/api/equipments', {
+      token: hcthToken,
+      body: { name: 'Thiết bị tranh chấp sửa chữa E2E', department: deptA, status: S.good },
+    }),
+    201,
+    'HCTH creates equipment for repair reservation race',
+  );
+  const repairRaceResponses = await Promise.all([
+    request('POST', '/api/repairs', {
+      token: userToken,
+      body: {
+        equipmentId: repairRaceEquipment._id,
+        issue: 'Lỗi đồng thời A',
+        requestType: 'Sửa chữa',
+        requesterName: 'Người dùng E2E',
+      },
+    }),
+    request('POST', '/api/repairs', {
+      token: userToken,
+      body: {
+        equipmentId: repairRaceEquipment._id,
+        issue: 'Lỗi đồng thời B',
+        requestType: 'Sửa chữa',
+        requesterName: 'Người dùng E2E',
+      },
+    }),
+  ]);
+  assert.deepEqual(
+    repairRaceResponses.map((response) => response.status).sort((a, b) => a - b),
+    [201, 409],
+    'one equipment reservation admits exactly one concurrent repair request',
+  );
+  const repairRaceWinner = repairRaceResponses.find((response) => response.status === 201).data;
+  expectStatus(
+    await request('DELETE', `/api/repairs/${repairRaceWinner._id}?reason=${encodeURIComponent('Kết thúc kiểm thử tranh chấp')}`, {
+      token: hcthToken,
+    }),
+    200,
+    'archiving a pending repair releases its equipment reservation',
+  );
+
+  const departmentRaceEquipment = expectStatus(
+    await request('POST', '/api/equipments', {
+      token: hcthToken,
+      body: { name: 'Thiết bị tranh chấp chuyển đơn vị E2E', department: deptA, status: S.good },
+    }),
+    201,
+    'HCTH creates equipment for department reservation race',
+  );
+  const [departmentRaceRepair, departmentRaceMove] = await Promise.all([
+    request('POST', '/api/repairs', {
+      token: userToken,
+      body: {
+        equipmentId: departmentRaceEquipment._id,
+        issue: 'Lỗi trong lúc chuyển đơn vị',
+        requestType: 'Sửa chữa',
+        requesterName: 'Người dùng E2E',
+      },
+    }),
+    request('PUT', `/api/equipments/${departmentRaceEquipment.code}`, {
+      token: hcthToken,
+      body: { department: deptB },
+    }),
+  ]);
+  assert.equal(
+    [departmentRaceRepair.status, departmentRaceMove.status].filter((status) => status >= 200 && status < 300).length,
+    1,
+    'repair reservation and department transfer cannot both commit',
+  );
+  if (departmentRaceRepair.status === 201) {
+    expectStatus(
+      await request('DELETE', `/api/repairs/${departmentRaceRepair.body._id}?reason=${encodeURIComponent('Kết thúc kiểm thử chuyển đơn vị')}`, {
+        token: hcthToken,
+      }),
+      200,
+      'winning repair race can be archived safely',
+    );
+  }
 
   const repair = expectStatus(
     await request('POST', '/api/repairs', {
@@ -356,6 +676,84 @@ async function run() {
   assert.equal(equipmentAfterRepair.status, S.good, 'equipment returns to good status after repair');
   assert.ok(equipmentAfterRepair.history.some((event) => event.type === S.repair), 'equipment history includes repair event');
 
+  const rejectedRepair = expectStatus(
+    await request('POST', '/api/repairs', {
+      token: userToken,
+      body: {
+        equipmentId: equipment._id,
+        issue: 'Lỗi thử nghiệm luồng từ chối',
+        requestType: 'Sửa chữa',
+        requesterName: 'Người dùng E2E',
+      },
+    }),
+    201,
+    'USER creates repair request for rejection trace test',
+  );
+  expectStatus(
+    await request('PUT', `/api/repairs/${rejectedRepair._id}`, {
+      token: hcthToken,
+      body: {
+        status: S.accepted,
+        hcthAssessment: 'Đúng thực tế',
+        hcthProposal: 'Đề xuất xem xét',
+      },
+    }),
+    200,
+    'HCTH accepts repair request before rejection test',
+  );
+  expectStatus(
+    await request('PUT', `/api/repairs/${rejectedRepair._id}`, {
+      token: directorToken,
+      body: { status: S.rejected },
+    }),
+    400,
+    'repair rejection without reason is rejected',
+  );
+  const rejectedRepairResult = expectStatus(
+    await request('PUT', `/api/repairs/${rejectedRepair._id}`, {
+      token: directorToken,
+      body: { status: S.rejected, rejectionReason: 'Cần bổ sung chẩn đoán và dự toán.' },
+    }),
+    200,
+    'DIRECTOR rejects repair request with a reason',
+  );
+  assert.equal(rejectedRepairResult.rejectionReason, 'Cần bổ sung chẩn đoán và dự toán.');
+  assert.equal(rejectedRepairResult.rejectedBy, `${runId}_director`);
+  assert.ok(rejectedRepairResult.rejectedDate, 'repair rejection records a timestamp');
+
+  const orphanRepair = await RepairRequest.create({
+    reqCode: `SC-${runId}-ORPHAN`,
+    equipmentCode: `${runId}-MISSING`,
+    equipmentName: 'Thiết bị mồ côi E2E',
+    department: deptA,
+    issue: 'Hồ sơ cũ không còn tài sản chuẩn để liên kết',
+    requestType: 'Sửa chữa',
+    status: S.accepted,
+    requestedBy: `${runId}_user`,
+    requesterName: 'Người dùng E2E',
+    requestedDate: new Date(),
+    retentionUntil: new Date(Date.now() + 2 * 365 * 24 * 60 * 60 * 1000),
+  });
+  const rejectedOrphan = expectStatus(
+    await request('PUT', `/api/repairs/${orphanRepair._id}`, {
+      token: directorToken,
+      body: {
+        status: S.rejected,
+        rejectionReason: 'Từ chối hồ sơ mồ côi để HCTH xử lý dữ liệu tồn.',
+      },
+    }),
+    200,
+    'DIRECTOR can reject a legacy orphan repair with a complete trace',
+  );
+  assert.equal(rejectedOrphan.status, S.rejected);
+  expectStatus(
+    await request('DELETE', `/api/repairs/${orphanRepair._id}?reason=${encodeURIComponent('Lưu trữ dữ liệu mồ côi E2E')}`, {
+      token: hcthToken,
+    }),
+    200,
+    'HCTH can archive a rejected orphan repair',
+  );
+
   const procurementNotice = expectStatus(
     await request('POST', '/api/procurement-notices', {
       token: hcthToken,
@@ -363,11 +761,21 @@ async function run() {
         targetYear: annualYear,
         title: `Thông báo nhu cầu mua sắm năm ${annualYear}`,
         content: 'Đề nghị các đơn vị lập BM.HCTH.05.01 đúng hạn.',
-        attachment: '/uploads/procurement-notice.pdf',
+        attachment: realNoticeAttachment,
       },
     }),
     201,
     'HCTH creates annual procurement notice draft',
+  );
+  expectStatus(
+    await request('GET', realNoticeAttachment, { token: hcthToken }),
+    200,
+    'HCTH can reopen its registered draft attachment',
+  );
+  expectStatus(
+    await request('GET', realNoticeAttachment, { token: otherToken }),
+    404,
+    'department user cannot open a draft notice attachment by URL',
   );
   expectStatus(
     await request('PUT', `/api/procurement-notices/${procurementNotice._id}/issue`, {
@@ -376,6 +784,11 @@ async function run() {
     }),
     200,
     'HCTH issues annual procurement notice before deadline',
+  );
+  expectStatus(
+    await request('GET', realNoticeAttachment, { token: otherToken }),
+    200,
+    'authenticated departments can reopen an issued notice attachment',
   );
   expectStatus(
     await request('POST', '/api/procurement-notices', {
@@ -674,6 +1087,104 @@ async function run() {
     'USER cannot create maintenance plan',
   );
 
+  const maintenanceDriftEquipment = expectStatus(
+    await request('POST', '/api/equipments', {
+      token: hcthToken,
+      body: { name: 'Thiết bị lệch đơn vị bảo dưỡng E2E', department: deptA, status: S.good },
+    }),
+    201,
+    'HCTH creates equipment for maintenance canonical validation',
+  );
+  const maintenanceDriftPlan = expectStatus(
+    await request('POST', '/api/maintenance-plans', {
+      token: hcthToken,
+      body: {
+        title: `Kế hoạch lệch dữ liệu E2E ${runId}`,
+        period: `Năm ${maintenanceScheduledDate.getFullYear()}`,
+        planYear: maintenanceScheduledDate.getFullYear(),
+        estimatedBudget: 500000,
+        budgetSource: 'Chi phí kiểm thử',
+        latePlanningReason: 'Kiểm thử canonical sau mốc quý I',
+        items: [{
+          equipmentId: maintenanceDriftEquipment._id,
+          content: 'Kiểm tra canonical',
+          scheduledDate: maintenanceScheduledDate.toISOString(),
+        }],
+      },
+    }),
+    201,
+    'HCTH creates maintenance draft before asset drift',
+  );
+  await Equipment.updateOne(
+    { _id: maintenanceDriftEquipment._id },
+    { $set: { department: deptB } },
+  );
+  expectStatus(
+    await request('PUT', `/api/maintenance-plans/${maintenanceDriftPlan._id}`, {
+      token: hcthToken,
+      body: { status: S.waitingApproval },
+    }),
+    409,
+    'maintenance submission rejects canonical department drift',
+  );
+
+  const maintenanceRejectedPlan = expectStatus(
+    await request('POST', '/api/maintenance-plans', {
+      token: hcthToken,
+      body: {
+        title: `Kế hoạch kiểm thử từ chối ${runId}`,
+        period: `Năm ${maintenanceScheduledDate.getFullYear()}`,
+        planYear: maintenanceScheduledDate.getFullYear(),
+        estimatedBudget: 600000,
+        budgetSource: 'Chi phí kiểm thử',
+        latePlanningReason: 'Kiểm thử dấu vết từ chối',
+        items: [{
+          equipmentId: equipment._id,
+          content: 'Kiểm thử từ chối',
+          scheduledDate: maintenanceScheduledDate.toISOString(),
+        }],
+      },
+    }),
+    201,
+    'HCTH creates maintenance plan for rejection trace',
+  );
+  expectStatus(
+    await request('PUT', `/api/maintenance-plans/${maintenanceRejectedPlan._id}`, {
+      token: hcthToken,
+      body: { status: S.waitingApproval },
+    }),
+    200,
+    'HCTH submits maintenance rejection test plan',
+  );
+  const rejectedMaintenance = expectStatus(
+    await request('PUT', `/api/maintenance-plans/${maintenanceRejectedPlan._id}`, {
+      token: directorToken,
+      body: { status: 'Từ chối', rejectionReason: 'Điều chỉnh lại phạm vi bảo dưỡng' },
+    }),
+    200,
+    'DIRECTOR rejects maintenance plan with immutable trace',
+  );
+  assert.equal(rejectedMaintenance.rejectedBy, `${runId}_director`);
+  assert.ok(rejectedMaintenance.rejectedDate);
+  assert.equal(rejectedMaintenance.rejectionHistory.length, 1);
+  const revisedMaintenance = expectStatus(
+    await request('PATCH', `/api/maintenance-plans/${maintenanceRejectedPlan._id}`, {
+      token: hcthToken,
+      body: { title: `${maintenanceRejectedPlan.title} - đã điều chỉnh` },
+    }),
+    200,
+    'HCTH revises rejected maintenance plan',
+  );
+  assert.equal(revisedMaintenance.rejectionReason, undefined);
+  assert.equal(revisedMaintenance.rejectionHistory.length, 1, 'revision preserves immutable rejection history');
+  expectStatus(
+    await request('DELETE', `/api/maintenance-plans/${maintenanceRejectedPlan._id}?reason=${encodeURIComponent('Kết thúc kiểm thử từ chối')}`, {
+      token: hcthToken,
+    }),
+    200,
+    'HCTH archives revised rejection test plan',
+  );
+
   const maintenancePlan = expectStatus(
     await request('POST', '/api/maintenance-plans', {
       token: hcthToken,
@@ -746,6 +1257,11 @@ async function run() {
     'HCTH completes and accepts one maintenance item',
   );
   assert.equal(completedMaintenancePlan.status, S.maintenanceDone, 'plan completes when all items are accepted');
+  const equipmentAfterMaintenance = await Equipment.findById(equipment._id).lean();
+  assert.ok(
+    equipmentAfterMaintenance.history.some((event) => event.type === 'Bảo dưỡng'),
+    'approved maintenance workflow adds equipment history',
+  );
 
   expectStatus(
     await request('POST', '/api/inventory/audits', {
@@ -787,10 +1303,38 @@ async function run() {
     201,
     'HCTH creates inventory audit',
   );
+  const updatedInventoryAudit = expectStatus(
+    await request('PATCH', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}`, {
+      token: hcthToken,
+      body: {
+        expectedRevision: inventoryAudit.revision ?? 0,
+        actualStatus: S.poor,
+        condition: 32,
+        note: 'Đã kiểm tra thực tế, thiết bị xuống cấp',
+        recommendation: 'Thanh lý',
+      },
+    }),
+    200,
+    'HCTH updates one inventory result before completion',
+  );
+  assert.equal(updatedInventoryAudit.revision, 1, 'inventory result update advances the revision');
+  expectStatus(
+    await request('PATCH', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}`, {
+      token: hcthToken,
+      body: {
+        expectedRevision: inventoryAudit.revision ?? 0,
+        actualStatus: S.good,
+        condition: 100,
+        recommendation: S.no,
+      },
+    }),
+    409,
+    'stale inventory result update is rejected',
+  );
   expectStatus(
     await request('PUT', `/api/inventory/audits/${inventoryAudit._id}`, {
       token: hcthToken,
-      body: { status: S.completed },
+      body: { status: S.completed, expectedRevision: updatedInventoryAudit.revision },
     }),
     200,
     'HCTH completes inventory audit',
@@ -798,7 +1342,7 @@ async function run() {
   expectStatus(
     await request('PUT', `/api/inventory/audits/${inventoryAudit._id}`, {
       token: hcthToken,
-      body: { status: S.completed },
+      body: { status: S.completed, expectedRevision: updatedInventoryAudit.revision },
     }),
     400,
     'completed inventory audit cannot be completed twice',
@@ -806,8 +1350,50 @@ async function run() {
 
   const equipmentAfterAudit = await Equipment.findOne({ code: equipment.code }).lean();
   assert.equal(equipmentAfterAudit.status, S.poor, 'inventory audit updates equipment status');
-  assert.equal(equipmentAfterAudit.condition, 35, 'inventory audit updates equipment condition');
+  assert.equal(equipmentAfterAudit.condition, 32, 'inventory audit updates equipment condition');
   assert.ok(equipmentAfterAudit.history.some((event) => event.type === 'Kiểm kê'), 'equipment history includes inventory event');
+
+  const rejectedDisposalEquipment = expectStatus(
+    await request('POST', '/api/equipments', {
+      token: hcthToken,
+      body: {
+        name: `Thiết bị thử từ chối thanh lý ${runId}`,
+        department: deptA,
+        purchaseYear: 2026,
+        typeCode: 'MT',
+      },
+    }),
+    201,
+    'HCTH creates equipment for disposal rejection trace test',
+  );
+  const rejectedDisposal = expectStatus(
+    await request('POST', '/api/inventory/disposals', {
+      token: hcthToken,
+      body: { equipmentId: rejectedDisposalEquipment._id, reason: 'Kiểm thử luồng từ chối thanh lý' },
+    }),
+    201,
+    'HCTH creates disposal request for rejection trace test',
+  );
+  expectStatus(
+    await request('PUT', `/api/inventory/disposals/${rejectedDisposal._id}`, {
+      token: directorToken,
+      body: { status: S.rejected },
+    }),
+    400,
+    'disposal rejection without reason is rejected',
+  );
+  const rejectedDisposalResult = expectStatus(
+    await request('PUT', `/api/inventory/disposals/${rejectedDisposal._id}`, {
+      token: directorToken,
+      body: { status: S.rejected, rejectionReason: 'Chưa đủ căn cứ xác định tài sản hư hỏng.' },
+    }),
+    200,
+    'DIRECTOR rejects disposal request with a reason',
+  );
+  assert.equal(rejectedDisposalResult.rejectionReason, 'Chưa đủ căn cứ xác định tài sản hư hỏng.');
+  assert.equal(rejectedDisposalResult.rejectedBy, `${runId}_director`);
+  assert.ok(rejectedDisposalResult.rejectedDate, 'disposal rejection records a timestamp');
+  assert.equal(rejectedDisposalResult.approvedBy, undefined, 'rejection does not masquerade as approval');
 
   const disposal = expectStatus(
     await request('POST', '/api/inventory/disposals', {
@@ -877,14 +1463,57 @@ async function run() {
   expectStatus(await request('GET', '/uploads/not-found.pdf', { token: userToken }), 404, 'authenticated attachment lookup does not expose missing files');
   expectStatus(await request('POST', '/api/upload'), 401, 'upload requires auth');
   expectStatus(await request('POST', '/api/upload', { token: adminToken }), 400, 'upload without file is rejected');
+
+  const hcthAccount = await User.findOne({ username: `${runId}_hcth` }).lean();
+  expectStatus(
+    await request('PUT', `/api/users/${hcthAccount._id}`, {
+      token: adminToken,
+      body: { isActive: false },
+    }),
+    400,
+    'ADMIN cannot lock the last active HCTH account',
+  );
+
+  const deputyAccount = await User.findOne({ username: `${runId}_deputy` }).lean();
+  expectStatus(
+    await request('PUT', `/api/users/${deputyAccount._id}`, {
+      token: adminToken,
+      body: { approvalDelegation: { isActive: false, scopes: [] } },
+    }),
+    200,
+    'ADMIN can disable deputy procurement delegation while an active director remains',
+  );
+  const directorAccount = await User.findOne({ username: `${runId}_director` }).lean();
+  expectStatus(
+    await request('PUT', `/api/users/${directorAccount._id}`, {
+      token: adminToken,
+      body: { isActive: false },
+    }),
+    400,
+    'ADMIN cannot lock the last active procurement approver',
+  );
+
+  await assertLastAdminRace('demote', ({ adminA, adminB, tokenA, tokenB }) => [
+    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { role: 'USER' } }),
+    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { role: 'USER' } }),
+  ]);
+  await assertLastAdminRace('lock', ({ adminA, adminB, tokenA, tokenB }) => [
+    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { isActive: false } }),
+    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { isActive: false } }),
+  ]);
+  await assertLastAdminRace('delete', ({ adminA, adminB, tokenA, tokenB }) => [
+    request('DELETE', `/api/users/${adminB._id}`, { token: tokenA }),
+    request('DELETE', `/api/users/${adminA._id}`, { token: tokenB }),
+  ]);
 }
 
+let failed = false;
 try {
   await run();
   console.log(`E2E PASS: ${dbName}`);
 } catch (error) {
   console.error('E2E FAIL:', error);
-  process.exitCode = 1;
+  failed = true;
 } finally {
   try {
     if (mongoose.connection.readyState === 1 && /codex_e2e|test|e2e/i.test(mongoose.connection.db.databaseName)) {
@@ -897,3 +1526,7 @@ try {
     await new Promise((resolve) => server.close(resolve));
   }
 }
+
+// Set the final status only after cleanup, so a failed assertion cannot be
+// accidentally reported as success by later cleanup work.
+if (failed) process.exit(1);

@@ -18,6 +18,8 @@ const inventoryAuditSchema = new mongoose.Schema({
   items: [inventoryItemSchema],
   status: { type: String, enum: ['Đang kiểm kê', 'Hoàn tất'], default: 'Đang kiểm kê' },
   completedDate: { type: Date },
+  revision: { type: Number, min: 0, default: 0 },
+  completionToken: { type: String, select: false },
 }, { timestamps: true });
 
 export default mongoose.model('InventoryAudit', inventoryAuditSchema);

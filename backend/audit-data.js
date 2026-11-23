@@ -79,14 +79,23 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
     // MongoDB drivers do not support parallel operations in one transaction.
     // Keep these reads sequential so every collection belongs to one snapshot.
     const users = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.users, {}, {
-      _id: 1, username: 1, role: 1, department: 1, isActive: 1, approvalDelegation: 1,
+      _id: 1,
+      username: 1,
+      password: 1,
+      passwordVersion: 1,
+      mustChangePassword: 1,
+      role: 1,
+      department: 1,
+      isActive: 1,
+      approvalDelegation: 1,
     }, maxTimeMS, session);
     const equipment = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.equipment, {}, {
-      _id: 1, code: 1, name: 1, department: 1, status: 1, archivedAt: 1, procurementSource: 1,
+      _id: 1, code: 1, name: 1, department: 1, status: 1, archivedAt: 1,
+      procurementSource: 1, workflowReservation: 1,
     }, maxTimeMS, session);
     const repairs = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.repairs, {}, {
       _id: 1, reqCode: 1, equipmentId: 1, equipmentCode: 1, equipmentName: 1,
-      department: 1, status: 1, archivedAt: 1,
+      department: 1, status: 1, archivedAt: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
     }, maxTimeMS, session);
     const maintenancePlans = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.maintenance, {}, {
       _id: 1, title: 1, department: 1, status: 1, archivedAt: 1,
@@ -95,7 +104,7 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
     }, maxTimeMS, session);
     const disposals = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.disposals, {}, {
       _id: 1, equipmentId: 1, activeEquipmentId: 1, equipmentCode: 1,
-      equipmentName: 1, department: 1, status: 1,
+      equipmentName: 1, department: 1, status: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
     }, maxTimeMS, session);
     const rejectedProcurements = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurements, { status: 'Từ chối' }, {
       _id: 1, title: 1, department: 1, status: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
@@ -103,6 +112,9 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
     const procurementNotices = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurementNotices, {}, {
       _id: 1, targetYear: 1,
     }, maxTimeMS, session);
+    const auditOutboxPendingCount = collectionsPresent.has(AUDIT_COLLECTIONS.auditOutboxes)
+      ? await db.collection(AUDIT_COLLECTIONS.auditOutboxes).countDocuments({}, { maxTimeMS, session })
+      : 0;
     return {
       users,
       equipment,
@@ -111,6 +123,7 @@ async function collectSnapshot(connection, databaseName, maxTimeMS) {
       disposals,
       rejectedProcurements,
       procurementNotices,
+      auditOutboxPendingCount,
     };
   };
 

@@ -3,15 +3,17 @@ import { History, Search, Filter } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
 import type { AuditLog } from '../lib/types';
+import QueryErrorState from '../components/QueryErrorState';
 
 export default function AuditLogPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState('all');
 
-  const { data: logs = [], isLoading } = useQuery({
+  const auditQuery = useQuery({
     queryKey: ['auditlogs'],
     queryFn: () => api.get<AuditLog[]>('/api/auditlogs')
   });
+  const { data: logs = [], isLoading } = auditQuery;
 
   const filteredLogs = logs.filter((log: AuditLog) => {
     const matchesSearch = 
@@ -37,6 +39,16 @@ export default function AuditLogPage() {
       default: return 'bg-slate-100 text-slate-700';
     }
   };
+
+  if (auditQuery.isError) {
+    return (
+      <QueryErrorState
+        message="Không thể tải nhật ký hoạt động. Vui lòng thử lại; danh sách trống không được coi là bằng chứng không có thao tác."
+        onRetry={() => { void auditQuery.refetch(); }}
+        isRetrying={auditQuery.isFetching}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -17,6 +17,7 @@ backend/.test_token
 
 # Runtime uploads and logs
 backend/uploads/
+backend/.runtime/
 logs/
 *.log
 

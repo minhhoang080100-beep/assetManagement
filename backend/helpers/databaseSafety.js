@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+
 const ALLOWED_PROTOCOLS = new Set(['mongodb:', 'mongodb+srv:']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const DISPOSABLE_DATABASE_TOKEN = /(?:^|[-_.])(test|testing|e2e|ci|dev|development|local|sandbox|scratch|seed|tmp|temp)(?:$|[-_.])/i;
@@ -9,7 +11,7 @@ const MONGO_URI_PATTERN = /^(mongodb(?:\+srv)?):\/\/([^/?#]+)(\/[^?#]*)?([?#].*)
 export const REMOTE_RESET_CONFIRMATION = 'REMOTE_DISPOSABLE_ONLY';
 export const REMOTE_E2E_CONFIRMATION = 'REMOTE_E2E_DISPOSABLE_ONLY';
 
-const parseHost = (hostEntry) => {
+const parseHostEndpoint = (hostEntry) => {
   const value = hostEntry.trim();
   if (!value) {
     throw new Error('MONGODB_URI chứa máy chủ trống.');
@@ -20,10 +22,16 @@ const parseHost = (hostEntry) => {
     if (closingBracket === -1) {
       throw new Error('MONGODB_URI có địa chỉ IPv6 không hợp lệ.');
     }
-    return value.slice(1, closingBracket).toLowerCase();
+    return {
+      host: value.slice(1, closingBracket).toLowerCase(),
+      endpoint: value.toLowerCase(),
+    };
   }
 
-  return value.split(':')[0].toLowerCase();
+  return {
+    host: value.split(':')[0].toLowerCase(),
+    endpoint: value.toLowerCase(),
+  };
 };
 
 export const inspectMongoTarget = (uri) => {
@@ -42,7 +50,11 @@ export const inspectMongoTarget = (uri) => {
   }
 
   const authority = match[2];
-  const hostList = authority.slice(authority.lastIndexOf('@') + 1).split(',').map(parseHost);
+  const parsedEndpoints = authority.slice(authority.lastIndexOf('@') + 1)
+    .split(',')
+    .map(parseHostEndpoint);
+  const hostList = parsedEndpoints.map(({ host }) => host);
+  const endpoints = parsedEndpoints.map(({ endpoint }) => endpoint);
   const encodedDatabaseName = (match[3] || '').replace(/^\//, '');
   let databaseName;
   try {
@@ -67,11 +79,28 @@ export const inspectMongoTarget = (uri) => {
     databaseName,
     protocol,
     hosts: hostList,
+    endpoints,
     isLocal,
     isDisposable,
     isSystemDatabase,
     hasProductionToken,
   };
+};
+
+export const mongoTargetFingerprint = (targetOrUri) => {
+  const target = typeof targetOrUri === 'string'
+    ? inspectMongoTarget(targetOrUri)
+    : targetOrUri;
+  const endpoints = Array.isArray(target?.endpoints) ? target.endpoints : target?.hosts;
+  if (!target?.protocol || !target?.databaseName || !Array.isArray(endpoints)) {
+    throw new Error('Không thể tạo fingerprint cho MongoDB target không hợp lệ.');
+  }
+  const canonical = JSON.stringify({
+    protocol: target.protocol,
+    endpoints: [...endpoints].map((endpoint) => String(endpoint).toLowerCase()).sort(),
+    databaseName: target.databaseName,
+  });
+  return crypto.createHash('sha256').update(canonical).digest('hex');
 };
 
 const replaceMongoDatabaseName = (uri, databaseName) => {
@@ -94,18 +123,25 @@ export const buildIsolatedE2eMongoTarget = ({
   testUri,
   applicationUri,
   allowRemote,
-  generatedDatabaseName = `codex_e2e_${Date.now().toString(36)}`,
+  generatedDatabaseName = `codex_e2e_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`,
 }) => {
   if (testUri) {
-    const target = inspectMongoTarget(testUri);
-    assertE2eDatabaseName(target);
-    if (!target.isLocal && allowRemote !== REMOTE_E2E_CONFIRMATION) {
+    const sourceTarget = inspectMongoTarget(testUri);
+    assertE2eDatabaseName(sourceTarget);
+    if (!sourceTarget.isLocal && allowRemote !== REMOTE_E2E_CONFIRMATION) {
       throw new Error(
         'TEST_MONGODB_URI là máy chủ từ xa. Phải xác nhận riêng ALLOW_REMOTE_E2E_DATABASE '
         + `bằng giá trị ${REMOTE_E2E_CONFIRMATION}.`,
       );
     }
-    return { uri: testUri, dbName: target.databaseName };
+
+    // TEST_MONGODB_URI identifies the approved disposable server, not a shared
+    // database name. Give every invocation its own database so concurrent E2E
+    // runs cannot drop another run's outbox or business rows.
+    const uri = replaceMongoDatabaseName(testUri, generatedDatabaseName);
+    const target = inspectMongoTarget(uri);
+    assertE2eDatabaseName(target);
+    return { uri, dbName: target.databaseName };
   }
 
   if (!applicationUri) {

@@ -1,0 +1,173 @@
+import MaintenancePlan from '../models/MaintenancePlan.js';
+import ProcurementNotice from '../models/ProcurementNotice.js';
+import ProcurementRequest from '../models/ProcurementRequest.js';
+import RepairRequest from '../models/RepairRequest.js';
+import AttachmentUpload from '../models/AttachmentUpload.js';
+import { isApprover, isHcth, isPrivileged } from './accessControl.js';
+
+function sameDepartment(user, department) {
+  return Boolean(user?.department)
+    && String(user.department).trim() === String(department || '').trim();
+}
+
+function isLegacyOrHcthUpload(upload) {
+  return !upload || upload.uploadedAsHcth === true;
+}
+
+function isLegacyOrDepartmentUpload(upload, department) {
+  return !upload || String(upload.uploadedDepartment || '').trim() === String(department || '').trim();
+}
+
+function procurementReferences(document, attachmentPath, upload) {
+  if (!document) return false;
+  if (document.attachment === attachmentPath
+    && isLegacyOrDepartmentUpload(upload, document.department)) return true;
+  return isLegacyOrHcthUpload(upload) && (
+    document.contractAttachment === attachmentPath
+      || document.handover?.handoverAttachment === attachmentPath
+      || document.handover?.attachment === attachmentPath
+      || (document.quotations || []).some((quotation) => quotation.attachment === attachmentPath)
+  );
+}
+
+function repairReferences(document, attachmentPath, upload) {
+  if (!document) return false;
+  return (document.attachment === attachmentPath
+      && isLegacyOrDepartmentUpload(upload, document.department))
+    || (document.acceptance?.attachment === attachmentPath
+      && isLegacyOrHcthUpload(upload));
+}
+
+function noticeReferences(document, attachmentPath, upload) {
+  return Boolean(document)
+    && isLegacyOrHcthUpload(upload)
+    && (document.attachment === attachmentPath
+      || document.requestExtension?.attachment === attachmentPath
+      || document.planExtension?.attachment === attachmentPath);
+}
+
+function canAccessMaintenanceReference(user, document, attachmentPath, privileged, upload) {
+  if (!document || !isLegacyOrHcthUpload(upload)) return false;
+  if (document.notification?.attachment === attachmentPath) {
+    return privileged || (document.items || []).some((item) => sameDepartment(user, item.department));
+  }
+  return (document.items || []).some((item) => (
+    item.acceptance?.attachment === attachmentPath
+      && (privileged || sameDepartment(user, item.department))
+  ));
+}
+
+/**
+ * Pure authorization decision, exported so the department/entity rules stay
+ * regression-testable without requiring a database connection.
+ */
+export function canAccessAttachmentReferences(user, attachmentPath, references = {}) {
+  // Repair/procurement list routes treat ADMIN as privileged. Notice and
+  // maintenance list routes deliberately do not: ADMIN only sees its own
+  // department there unless legacy HCTH compatibility is explicitly enabled.
+  const entityPrivileged = isPrivileged(user);
+  const workflowPrivileged = isHcth(user) || isApprover(user);
+
+  const repairs = references.repairs || (references.repair ? [references.repair] : []);
+  const procurements = references.procurements
+    || (references.procurement ? [references.procurement] : []);
+
+  if (repairs.some((repair) => (
+    repairReferences(repair, attachmentPath, references.upload)
+      && (entityPrivileged || sameDepartment(user, repair.department))
+  ))) return true;
+
+  if (procurements.some((procurement) => (
+    procurementReferences(procurement, attachmentPath, references.upload)
+      && (entityPrivileged || sameDepartment(user, procurement.department))
+  ))) return true;
+
+  if ((references.notices || []).some((notice) => (
+    noticeReferences(notice, attachmentPath, references.upload)
+      && (workflowPrivileged || notice.status === 'Đã ban hành')
+  ))) return true;
+
+  return (references.maintenancePlans || []).some((plan) => (
+    canAccessMaintenanceReference(user, plan, attachmentPath, workflowPrivileged, references.upload)
+  ));
+}
+
+export async function canAccessStoredAttachment(user, filename) {
+  const attachmentPath = `/uploads/${filename}`;
+  const entityPrivileged = isPrivileged(user);
+  const workflowPrivileged = isHcth(user) || isApprover(user);
+  const department = String(user?.department || '').trim();
+  const entityScope = entityPrivileged ? {} : { department };
+  const noticeScope = workflowPrivileged ? {} : { status: 'Đã ban hành' };
+  const maintenanceReferences = [
+    { 'notification.attachment': attachmentPath },
+    { 'items.acceptance.attachment': attachmentPath },
+  ];
+  const maintenanceScope = workflowPrivileged
+    ? { $or: maintenanceReferences }
+    : {
+      $or: [
+        {
+          $and: [
+            { 'notification.attachment': attachmentPath },
+            { items: { $elemMatch: { department } } },
+          ],
+        },
+        {
+          items: {
+            $elemMatch: {
+              department,
+              'acceptance.attachment': attachmentPath,
+            },
+          },
+        },
+      ],
+    };
+
+  const [repairs, procurements, notices, maintenancePlans, upload] = await Promise.all([
+    RepairRequest.find({
+      ...entityScope,
+      $or: [
+        { attachment: attachmentPath },
+        { 'acceptance.attachment': attachmentPath },
+      ],
+    }).select('department attachment acceptance.attachment archivedAt').lean().exec(),
+    ProcurementRequest.find({
+      ...entityScope,
+      $or: [
+        { attachment: attachmentPath },
+        { contractAttachment: attachmentPath },
+        { 'quotations.attachment': attachmentPath },
+        { 'handover.handoverAttachment': attachmentPath },
+        { 'handover.attachment': attachmentPath },
+      ],
+    }).select('department attachment contractAttachment quotations.attachment handover.handoverAttachment handover.attachment archivedAt').lean().exec(),
+    ProcurementNotice.find({
+      ...noticeScope,
+      $or: [
+        { attachment: attachmentPath },
+        { 'requestExtension.attachment': attachmentPath },
+        { 'planExtension.attachment': attachmentPath },
+      ],
+    }).select('status attachment requestExtension.attachment planExtension.attachment archivedAt').lean().exec(),
+    MaintenancePlan.find(maintenanceScope)
+      .select('notification.attachment items.department items.acceptance.attachment archivedAt')
+      .lean()
+      .exec(),
+    AttachmentUpload.findById(filename)
+      .select('path uploadedBy uploadedDepartment uploadedAsHcth')
+      .lean()
+      .exec(),
+  ]);
+
+  return canAccessAttachmentReferences(user, attachmentPath, {
+    repairs,
+    procurements,
+    notices,
+    maintenancePlans,
+    upload: upload
+      ? (upload.path === attachmentPath ? upload : { invalidRegistryRecord: true })
+      : undefined,
+  });
+}
+

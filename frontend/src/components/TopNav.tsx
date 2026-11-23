@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { Package, Wrench, CalendarCheck, Home, Bell, LogOut, ChevronDown, User, History, ClipboardList, Clock, ClipboardCheck, Users } from 'lucide-react';
+import { Package, Wrench, CalendarCheck, Home, Bell, LogOut, ChevronDown, User, History, ClipboardList, Clock, ClipboardCheck, Users, Menu, X, AlertTriangle } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
 import { canApproveScope, getRoleName, isApproverRole, isHcthRole } from '../lib/access';
@@ -16,19 +16,19 @@ interface TopNavProps {
 export default function TopNav({ user, onLogout }: TopNavProps) {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const navigate = useNavigate();
   const isHcth = isHcthRole(user.role);
 
-  const { data: notifications = [] } = useQuery({
+  const notificationQuery = useQuery({
     queryKey: ['notifications', user.role],
     queryFn: async () => {
-      try {
         const [repairs, procs, plans, procurementPlans] = await Promise.all([
-          api.get<Repair[]>('/api/repairs').catch(() => [] as Repair[]),
-          api.get<Procurement[]>('/api/procurements').catch(() => [] as Procurement[]),
-          api.get<MaintenancePlan[]>('/api/maintenance-plans').catch(() => [] as MaintenancePlan[]),
+          api.get<Repair[]>('/api/repairs'),
+          api.get<Procurement[]>('/api/procurements'),
+          api.get<MaintenancePlan[]>('/api/maintenance-plans'),
           isApproverRole(user.role) || isHcth
-            ? api.get<ProcurementPlan[]>('/api/procurement-plans').catch(() => [] as ProcurementPlan[])
+            ? api.get<ProcurementPlan[]>('/api/procurement-plans')
             : Promise.resolve([] as ProcurementPlan[]),
         ]);
         
@@ -87,83 +87,110 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           if (mCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${mCount} kế hoạch bảo dưỡng đang chờ phê duyệt.`, link: '/maintenance-plan' });
         }
         return notifs;
-      } catch {
-        return [];
-      }
     },
     refetchInterval: 30000 // Refresh every 30s
   });
+  const notifications = notificationQuery.data ?? [];
 
   const getInitials = (name: string) => {
     return name.split(' ').map(w => w[0]).join('').substring(0, 2).toUpperCase();
   };
 
+  const navigationItems = [
+    { to: '/', label: 'Tổng quan', icon: Home, end: true },
+    { to: '/equipment', label: 'Thiết bị', icon: Package, end: false },
+    { to: '/maintenance', label: 'Sửa chữa', icon: Wrench, end: false },
+    { to: '/procurement', label: 'Mua sắm', icon: CalendarCheck, end: false },
+    { to: '/maintenance-plan', label: 'Bảo dưỡng', icon: ClipboardList, end: false },
+    ...((isHcth || isApproverRole(user.role))
+      ? [{ to: '/inventory', label: 'Kiểm kê', icon: ClipboardCheck, end: false }]
+      : []),
+    ...(user.role === 'ADMIN'
+      ? [
+          { to: '/users', label: 'Tài khoản', icon: Users, end: false },
+          { to: '/audit', label: 'Nhật ký', icon: History, end: false },
+        ]
+      : []),
+  ];
+
   return (
     <nav className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <div className="container flex h-16 items-center px-4 max-w-7xl mx-auto">
-        <div className="mr-4 flex">
-          <a className="mr-6 flex items-center space-x-2" href="/">
-            <Package className="h-6 w-6 text-primary" />
-            <span className="hidden font-bold sm:inline-block">
+        <div className="mr-2 flex min-w-0 items-center xl:mr-4">
+          <NavLink className="mr-2 flex min-h-11 min-w-0 items-center space-x-2 rounded-md px-1 sm:mr-6" to="/" onClick={() => setShowMobileMenu(false)} aria-label="Về trang Tổng quan">
+            <Package className="h-6 w-6 text-primary" aria-hidden="true" />
+            <span className="hidden truncate font-bold sm:inline-block">
               Quản Lý Tài Sản
             </span>
-          </a>
-          <div className="flex gap-6 text-sm font-medium">
-            <NavLink to="/" end className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-              <span className="flex items-center gap-1"><Home className="w-4 h-4"/> Tổng quan</span>
-            </NavLink>
-            <NavLink to="/equipment" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-              <span className="flex items-center gap-1"><Package className="w-4 h-4"/> Thiết bị</span>
-            </NavLink>
-            <NavLink to="/maintenance" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-              <span className="flex items-center gap-1"><Wrench className="w-4 h-4"/> Sửa chữa</span>
-            </NavLink>
-            <NavLink to="/procurement" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-              <span className="flex items-center gap-1"><CalendarCheck className="w-4 h-4"/> Mua sắm</span>
-            </NavLink>
-            <NavLink to="/maintenance-plan" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-              <span className="flex items-center gap-1"><ClipboardList className="w-4 h-4"/> Bảo dưỡng</span>
-            </NavLink>
-            {(isHcth || isApproverRole(user.role)) && (
-              <NavLink to="/inventory" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-                <span className="flex items-center gap-1"><ClipboardCheck className="w-4 h-4"/> Kiểm kê</span>
-              </NavLink>
-            )}
-            {user.role === 'ADMIN' && (
-              <>
-                <NavLink to="/users" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-                  <span className="flex items-center gap-1"><Users className="w-4 h-4"/> Tài khoản</span>
+          </NavLink>
+          <div className="hidden items-center gap-5 text-sm font-medium xl:flex">
+            {navigationItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) => `inline-flex min-h-11 items-center gap-1 whitespace-nowrap transition-colors ${isActive ? 'text-primary' : 'text-foreground/60 hover:text-foreground/80'}`}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  {item.label}
                 </NavLink>
-                <NavLink to="/audit" className={({isActive}) => isActive ? "text-primary" : "text-foreground/60 hover:text-foreground/80 transition-colors"}>
-                  <span className="flex items-center gap-1"><History className="w-4 h-4"/> Nhật ký</span>
-                </NavLink>
-              </>
-            )}
+              );
+            })}
           </div>
         </div>
-        <div className="flex flex-1 items-center justify-end space-x-3">
+        <div className="flex flex-1 items-center justify-end gap-1 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowMobileMenu((open) => !open);
+              setShowNotifMenu(false);
+              setShowUserMenu(false);
+            }}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-foreground/70 transition-colors hover:bg-slate-100 hover:text-foreground xl:hidden"
+            aria-label={showMobileMenu ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'}
+            aria-expanded={showMobileMenu}
+            aria-controls="mobile-primary-navigation"
+          >
+            {showMobileMenu ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
+          </button>
           {/* Notification dropdown */}
           <div className="relative">
             <button 
-              onClick={() => { setShowNotifMenu(!showNotifMenu); setShowUserMenu(false); }}
-              className="relative text-foreground/60 hover:text-foreground transition-colors hover:bg-slate-100 p-2 rounded-full"
+              onClick={() => { setShowNotifMenu(!showNotifMenu); setShowUserMenu(false); setShowMobileMenu(false); }}
+              className="relative inline-flex h-11 w-11 items-center justify-center rounded-full text-foreground/60 transition-colors hover:bg-slate-100 hover:text-foreground"
+              aria-label={notificationQuery.isError ? 'Thông báo, không thể cập nhật dữ liệu' : notifications.length > 0 ? `Thông báo, ${notifications.length} mục mới` : 'Thông báo'}
+              aria-expanded={showNotifMenu}
+              aria-haspopup="dialog"
             >
-               <Bell className="w-5 h-5" />
-               {notifications.length > 0 && (
-                 <span className="absolute top-1 right-1 flex h-2 w-2 rounded-full bg-destructive"></span>
+               <Bell className="w-5 h-5" aria-hidden="true" />
+               {(notifications.length > 0 || notificationQuery.isError) && (
+                 <span className={`absolute top-1 right-1 flex h-2 w-2 rounded-full ${notificationQuery.isError ? 'bg-amber-500' : 'bg-destructive'}`} aria-hidden="true"></span>
                )}
             </button>
 
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 mt-2 w-80 bg-card rounded-xl border shadow-lg z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-2rem))] bg-card rounded-xl border shadow-lg z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200" role="dialog" aria-label="Danh sách thông báo">
                   <div className="p-3 border-b bg-slate-50/50 flex justify-between items-center">
                      <h3 className="font-semibold text-sm">Thông báo</h3>
-                     {notifications.length > 0 && <span className="bg-primary/10 text-primary text-xs px-2 py-0.5 rounded-full font-medium">{notifications.length} mới</span>}
+                      {!notificationQuery.isError && notifications.length > 0 && <span className="bg-primary/10 text-primary text-xs px-2 py-0.5 rounded-full font-medium">{notifications.length} mới</span>}
                   </div>
                   <div className="max-h-[300px] overflow-y-auto">
-                     {notifications.length === 0 ? (
+                     {notificationQuery.isError ? (
+                       <div role="alert" className="p-5 text-center text-sm text-amber-900 flex flex-col items-center">
+                         <AlertTriangle className="mb-2 h-8 w-8 text-amber-600" aria-hidden="true" />
+                         <p className="font-medium">Không thể cập nhật thông báo.</p>
+                         <p className="mt-1 text-xs text-amber-800">Không dùng trạng thái này để kết luận rằng không có hồ sơ chờ xử lý.</p>
+                         <button type="button" onClick={() => void notificationQuery.refetch()} disabled={notificationQuery.isFetching} className="mt-3 min-h-11 rounded-md border border-amber-300 px-3 py-2 font-medium disabled:opacity-50">
+                           {notificationQuery.isFetching ? 'Đang thử lại...' : 'Thử lại'}
+                         </button>
+                       </div>
+                     ) : notificationQuery.isLoading ? (
+                       <div role="status" className="p-6 text-center text-sm text-muted-foreground">Đang tải thông báo...</div>
+                     ) : notifications.length === 0 ? (
                        <div className="p-6 text-center text-muted-foreground text-sm flex flex-col items-center">
                           <Bell className="w-8 h-8 opacity-20 mb-2" />
                           <p>Không có thông báo mới.</p>
@@ -196,8 +223,11 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           {/* User dropdown */}
           <div className="relative">
             <button 
-              onClick={() => { setShowUserMenu(!showUserMenu); setShowNotifMenu(false); }}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
+              onClick={() => { setShowUserMenu(!showUserMenu); setShowNotifMenu(false); setShowMobileMenu(false); }}
+              className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-1.5 transition-colors hover:bg-slate-100 sm:px-3"
+              aria-label={`Tài khoản ${user.fullName}`}
+              aria-expanded={showUserMenu}
+              aria-haspopup="dialog"
             >
               <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center text-primary font-bold text-xs">
                 {getInitials(user.fullName)}
@@ -212,7 +242,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
             {showUserMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowUserMenu(false)} />
-                <div className="absolute right-0 mt-2 w-64 bg-card rounded-xl border shadow-lg z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-2rem)] bg-card rounded-xl border shadow-lg z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200" role="dialog" aria-label="Thông tin tài khoản">
                   <div className="p-4 border-b bg-slate-50/50">
                     <div className="flex items-center gap-3">
                       <div className="h-10 w-10 rounded-full bg-primary/20 flex items-center justify-center text-primary font-bold">
@@ -243,6 +273,27 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           </div>
         </div>
       </div>
+      {showMobileMenu && (
+        <div id="mobile-primary-navigation" className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t bg-background xl:hidden">
+          <div className="container mx-auto grid max-w-7xl gap-2 px-4 py-3 text-sm font-medium">
+            {navigationItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={() => setShowMobileMenu(false)}
+                  className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-lg px-3 transition-colors ${isActive ? 'bg-primary/10 text-primary' : 'text-foreground/80 hover:bg-slate-100 hover:text-foreground'}`}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  {item.label}
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </nav>
   );
 }

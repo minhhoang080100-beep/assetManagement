@@ -2,18 +2,20 @@ import { Router } from 'express';
 import Equipment from '../models/Equipment.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
+import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
-import logAudit from '../helpers/logAudit.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   bulkEquipmentSchema,
   createEquipmentSchema,
-  equipmentMaintenanceSchema,
   updateEquipmentSchema,
 } from '../helpers/schemas.js';
 import { canAccessDepartment, departmentScopedQuery, forbid, requireHcth } from '../helpers/accessControl.js';
 import { getDepartmentPrefix } from '../helpers/constants.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
+import { findDuplicateEquipmentCodes, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
+import { equipmentReferenceFilter, unreservedEquipmentFilter } from '../helpers/equipmentWorkflowReservation.js';
+import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 
 const router = Router();
 
@@ -45,21 +47,30 @@ router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema
     const { typeCode = 'TB', ...payload } = req.body;
     const purchaseYear = payload.purchaseYear || new Date().getFullYear();
     const year = String(purchaseYear).slice(-2);
-    const code = payload.code || await generateSequentialCode({
-      key: 'equipment',
-      prefix: `${getDepartmentPrefix(payload.department)}-${typeCode}.${year}`,
-      model: Equipment,
+    const equipment = await withTransactionalAudit(async ({ session, audit }) => {
+      const code = payload.code || await generateSequentialCode({
+        key: 'equipment',
+        prefix: `${getDepartmentPrefix(payload.department)}-${typeCode}.${year}`,
+        model: Equipment,
+        session,
+      });
+      const created = new Equipment({
+        ...payload,
+        code,
+        purchaseYear,
+        status: payload.status || 'Tốt',
+        condition: payload.condition ?? 100,
+      });
+      await created.save({ session });
+      await audit({
+        action: 'TẠO MỚI',
+        entity: 'Thiết bị',
+        entityId: created.code,
+        user: req.user.username,
+        details: `Tạo tài sản: ${created.name}`,
+      });
+      return created;
     });
-
-    const equipment = new Equipment({
-      ...payload,
-      code,
-      purchaseYear,
-      status: payload.status || 'Tốt',
-      condition: payload.condition ?? 100,
-    });
-    await equipment.save();
-    await logAudit('TẠO MỚI', 'Thiết bị', equipment.code, req.user.username, `Tạo tài sản: ${equipment.name}`);
     res.status(201).json(equipment);
   } catch (error) {
     next(error);
@@ -70,18 +81,37 @@ router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema
 router.post('/bulk', authMiddleware, requireHcth, validateBody(bulkEquipmentSchema), async (req, res, next) => {
   try {
     const items = req.body;
-
-    const inserted = await Equipment.insertMany(items, { ordered: false });
-    await logAudit('NHẬP KHO', 'Thiết bị', 'N/A', req.user.username, `Nhập hàng loạt ${inserted.length} thiết bị từ Excel`);
+    const duplicateGroups = findDuplicateEquipmentCodes(items);
+    if (duplicateGroups.length > 0) {
+      return res.status(409).json({
+        message: `File nhập có mã tài sản trùng: ${summarizeCodeConflicts(duplicateGroups).join(', ')}. Chưa ghi dòng nào.`,
+      });
+    }
+    const inserted = await withTransactionalAudit(async ({ session, audit }) => {
+      const codes = items.map((item) => item.code);
+      const existing = await Equipment.find({ code: { $in: codes } })
+        .collation({ locale: 'vi', strength: 2 })
+        .select('code')
+        .session(session)
+        .lean();
+      if (existing.length > 0) {
+        throw Object.assign(new Error(
+          `Mã tài sản đã tồn tại: ${existing.slice(0, 10).map((item) => item.code).join(', ')}. Chưa ghi dòng nào.`,
+        ), { statusCode: 409 });
+      }
+      const created = await Equipment.insertMany(items, { ordered: true, session });
+      await audit({
+        action: 'NHẬP KHO',
+        entity: 'Thiết bị',
+        entityId: 'N/A',
+        user: req.user.username,
+        details: `Nhập hàng loạt ${created.length} thiết bị từ Excel`,
+      });
+      return created;
+    });
     res.status(201).json({ message: `Đã nhập thành công ${inserted.length} thiết bị`, count: inserted.length });
   } catch (error) {
-    // If ordered: false, it will insert what it can and throw error for duplicates
-    if (error.code === 11000) {
-       return res.status(201).json({ 
-         message: `Đã nhập thành công một số thiết bị, bỏ qua các mã trùng lặp.`,
-         details: error.writeErrors?.length || 'N/A'
-       });
-    }
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
   }
 });
@@ -94,15 +124,32 @@ router.delete('/:code', authMiddleware, requireHcth, async (req, res, next) => {
     if (current.status !== 'Thanh lý') {
       return res.status(400).json({ message: 'Chỉ được lưu trữ hồ sơ tài sản sau khi hoàn tất thanh lý.' });
     }
-    const result = await Equipment.findOneAndUpdate(
-      { _id: current._id, status: 'Thanh lý', archivedAt: null },
-      { archivedAt: new Date(), archivedBy: req.user.username, archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ sau thanh lý') },
-      { returnDocument: 'after' },
-    );
-    if (!result) return res.status(404).json({ message: 'Không tìm thấy thiết bị' });
-    await logAudit('LƯU TRỮ', 'Thiết bị', req.params.code, req.user.username, `Lưu trữ hồ sơ tài sản sau thanh lý: ${result.name}`);
+    const result = await withTransactionalAudit(async ({ session, audit }) => {
+      const archived = await Equipment.findOneAndUpdate(
+        {
+          _id: current._id,
+          status: 'Thanh lý',
+          archivedAt: null,
+          ...unreservedEquipmentFilter(),
+        },
+        { archivedAt: new Date(), archivedBy: req.user.username, archiveReason: String(req.query.reason || 'Lưu trữ hồ sơ sau thanh lý') },
+        { returnDocument: 'after', session },
+      );
+      if (!archived) {
+        throw Object.assign(new Error('Không tìm thấy thiết bị hoặc tài sản đang thuộc quy trình khác.'), { statusCode: 409 });
+      }
+      await audit({
+        action: 'LƯU TRỮ',
+        entity: 'Thiết bị',
+        entityId: req.params.code,
+        user: req.user.username,
+        details: `Lưu trữ hồ sơ tài sản sau thanh lý: ${archived.name}`,
+      });
+      return archived;
+    });
     res.json({ message: 'Đã chuyển hồ sơ tài sản vào kho lưu trữ' });
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
   }
 });
@@ -129,11 +176,11 @@ router.put('/:code', authMiddleware, requireHcth, validateBody(updateEquipmentSc
       });
     }
     if (req.body.department && req.body.department !== current.department) {
-      const [activeRepair, activeMaintenance] = await Promise.all([
+      const [activeRepair, activeMaintenance, activeDisposal] = await Promise.all([
         RepairRequest.exists({
           archivedAt: null,
           status: { $in: ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'] },
-          $or: [{ equipmentId: current._id }, { equipmentCode: current.code }],
+          ...equipmentReferenceFilter(current),
         }),
         MaintenancePlan.exists({
           archivedAt: null,
@@ -141,45 +188,62 @@ router.put('/:code', authMiddleware, requireHcth, validateBody(updateEquipmentSc
           items: {
             $elemMatch: {
               status: { $ne: 'Đã thực hiện' },
-              $or: [{ equipmentId: current._id }, { equipmentCode: current.code }],
+              ...equipmentReferenceFilter(current),
             },
           },
         }),
+        DisposalRequest.exists({
+          status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
+          ...equipmentReferenceFilter(current, { idFields: ['equipmentId', 'activeEquipmentId'] }),
+        }),
       ]);
-      if (activeRepair || activeMaintenance) {
+      if (activeRepair || activeMaintenance || activeDisposal) {
         return res.status(409).json({
-          message: 'Không được chuyển đơn vị khi tài sản còn hồ sơ sửa chữa/bảo dưỡng chưa kết thúc.',
+          message: 'Không được chuyển đơn vị khi tài sản còn hồ sơ sửa chữa, bảo dưỡng hoặc thanh lý chưa kết thúc.',
         });
       }
     }
-    const equipment = await Equipment.findOneAndUpdate(
-      { _id: current._id, archivedAt: null, status: current.status },
-      req.body,
-      { returnDocument: 'after', runValidators: true }
-    );
-    if (!equipment) return res.status(409).json({ message: 'Tài sản vừa thay đổi hoặc đã thanh lý; vui lòng tải lại.' });
-    await logAudit('CẬP NHẬT', 'Thiết bị', req.params.code, req.user.username, `Cập nhật thông tin tài sản: ${equipment.name}`);
+    const requiresUnreserved = (req.body.department !== undefined && req.body.department !== current.department)
+      || req.body.status !== undefined;
+    const equipment = await withTransactionalAudit(async ({ session, audit }) => {
+      const updated = await Equipment.findOneAndUpdate(
+        {
+          _id: current._id,
+          archivedAt: null,
+          status: current.status,
+          ...(requiresUnreserved ? unreservedEquipmentFilter() : {}),
+        },
+        req.body,
+        { returnDocument: 'after', runValidators: true, session },
+      );
+      if (!updated) {
+        throw Object.assign(
+          new Error('Tài sản vừa thay đổi, đang thuộc quy trình nghiệp vụ hoặc đã thanh lý; vui lòng tải lại.'),
+          { statusCode: 409 },
+        );
+      }
+      await audit({
+        action: 'CẬP NHẬT',
+        entity: 'Thiết bị',
+        entityId: req.params.code,
+        user: req.user.username,
+        details: `Cập nhật thông tin tài sản: ${updated.name}`,
+      });
+      return updated;
+    });
     res.json(equipment);
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
   }
 });
 
-// POST /api/equipments/:code/maintenance — Ghi nhận bảo dưỡng (BM.05.06)
-router.post('/:code/maintenance', authMiddleware, requireHcth, validateBody(equipmentMaintenanceSchema), async (req, res, next) => {
-  try {
-    const { type, description } = req.body;
-    const equipment = await Equipment.findOneAndUpdate(
-      { code: req.params.code, archivedAt: null, status: { $ne: 'Thanh lý' } },
-      { $push: { history: { date: new Date(), type: type || 'Bảo dưỡng', description } } },
-      { returnDocument: 'after' }
-    );
-    if (!equipment) return res.status(404).json({ message: 'Không tìm thấy thiết bị' });
-    await logAudit('BẢO DƯỠNG', 'Thiết bị', req.params.code, req.user.username, `Ghi nhận bảo dưỡng: ${description}`);
-    res.json(equipment);
-  } catch (error) {
-    next(error);
-  }
+// Retained only to fail old clients explicitly. Maintenance history must be
+// produced by the approved plan -> notice -> acceptance workflow.
+router.post('/:code/maintenance', authMiddleware, requireHcth, (req, res) => {
+  return res.status(410).json({
+    message: 'Không còn cho phép ghi bảo dưỡng trực tiếp. Hãy hoàn tất trong quy trình Kế hoạch bảo dưỡng và nghiệm thu.',
+  });
 });
 
 export default router;

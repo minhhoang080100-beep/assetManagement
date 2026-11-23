@@ -30,6 +30,12 @@ const maintenanceItemSchema = new mongoose.Schema({
   historyUpdatedWithinSla: { type: Boolean },
 });
 
+const rejectionTraceSchema = new mongoose.Schema({
+  reason: { type: String, required: true, trim: true },
+  rejectedBy: { type: String, required: true, trim: true },
+  rejectedDate: { type: Date, required: true },
+}, { _id: false });
+
 const maintenancePlanSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
   period: { type: String, trim: true },
@@ -45,6 +51,9 @@ const maintenancePlanSchema = new mongoose.Schema({
   approvedBy: { type: String, trim: true },
   approvedDate: { type: Date },
   rejectionReason: { type: String, trim: true },
+  rejectedBy: { type: String, trim: true },
+  rejectedDate: { type: Date },
+  rejectionHistory: [rejectionTraceSchema],
   notification: {
     noticeDate: { type: Date },
     attachment: { type: String, trim: true },

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { ShoppingCart, X, Printer, Paperclip, FileCheck2, AlertCircle, CalendarClock } from 'lucide-react';
+import { ShoppingCart, X, Printer, FileCheck2, AlertCircle, CalendarClock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useReactToPrint } from 'react-to-print';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -16,6 +16,9 @@ import type { AuthUser, Procurement, ProcurementHandover, ProcurementItem, Procu
 import { writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../lib/procurementTimeline';
+import { formatVietnamDateInput } from '../lib/storedDate';
+import QueryErrorState from '../components/QueryErrorState';
+import AttachmentLink from '../components/AttachmentLink';
 
 const procFormSchema = z.object({
   title: z.string().min(1, 'Vui lòng nhập tiêu đề phiếu đề nghị'),
@@ -135,6 +138,7 @@ export default function ProcurementRequest() {
     { supplier: '', price: 0, attachment: '' },
   ]);
   const [planningErrors, setPlanningErrors] = useState<string[]>([]);
+  const [planningUploadCount, setPlanningUploadCount] = useState(0);
   const [currentYear] = useState(() => new Date().getFullYear());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [procurementType, setProcurementType] = useState<'Định kỳ' | 'Đột xuất'>('Đột xuất');
@@ -164,7 +168,7 @@ export default function ProcurementRequest() {
   const [noticeTitle, setNoticeTitle] = useState(`Thông báo đăng ký nhu cầu mua sắm năm ${currentYear}`);
   const [noticeContent, setNoticeContent] = useState('Các phòng/đơn vị rà soát hiện trạng và gửi BM.HCTH.05.01 trước ngày 30/01.');
   const [noticeAttachment, setNoticeAttachment] = useState('');
-  const [noticeIssueDate, setNoticeIssueDate] = useState(new Date().toISOString().slice(0, 10));
+  const [noticeIssueDate, setNoticeIssueDate] = useState(() => formatVietnamDateInput());
   const [noticeLateReason, setNoticeLateReason] = useState('');
   const [noticeUploading, setNoticeUploading] = useState(false);
   const [extensionNotice, setExtensionNotice] = useState<ProcurementNotice | null>(null);
@@ -205,21 +209,24 @@ export default function ProcurementRequest() {
     documentTitle: 'Bien_Ban_Nghiem_Thu_Ban_Giao_BM_05_03',
   });
 
-  const { data: procurements = [], isLoading } = useQuery({
+  const procurementQuery = useQuery({
     queryKey: ['procurements'],
     queryFn: () => api.get<Procurement[]>('/api/procurements')
   });
+  const { data: procurements = [], isLoading } = procurementQuery;
 
-  const { data: procurementNotices = [] } = useQuery({
+  const noticeQuery = useQuery({
     queryKey: ['procurement-notices'],
     queryFn: () => api.get<ProcurementNotice[]>('/api/procurement-notices'),
   });
+  const { data: procurementNotices = [] } = noticeQuery;
 
-  const { data: procurementPlans = [] } = useQuery({
+  const planQuery = useQuery({
     queryKey: ['procurement-plans'],
     queryFn: () => api.get<ProcurementPlan[]>('/api/procurement-plans'),
     enabled: isHcth || isApproverRole(user.role),
   });
+  const { data: procurementPlans = [] } = planQuery;
 
   const addItemRow = () => {
     setFormItems([...formItems, { name: '', unit: 'Cái', quantity: 1, specs: '', estimatedPrice: 0 }]);
@@ -549,6 +556,7 @@ export default function ProcurementRequest() {
     setContractNumber(proc.contractNumber || '');
     setContractAttachment(proc.contractAttachment || '');
     setPlanningErrors([]);
+    setPlanningUploadCount(0);
     setQuotations(proc.quotations?.length ? proc.quotations : [
       { supplier: '', price: 0, attachment: '' },
       { supplier: '', price: 0, attachment: '' },
@@ -558,6 +566,10 @@ export default function ProcurementRequest() {
 
   const submitPlanning = () => {
     if (!planningProc) return;
+    if (planningUploadCount > 0) {
+      setPlanningErrors(['Chờ tất cả tệp báo giá/hợp đồng tải xong trước khi lưu.']);
+      return;
+    }
     const cleanQuotes = quotations
       .map((quote) => ({ ...quote, supplier: quote.supplier.trim() }))
       .filter((quote) => quote.supplier || quote.price > 0 || quote.attachment);
@@ -628,7 +640,7 @@ export default function ProcurementRequest() {
       usageGuidanceConfirmed: false,
       receiverCommitmentConfirmed: false,
       acceptanceNote: 'Thiết bị đã được kiểm tra đủ số lượng, đúng chủng loại và vận hành bình thường.',
-      handoverDate: new Date().toISOString().slice(0, 10),
+      handoverDate: formatVietnamDateInput(),
       handoverAttachment: '',
       itemAcceptances: proc.items.map((item) => ({
         itemId: item._id || '',
@@ -756,10 +768,28 @@ export default function ProcurementRequest() {
     await writeWorkbook(
       'De_Nghi_Mua_Sam',
       dataToExport,
-      `Danh_sach_mua_sam_${new Date().toISOString().split('T')[0]}.xlsx`,
+      `Danh_sach_mua_sam_${formatVietnamDateInput()}.xlsx`,
       [15, 35, 25, 30, 15, 20, 20, 15]
     );
   };
+
+  if (procurementQuery.isError || noticeQuery.isError || planQuery.isError) {
+    return (
+      <QueryErrorState
+        message="Không thể tải đủ phiếu, thông báo và kế hoạch mua sắm. Dữ liệu trống không được dùng thay cho lỗi tải."
+        onRetry={() => {
+          const retries: Promise<unknown>[] = [procurementQuery.refetch(), noticeQuery.refetch()];
+          if (isHcth || isApproverRole(user.role)) retries.push(planQuery.refetch());
+          void Promise.all(retries);
+        }}
+        isRetrying={procurementQuery.isFetching || noticeQuery.isFetching || planQuery.isFetching}
+      />
+    );
+  }
+
+  if (procurementQuery.isLoading || noticeQuery.isLoading || planQuery.isLoading) {
+    return <div role="status" aria-live="polite" className="p-8 text-center text-muted-foreground">Đang tải đầy đủ phiếu, thông báo và kế hoạch mua sắm...</div>;
+  }
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
@@ -768,7 +798,7 @@ export default function ProcurementRequest() {
             <h1 className="text-3xl font-bold tracking-tight">Đề nghị Mua sắm</h1>
             <p className="text-muted-foreground mt-1">Lập danh sách nhu cầu, tổng hợp kế hoạch mua sắm thiết bị.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <button
               onClick={exportToExcel}
               className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2"
@@ -795,19 +825,22 @@ export default function ProcurementRequest() {
           <div className="flex items-center gap-2 text-sm font-semibold"><CalendarClock className="w-4 h-4" /> Thông báo nhu cầu</div>
           <p className="text-xs mt-1">Hạn {formatDateObj(effectiveNoticeDeadline)} • {currentNotice?.status || 'Chưa lập'}</p>
           {currentNotice?.issuedAt && <p className="text-xs mt-1">Đã ban hành {formatDate(currentNotice.documentIssueDate || currentNotice.issuedAt)} bởi {currentNotice.issuedBy}</p>}
-          {isHcth && !currentNotice && <button onClick={openCreateNotice} className="mt-2 text-xs font-medium underline">Lập thông báo</button>}
-          {isHcth && currentNotice?.status === 'Nháp' && <div className="mt-2 space-y-2"><button onClick={() => openEditNotice(currentNotice)} className="text-xs font-medium underline">Sửa dự thảo</button><label htmlFor="notice-issue-date" className="block text-xs font-medium">Ngày ban hành</label><input id="notice-issue-date" type="date" value={noticeIssueDate} onChange={e => setNoticeIssueDate(e.target.value)} className="w-full border rounded px-2 py-1 text-xs" />{(nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime()) && <label className="block text-xs font-medium">Lý do ban hành muộn *<textarea value={noticeLateReason} onChange={e => setNoticeLateReason(e.target.value)} className="w-full border rounded px-2 py-1 text-xs mt-1" /></label>}<button onClick={() => { const late = nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime(); if (late && !noticeLateReason.trim()) return toast.error('Nhập lý do ban hành muộn.'); issueNoticeMutation.mutate({ id: currentNotice._id, issueDate: new Date(noticeIssueDate).toISOString(), lateReason: late ? noticeLateReason.trim() : undefined }); }} disabled={issueNoticeMutation.isPending} className="text-xs font-medium underline disabled:opacity-50">{issueNoticeMutation.isPending ? 'Đang ban hành...' : 'Ban hành thông báo'}</button></div>}
-          {isHcth && currentNotice?.status === 'Đã ban hành' && <div className="mt-2 flex flex-wrap gap-2"><button onClick={() => openNoticeExtension(currentNotice, 'REQUEST')} className="text-xs font-medium underline">Gia hạn nhận phiếu</button><button onClick={() => openNoticeExtension(currentNotice, 'PLAN')} className="text-xs font-medium underline">Gia hạn trình kế hoạch</button></div>}
+          <AttachmentLink path={currentNotice?.attachment} label="Thông báo" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" />
+          {isHcth && !currentNotice && <button onClick={openCreateNotice} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || issueNoticeMutation.isPending || extendNoticeMutation.isPending} className="mt-2 text-xs font-medium underline disabled:cursor-not-allowed disabled:opacity-50">Lập thông báo</button>}
+          {isHcth && currentNotice?.status === 'Nháp' && <div className="mt-2 space-y-2"><button onClick={() => openEditNotice(currentNotice)} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || issueNoticeMutation.isPending} className="text-xs font-medium underline disabled:cursor-not-allowed disabled:opacity-50">Sửa dự thảo</button><label htmlFor="notice-issue-date" className="block text-xs font-medium">Ngày ban hành</label><input id="notice-issue-date" type="date" value={noticeIssueDate} onChange={e => setNoticeIssueDate(e.target.value)} className="w-full border rounded px-2 py-1 text-xs" />{(nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime()) && <label className="block text-xs font-medium">Lý do ban hành muộn *<textarea value={noticeLateReason} onChange={e => setNoticeLateReason(e.target.value)} className="w-full border rounded px-2 py-1 text-xs mt-1" /></label>}<button onClick={() => { const late = nowMs > effectiveNoticeDeadline.getTime() || new Date(noticeIssueDate).getTime() > effectiveNoticeDeadline.getTime(); if (late && !noticeLateReason.trim()) return toast.error('Nhập lý do ban hành muộn.'); issueNoticeMutation.mutate({ id: currentNotice._id, issueDate: new Date(noticeIssueDate).toISOString(), lateReason: late ? noticeLateReason.trim() : undefined }); }} disabled={issueNoticeMutation.isPending || createNoticeMutation.isPending || editNoticeMutation.isPending} className="text-xs font-medium underline disabled:cursor-not-allowed disabled:opacity-50">{issueNoticeMutation.isPending ? 'Đang ban hành...' : 'Ban hành thông báo'}</button></div>}
+          {isHcth && currentNotice?.status === 'Đã ban hành' && <div className="mt-2 flex flex-wrap gap-2"><button onClick={() => openNoticeExtension(currentNotice, 'REQUEST')} disabled={extendNoticeMutation.isPending} className="text-xs font-medium underline disabled:cursor-not-allowed disabled:opacity-50">Gia hạn nhận phiếu</button><button onClick={() => openNoticeExtension(currentNotice, 'PLAN')} disabled={extendNoticeMutation.isPending} className="text-xs font-medium underline disabled:cursor-not-allowed disabled:opacity-50">Gia hạn trình kế hoạch</button></div>}
         </div>
         <div className={`border rounded-lg p-4 ${getDeadlineStyle(effectiveRequestDeadline, annualRequests.length > 0 && annualWaiting === 0)}`}>
           <div className="text-sm font-semibold">ĐVSD gửi BM.05.01</div>
           <p className="text-xs mt-1">Hạn {formatDateObj(effectiveRequestDeadline)} • {annualRequests.length} phiếu năm {currentYear}</p>
           {currentNotice?.requestExtension && <p className="text-xs mt-1">Gia hạn: {currentNotice.requestExtension.reason}</p>}
+          <AttachmentLink path={currentNotice?.requestExtension?.attachment} label="Văn bản gia hạn" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" />
         </div>
         <div className={`border rounded-lg p-4 ${getDeadlineStyle(effectivePlanDeadline, annualApprovedPlans > 0)}`}>
           <div className="text-sm font-semibold">HCTH trình BM.05.02</div>
           <p className="text-xs mt-1">Hạn {formatDateObj(effectivePlanDeadline)} • {annualPlanned} phiếu chờ tổng hợp</p>
           {currentNotice?.planExtension && <p className="text-xs mt-1">Gia hạn: {currentNotice.planExtension.reason}</p>}
+          <AttachmentLink path={currentNotice?.planExtension?.attachment} label="Văn bản gia hạn" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" />
         </div>
         <div className="border rounded-lg p-4 bg-white">
           <div className="text-sm font-semibold text-slate-800">Kế hoạch năm {currentYear}</div>
@@ -817,7 +850,7 @@ export default function ProcurementRequest() {
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
          {/* Procurement Tickets */}
-         <div className="col-span-2 space-y-4">
+         <div className="md:col-span-2 space-y-4">
             <h2 className="text-xl font-semibold">Danh sách Phiếu yêu cầu (BM.05.01)</h2>
 
             {isLoading ? (
@@ -857,20 +890,28 @@ export default function ProcurementRequest() {
                     ))}
                   </div>
                 )}
+                <div className="flex flex-wrap gap-1 rounded-md bg-slate-50 p-1">
+                  <AttachmentLink path={proc.attachment} label="Phiếu đề nghị" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
+                  {(proc.quotations || []).map((quotation, index) => (
+                    <AttachmentLink key={`${quotation.supplier}-${index}`} path={quotation.attachment} label={`Báo giá ${index + 1}`} className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
+                  ))}
+                  <AttachmentLink path={proc.contractAttachment} label="Hợp đồng" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
+                  <AttachmentLink path={proc.handover?.handoverAttachment} label="Biên bản bàn giao" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60" />
+                </div>
                 <div className="flex justify-between items-center gap-2 flex-wrap">
                   {/* Approval workflow buttons */}
                   <div className="flex gap-1.5 flex-wrap">
                     {isHcth && proc.status === 'Chờ duyệt' && (
-                      <button onClick={() => openPlanning(proc)} className="text-xs font-medium bg-cyan-100 text-cyan-700 hover:bg-cyan-200 px-2.5 py-1.5 rounded-md transition-colors">
+                      <button onClick={() => openPlanning(proc)} disabled={updateStatusMutation.isPending || importMutation.isPending} className="text-xs font-medium bg-cyan-100 text-cyan-700 hover:bg-cyan-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                         + Lập Kế hoạch
                       </button>
                     )}
                     {canApprove && proc.procurementType !== 'Định kỳ' && !proc.procurementPlanId && proc.status === 'Đã lập kế hoạch' && (
                       <>
-                        <button onClick={() => handleUpdateStatus(proc, 'TGĐ phê duyệt')} className="text-xs font-medium bg-blue-100 text-blue-700 hover:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button onClick={() => handleUpdateStatus(proc, 'TGĐ phê duyệt')} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-blue-100 text-blue-700 hover:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                           ✓ Phê duyệt
                         </button>
-                        <button onClick={() => { setRejectingProcurement(proc); setProcurementRejectionReason(''); setProcurementRejectionError(''); }} className="text-xs font-medium bg-red-100 text-red-700 hover:bg-red-200 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button onClick={() => { setRejectingProcurement(proc); setProcurementRejectionReason(''); setProcurementRejectionError(''); }} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-red-100 text-red-700 hover:bg-red-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                           ✕ Từ chối
                         </button>
                       </>
@@ -880,17 +921,17 @@ export default function ProcurementRequest() {
                       && !proc.procurementPlanId
                       && proc.department === user.department
                       && ['USER', 'MANAGER', 'HCTH'].includes(user.role) && (
-                      <button onClick={() => openReviseProcurement(proc)} className="text-xs font-medium bg-amber-100 text-amber-800 hover:bg-amber-200 px-2.5 py-1.5 rounded-md transition-colors">
+                      <button onClick={() => openReviseProcurement(proc)} disabled={reviseMutation.isPending || updateStatusMutation.isPending} className="text-xs font-medium bg-amber-100 text-amber-800 hover:bg-amber-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                         Điều chỉnh &amp; gửi lại
                       </button>
                     )}
                     {isHcth && proc.status === 'TGĐ phê duyệt' && (
-                      <button onClick={() => handleUpdateStatus(proc, 'Đang thực hiện')} className="text-xs font-medium bg-orange-100 text-orange-700 hover:bg-orange-200 px-2.5 py-1.5 rounded-md transition-colors">
+                      <button onClick={() => handleUpdateStatus(proc, 'Đang thực hiện')} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-orange-100 text-orange-700 hover:bg-orange-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                         → Tiến hành Mua sắm
                       </button>
                     )}
                     {isHcth && proc.status === 'Đang thực hiện' && (
-                      <button onClick={() => handleUpdateStatus(proc, 'Hoàn tất')} className="text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1.5 rounded-md transition-colors">
+                      <button onClick={() => handleUpdateStatus(proc, 'Hoàn tất')} disabled={updateStatusMutation.isPending} className="text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50">
                         → Hoàn tất mua sắm
                       </button>
                     )}
@@ -901,11 +942,6 @@ export default function ProcurementRequest() {
                       )}
                     </div>
                   <div className="flex gap-1">
-                    {proc.attachment && (
-                      <a href={`${api.getBaseUrl()}${proc.attachment}`} target="_blank" rel="noopener noreferrer" className="text-slate-600 hover:bg-slate-50 p-2 rounded-md transition-colors" title="Xem tài liệu đính kèm">
-                        <Paperclip className="w-4 h-4" />
-                      </a>
-                    )}
                     <button onClick={() => { setSelectedProc(proc); setTimeout(() => handlePrint(), 100); }} className="text-blue-600 hover:bg-blue-50 p-2 rounded-md transition-colors" title="In / Xuất PDF Phiếu này">
                       <Printer className="w-4 h-4" />
                     </button>
@@ -962,7 +998,8 @@ export default function ProcurementRequest() {
                           note: planNote, budgetSource: planBudgetSource.trim(), reviewBasis: planReviewBasis.trim(), sourceProcurements,
                         });
                      }}
-                     className="w-full bg-purple-600 text-white rounded-md py-2 text-sm font-medium hover:bg-purple-700"
+                     disabled={createPlanMutation.isPending}
+                     className="w-full bg-purple-600 text-white rounded-md py-2 text-sm font-medium hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-50"
                    >
                      Lập BM.05.02 từ phiếu đã thẩm định
                    </button>
@@ -984,7 +1021,7 @@ export default function ProcurementRequest() {
                          {plan.planningDeadline ? ` • Hạn trình ${formatDate(plan.planningDeadline)}` : ''}
                        </p>
                         <p className="text-xs text-muted-foreground">Nguồn kinh phí: {plan.budgetSource || 'Chưa khai báo'}</p>
-                        {plan.rejectionReason && <p className="text-xs text-red-700">Lý do từ chối: {plan.rejectionReason}</p>}
+                        {plan.rejectionReason && <div className="text-xs text-red-700"><p>Lý do từ chối: {plan.rejectionReason}</p>{(plan.rejectedBy || plan.rejectedDate) && <p className="opacity-80">{plan.rejectedBy ? `Người từ chối: ${plan.rejectedBy}` : ''}{plan.rejectedDate ? ` • ${formatDate(plan.rejectedDate)}` : ''}</p>}</div>}
                        <div className="flex gap-1">
                          <button
                            onClick={() => { setSelectedPlan(plan); setTimeout(() => handlePrintPlan(), 100); }}
@@ -993,16 +1030,16 @@ export default function ProcurementRequest() {
                            In BM.05.02
                          </button>
                          {isHcth && plan.status === 'Đang lập' && (
-                            <><button onClick={() => openEditProcurementPlan(plan)} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1">Sửa nội dung</button><button onClick={() => submitPlanForApproval(plan)} className="text-xs bg-yellow-100 text-yellow-700 rounded px-2 py-1">Trình duyệt</button></>
+                            <><button onClick={() => openEditProcurementPlan(plan)} disabled={editPlanMutation.isPending || planStatusMutation.isPending} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">Sửa nội dung</button><button onClick={() => submitPlanForApproval(plan)} disabled={planStatusMutation.isPending || editPlanMutation.isPending} className="text-xs bg-yellow-100 text-yellow-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">{planStatusMutation.isPending ? 'Đang xử lý...' : 'Trình duyệt'}</button></>
                          )}
                          {canApprove && plan.status === 'Chờ duyệt' && (
                            <>
-                             <button onClick={() => planStatusMutation.mutate({ id: plan._id, status: 'TGĐ phê duyệt' })} className="text-xs bg-blue-100 text-blue-700 rounded px-2 py-1">Duyệt</button>
-                              <button onClick={() => { setRejectingPlan(plan); setPlanRejectionReason(''); }} className="text-xs bg-red-100 text-red-700 rounded px-2 py-1">Từ chối</button>
+                             <button onClick={() => planStatusMutation.mutate({ id: plan._id, status: 'TGĐ phê duyệt' })} disabled={planStatusMutation.isPending} className="text-xs bg-blue-100 text-blue-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">{planStatusMutation.isPending ? 'Đang xử lý...' : 'Duyệt'}</button>
+                              <button onClick={() => { setRejectingPlan(plan); setPlanRejectionReason(''); }} disabled={planStatusMutation.isPending} className="text-xs bg-red-100 text-red-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">Từ chối</button>
                            </>
                          )}
                          {isHcth && plan.status === 'Từ chối' && (
-                           <button onClick={() => openEditProcurementPlan(plan)} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1">Điều chỉnh theo ý kiến</button>
+                           <button onClick={() => openEditProcurementPlan(plan)} disabled={editPlanMutation.isPending || planStatusMutation.isPending} className="text-xs bg-slate-100 text-slate-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">Điều chỉnh theo ý kiến</button>
                          )}
                        </div>
                     </div>
@@ -1017,11 +1054,11 @@ export default function ProcurementRequest() {
       </div>
 
       {planningProc && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="planning-dialog-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
-              <h2 className="text-xl font-bold flex items-center gap-2"><FileCheck2 className="w-5 h-5 text-cyan-600" /> Thẩm định & lập kế hoạch</h2>
-              <button onClick={() => setPlanningProc(null)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
+              <h2 id="planning-dialog-title" className="text-xl font-bold flex items-center gap-2"><FileCheck2 className="w-5 h-5 text-cyan-600" aria-hidden="true" /> Thẩm định & lập kế hoạch</h2>
+              <button type="button" aria-label="Đóng thẩm định" onClick={() => setPlanningProc(null)} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 min-w-11 p-2 hover:bg-slate-100 rounded disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" aria-hidden="true" /></button>
             </div>
             <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
                    {Object.keys(errors).length > 0 && (
@@ -1059,14 +1096,17 @@ export default function ProcurementRequest() {
                     <input type="file" accept=".pdf,image/*" onChange={async e => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      setPlanningUploadCount((count) => count + 1);
                       try {
                         const url = await uploadWorkflowFile(file);
                         setQuotations(qs => qs.map((q, i) => i === index ? { ...q, attachment: url } : q));
                         toast.success('Đã tải báo giá');
                       } catch (err) {
                         toast.error(getErrorMessage(err, 'Lỗi tải báo giá'));
+                      } finally {
+                        setPlanningUploadCount((count) => Math.max(0, count - 1));
                       }
-                    }} id={`quote-file-${index}`} className="w-full text-xs" />
+                    }} disabled={planningUploadCount > 0 || updateStatusMutation.isPending} id={`quote-file-${index}`} className="w-full text-xs disabled:opacity-50" />
                     {quote.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
                   </fieldset>
                 ))}
@@ -1084,19 +1124,23 @@ export default function ProcurementRequest() {
                 <input type="file" accept=".pdf,image/*" onChange={async e => {
                   const file = e.target.files?.[0];
                   if (!file) return;
+                  setPlanningUploadCount((count) => count + 1);
                   try {
                     setContractAttachment(await uploadWorkflowFile(file));
                     toast.success('Đã tải hợp đồng');
                   } catch (err) {
                     toast.error(getErrorMessage(err, 'Lỗi tải hợp đồng'));
+                  } finally {
+                    setPlanningUploadCount((count) => Math.max(0, count - 1));
                   }
-                }} id="contract-file" className="text-sm" />
+                }} disabled={planningUploadCount > 0 || updateStatusMutation.isPending} id="contract-file" className="text-sm disabled:opacity-50" />
                 {contractAttachment && <p className="text-xs text-green-600">Đã đính kèm hợp đồng.</p>}
               </div>}
+              {planningUploadCount > 0 && <p role="status" aria-live="polite" className="text-sm text-blue-700">Đang tải chứng từ; chưa thể đóng hoặc lưu biểu mẫu...</p>}
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-              <button onClick={() => setPlanningProc(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-              <button onClick={submitPlanning} disabled={updateStatusMutation.isPending} className="px-4 py-2 text-sm bg-cyan-600 text-white rounded-md disabled:opacity-50">{updateStatusMutation.isPending ? 'Đang lưu...' : 'Lưu & chuyển Đã lập kế hoạch'}</button>
+              <button onClick={() => setPlanningProc(null)} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+              <button onClick={submitPlanning} disabled={updateStatusMutation.isPending || planningUploadCount > 0} className="min-h-11 px-4 py-2 text-sm bg-cyan-600 text-white rounded-md disabled:opacity-50">{planningUploadCount > 0 ? 'Đang tải tệp...' : updateStatusMutation.isPending ? 'Đang lưu...' : 'Lưu & chuyển Đã lập kế hoạch'}</button>
             </div>
           </div>
         </div>
@@ -1104,11 +1148,11 @@ export default function ProcurementRequest() {
 
       {/* Modal Tạo Phiếu Đề nghị */}
       {isModalOpen && (
-          <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="procurement-form-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
              <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
                 <div className="p-6 border-b flex justify-between items-center">
-                   <h2 className="text-xl font-bold flex items-center gap-2"><ShoppingCart className="text-purple-600 w-5 h-5"/> {revisingProcurement ? 'Điều chỉnh & gửi lại Phiếu BM.05.01' : 'Tạo Phiếu Đề nghị Mua sắm (BM.05.01)'}</h2>
-                   <button type="button" onClick={closeProcurementForm} aria-label="Đóng biểu mẫu" className="text-muted-foreground hover:bg-slate-100 p-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"><X className="w-5 h-5"/></button>
+                   <h2 id="procurement-form-title" className="text-xl font-bold flex items-center gap-2"><ShoppingCart className="text-purple-600 w-5 h-5" aria-hidden="true"/> {revisingProcurement ? 'Điều chỉnh & gửi lại Phiếu BM.05.01' : 'Tạo Phiếu Đề nghị Mua sắm (BM.05.01)'}</h2>
+                   <button type="button" onClick={closeProcurementForm} disabled={isUploading || addMutation.isPending || reviseMutation.isPending} aria-label="Đóng biểu mẫu" className="min-h-11 min-w-11 text-muted-foreground hover:bg-slate-100 p-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" aria-hidden="true"/></button>
                 </div>
                 <form onSubmit={handleFormSubmit(onSubmitProc)}>
                 <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
@@ -1145,7 +1189,7 @@ export default function ProcurementRequest() {
                          <input type="number" min={2020} max={2100} value={targetYear} onChange={e => setTargetYear(normalizeProcurementYear(e.target.value))} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" />
                       </div>
                    </div> : <div className="rounded-md border bg-slate-50 px-3 py-2 text-sm"><span className="font-medium">Loại đề nghị:</span> Đột xuất • gửi lại qua đúng luồng thẩm định</div>}
-                    <div className="grid grid-cols-2 gap-4">
+                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                        <div className="space-y-2">
                           <label className="text-sm font-medium">Phòng/Đơn vị</label>
                           <input type="text" value={user.department} disabled className="flex h-10 w-full rounded-md border border-input bg-slate-100 px-3 py-2 text-sm text-muted-foreground" />
@@ -1212,7 +1256,7 @@ export default function ProcurementRequest() {
                    </div>
                 </div>
                 <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                   <button type="button" onClick={closeProcurementForm} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500">Hủy</button>
+                    <button type="button" onClick={closeProcurementForm} disabled={isUploading || addMutation.isPending || reviseMutation.isPending} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
                    <button type="submit" disabled={formSubmitting || addMutation.isPending || reviseMutation.isPending || isUploading} className="min-h-11 px-4 py-2 text-sm bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500">
                       {formSubmitting || addMutation.isPending || reviseMutation.isPending ? 'Đang gửi...' : revisingProcurement ? 'Lưu thay đổi & gửi lại' : 'Gửi HCTH thẩm định'}
                    </button>
@@ -1227,7 +1271,7 @@ export default function ProcurementRequest() {
           <div className="bg-card w-full max-w-4xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
               <div><h2 className="text-xl font-bold">Nghiệm thu, bàn giao & nhập kho</h2><p className="text-sm text-muted-foreground">BM.HCTH.05.03 — chỉ nhập kho sau khi đủ biên bản đã ký.</p></div>
-              <button onClick={() => setHandoverProc(null)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
+              <button onClick={() => setHandoverProc(null)} disabled={importMutation.isPending || handoverUploading} className="p-1 hover:bg-slate-100 rounded disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-6 space-y-5 max-h-[72vh] overflow-auto">
               <div className="rounded-md bg-slate-50 border p-3 text-sm">
@@ -1274,13 +1318,13 @@ export default function ProcurementRequest() {
               <div className="space-y-1"><label htmlFor="acceptance-note" className="text-sm font-medium">Kết luận nghiệm thu *</label><textarea id="acceptance-note" value={handoverDraft.acceptanceNote || ''} onChange={e => setHandoverDraft({ ...handoverDraft, acceptanceNote: e.target.value })} className="w-full border rounded px-3 py-2 text-sm min-h-20" /></div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1"><label htmlFor="handover-date" className="text-sm font-medium">Ngày bàn giao *</label><input id="handover-date" type="date" value={handoverDraft.handoverDate?.slice(0, 10) || ''} onChange={e => setHandoverDraft({ ...handoverDraft, handoverDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
-                <div className="space-y-1"><label htmlFor="signed-handover-file" className="text-sm font-medium">Biên bản BM.05.03 đã ký *</label><input id="signed-handover-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setHandoverUploading(true); try { const url = await uploadWorkflowFile(file); setHandoverDraft({ ...handoverDraft, handoverAttachment: url }); toast.success('Đã tải biên bản bàn giao'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setHandoverUploading(false); } }} className="w-full text-sm" />{handoverDraft.handoverAttachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
+                <div className="space-y-1"><label htmlFor="signed-handover-file" className="text-sm font-medium">Biên bản BM.05.03 đã ký *</label><input id="signed-handover-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setHandoverUploading(true); try { const url = await uploadWorkflowFile(file); setHandoverDraft((current) => ({ ...current, handoverAttachment: url })); toast.success('Đã tải biên bản bàn giao'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setHandoverUploading(false); } }} className="w-full text-sm" />{handoverDraft.handoverAttachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
               </div>
               <label className="flex items-start gap-2 rounded-md border p-3 text-sm"><input type="checkbox" checked={Boolean(handoverDraft.usageGuidanceConfirmed)} onChange={e => setHandoverDraft({ ...handoverDraft, usageGuidanceConfirmed: e.target.checked })} className="mt-1" /> <span>Bên nhận xác nhận đã được hướng dẫn vận hành, sử dụng an toàn.</span></label>
               <label className="flex items-start gap-2 rounded-md border p-3 text-sm"><input type="checkbox" checked={Boolean(handoverDraft.receiverCommitmentConfirmed)} onChange={e => setHandoverDraft({ ...handoverDraft, receiverCommitmentConfirmed: e.target.checked })} className="mt-1" /> <span>Bên nhận cam kết sử dụng đúng mục đích, không tự ý tháo dỡ/sửa chữa và chịu trách nhiệm bảo quản.</span></label>
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-              <button onClick={() => setHandoverProc(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
+              <button onClick={() => setHandoverProc(null)} disabled={importMutation.isPending || handoverUploading} className="px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
               <button onClick={submitHandover} disabled={importMutation.isPending || handoverUploading} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md disabled:opacity-50">
                 {importMutation.isPending || handoverUploading ? 'Đang xử lý...' : 'Xác nhận & nhập kho'}
               </button>
@@ -1294,7 +1338,7 @@ export default function ProcurementRequest() {
           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-start gap-4">
               <div><h2 className="text-lg font-bold">Điều chỉnh kế hoạch mua sắm</h2>{editingProcurementPlan.rejectionReason && <p className="text-sm text-red-700 mt-1">Ý kiến trả lại: {editingProcurementPlan.rejectionReason}</p>}</div>
-              <button onClick={() => setEditingProcurementPlan(null)} aria-label="Đóng"><X className="w-5 h-5" /></button>
+              <button onClick={() => setEditingProcurementPlan(null)} disabled={editPlanMutation.isPending} aria-label="Đóng" className="disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
               {editPlanErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><p className="font-medium">Vui lòng kiểm tra:</p><ul className="list-disc pl-5">{editPlanErrors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
@@ -1315,7 +1359,7 @@ export default function ProcurementRequest() {
                 ))}
               </fieldset>
             </div>
-            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setEditingProcurementPlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={submitEditProcurementPlan} disabled={editPlanMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{editPlanMutation.isPending ? 'Đang lưu...' : 'Lưu điều chỉnh'}</button></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setEditingProcurementPlan(null)} disabled={editPlanMutation.isPending} className="px-4 py-2 text-sm border rounded disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={submitEditProcurementPlan} disabled={editPlanMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{editPlanMutation.isPending ? 'Đang lưu...' : 'Lưu điều chỉnh'}</button></div>
           </div>
         </div>
       )}
@@ -1328,7 +1372,7 @@ export default function ProcurementRequest() {
                 <h2 id="procurement-rejection-title" className="text-lg font-bold">Từ chối phiếu mua sắm</h2>
                 <p className="mt-1 text-sm text-muted-foreground">{rejectingProcurement.title}</p>
               </div>
-              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} aria-label="Đóng" className="p-2 rounded hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} disabled={updateStatusMutation.isPending} aria-label="Đóng" className="p-2 rounded hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-6 space-y-2">
               <label htmlFor="procurement-rejection-reason" className="text-sm font-medium">Lý do và yêu cầu điều chỉnh <span className="text-red-500">*</span></label>
@@ -1348,7 +1392,7 @@ export default function ProcurementRequest() {
                 : <p id="procurement-rejection-help" className="text-xs text-muted-foreground">Nội dung này sẽ hiển thị cho đơn vị lập phiếu để điều chỉnh và gửi lại.</p>}
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">Hủy</button>
+              <button type="button" onClick={() => { setRejectingProcurement(null); setProcurementRejectionError(''); }} disabled={updateStatusMutation.isPending} className="min-h-11 px-4 py-2 text-sm border rounded-md hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
               <button type="button" onClick={submitProcurementRejection} disabled={updateStatusMutation.isPending} className="min-h-11 px-4 py-2 text-sm bg-red-600 text-white rounded-md hover:bg-red-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
                 {updateStatusMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}
               </button>
@@ -1360,9 +1404,9 @@ export default function ProcurementRequest() {
       {rejectingPlan && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden">
-            <div className="p-6 border-b flex justify-between items-center"><h2 className="text-lg font-bold">Từ chối kế hoạch mua sắm</h2><button onClick={() => setRejectingPlan(null)} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 border-b flex justify-between items-center"><h2 className="text-lg font-bold">Từ chối kế hoạch mua sắm</h2><button onClick={() => setRejectingPlan(null)} disabled={planStatusMutation.isPending} aria-label="Đóng" className="disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button></div>
             <div className="p-6 space-y-2"><label htmlFor="proc-plan-rejection" className="text-sm font-medium">Lý do và yêu cầu điều chỉnh <span className="text-red-500">*</span></label><textarea id="proc-plan-rejection" value={planRejectionReason} onChange={e => setPlanRejectionReason(e.target.value)} className="w-full min-h-24 border rounded px-3 py-2 text-sm" /></div>
-            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setRejectingPlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => planRejectionReason.trim() ? planStatusMutation.mutate({ id: rejectingPlan._id, status: 'Từ chối', rejectionReason: planRejectionReason.trim() }) : toast.error('Nhập lý do từ chối.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-red-600 text-white rounded disabled:opacity-50">Xác nhận từ chối</button></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setRejectingPlan(null)} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm border rounded disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={() => planRejectionReason.trim() ? planStatusMutation.mutate({ id: rejectingPlan._id, status: 'Từ chối', rejectionReason: planRejectionReason.trim() }) : toast.error('Nhập lý do từ chối.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-red-600 text-white rounded disabled:opacity-50">{planStatusMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}</button></div>
           </div>
         </div>
       )}
@@ -1370,9 +1414,9 @@ export default function ProcurementRequest() {
       {showNoticeModal && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden">
-            <div className="p-6 border-b flex justify-between"><div><h2 className="text-lg font-bold">{editingNoticeId ? 'Sửa dự thảo thông báo' : `Lập thông báo nhu cầu năm ${currentYear}`}</h2><p className="text-sm text-muted-foreground">Lưu dự thảo trước khi ban hành.</p></div><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 border-b flex justify-between"><div><h2 className="text-lg font-bold">{editingNoticeId ? 'Sửa dự thảo thông báo' : `Lập thông báo nhu cầu năm ${currentYear}`}</h2><p className="text-sm text-muted-foreground">Lưu dự thảo trước khi ban hành.</p></div><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || noticeUploading} aria-label="Đóng" className="disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button></div>
             <div className="p-6 space-y-3"><label htmlFor="notice-title" className="block text-sm">Tiêu đề *<input id="notice-title" value={noticeTitle} onChange={e => setNoticeTitle(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label><label htmlFor="notice-content" className="block text-sm">Nội dung *<textarea id="notice-content" value={noticeContent} onChange={e => setNoticeContent(e.target.value)} className="w-full min-h-28 border rounded p-3 mt-1" /></label><label htmlFor="notice-file" className="block text-sm">Văn bản thông báo *<input id="notice-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setNoticeUploading(true); try { setNoticeAttachment(await uploadWorkflowFile(file)); toast.success('Đã tải văn bản'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải văn bản')); } finally { setNoticeUploading(false); } }} className="w-full mt-1" />{noticeAttachment && <span className="text-xs text-emerald-700">Đã có file văn bản</span>}</label></div>
-            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => { if (!noticeTitle.trim() || !noticeContent.trim() || !noticeAttachment) return toast.error('Nhập đủ tiêu đề, nội dung và file thông báo.'); const payload = { title: noticeTitle.trim(), content: noticeContent.trim(), attachment: noticeAttachment }; if (editingNoticeId) editNoticeMutation.mutate({ id: editingNoticeId, payload }); else createNoticeMutation.mutate({ targetYear: currentYear, ...payload }); }} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{createNoticeMutation.isPending || editNoticeMutation.isPending ? 'Đang lưu...' : 'Lưu dự thảo'}</button></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => { setShowNoticeModal(false); setEditingNoticeId(null); }} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm border rounded disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={() => { if (!noticeTitle.trim() || !noticeContent.trim() || !noticeAttachment) return toast.error('Nhập đủ tiêu đề, nội dung và file thông báo.'); const payload = { title: noticeTitle.trim(), content: noticeContent.trim(), attachment: noticeAttachment }; if (editingNoticeId) editNoticeMutation.mutate({ id: editingNoticeId, payload }); else createNoticeMutation.mutate({ targetYear: currentYear, ...payload }); }} disabled={createNoticeMutation.isPending || editNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{createNoticeMutation.isPending || editNoticeMutation.isPending ? 'Đang lưu...' : 'Lưu dự thảo'}</button></div>
           </div>
         </div>
       )}
@@ -1380,21 +1424,21 @@ export default function ProcurementRequest() {
       {extensionNotice && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden">
-            <div className="p-6 border-b flex justify-between items-start"><div><h2 className="text-lg font-bold">Gia hạn {extensionType === 'REQUEST' ? 'nhận phiếu BM.05.01' : 'trình kế hoạch BM.05.02'}</h2><p className="text-sm text-muted-foreground mt-1">Hạn hiện tại: {formatDate(extensionType === 'REQUEST' ? extensionNotice.requestExtension?.deadline || extensionNotice.requestDeadline : extensionNotice.planExtension?.deadline || extensionNotice.planDeadline)}</p></div><button onClick={() => setExtensionNotice(null)} aria-label="Đóng"><X className="w-5 h-5" /></button></div>
+            <div className="p-6 border-b flex justify-between items-start"><div><h2 className="text-lg font-bold">Gia hạn {extensionType === 'REQUEST' ? 'nhận phiếu BM.05.01' : 'trình kế hoạch BM.05.02'}</h2><p className="text-sm text-muted-foreground mt-1">Hạn hiện tại: {formatDate(extensionType === 'REQUEST' ? extensionNotice.requestExtension?.deadline || extensionNotice.requestDeadline : extensionNotice.planExtension?.deadline || extensionNotice.planDeadline)}</p></div><button onClick={() => setExtensionNotice(null)} disabled={extendNoticeMutation.isPending || noticeUploading} aria-label="Đóng" className="disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" /></button></div>
             <div className="p-6 space-y-3">
               {extensionErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><ul className="list-disc pl-5">{extensionErrors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
               <label htmlFor="extension-deadline" className="block text-sm">Hạn mới *<input id="extension-deadline" type="date" value={extensionDeadline} onChange={e => setExtensionDeadline(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label>
               <label htmlFor="extension-reason" className="block text-sm">Lý do gia hạn *<textarea id="extension-reason" value={extensionReason} onChange={e => setExtensionReason(e.target.value)} className="w-full min-h-24 border rounded p-3 mt-1" /></label>
               <label htmlFor="extension-file" className="block text-sm">Văn bản gia hạn đã ký *<input id="extension-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setNoticeUploading(true); try { setExtensionAttachment(await uploadWorkflowFile(file)); toast.success('Đã tải văn bản gia hạn'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải văn bản gia hạn')); } finally { setNoticeUploading(false); } }} className="w-full mt-1" />{extensionAttachment && <span className="text-xs text-emerald-700">File đã tải lên</span>}</label>
             </div>
-            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setExtensionNotice(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={submitNoticeExtension} disabled={extendNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{extendNoticeMutation.isPending ? 'Đang lưu...' : 'Xác nhận gia hạn'}</button></div>
+            <div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setExtensionNotice(null)} disabled={extendNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm border rounded disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={submitNoticeExtension} disabled={extendNoticeMutation.isPending || noticeUploading} className="px-4 py-2 text-sm bg-blue-600 text-white rounded disabled:opacity-50">{extendNoticeMutation.isPending ? 'Đang lưu...' : 'Xác nhận gia hạn'}</button></div>
           </div>
         </div>
       )}
 
       {latePlan && (
         <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden"><div className="p-6 border-b"><h2 className="text-lg font-bold">Trình kế hoạch muộn hạn</h2><p className="text-sm text-muted-foreground mt-1">BM.05.02 đã qua hạn hiệu lực; cần lưu lý do.</p></div><div className="p-6"><label htmlFor="plan-late-reason" className="text-sm font-medium">Lý do trình muộn *</label><textarea id="plan-late-reason" value={planLateReason} onChange={e => setPlanLateReason(e.target.value)} className="w-full min-h-24 border rounded p-3 mt-1" /></div><div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setLatePlan(null)} className="px-4 py-2 text-sm border rounded">Hủy</button><button onClick={() => planLateReason.trim() ? planStatusMutation.mutate({ id: latePlan._id, status: 'Chờ duyệt', lateReason: planLateReason.trim() }) : toast.error('Nhập lý do trình muộn.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-yellow-600 text-white rounded disabled:opacity-50">Trình duyệt</button></div></div>
+          <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden"><div className="p-6 border-b"><h2 className="text-lg font-bold">Trình kế hoạch muộn hạn</h2><p className="text-sm text-muted-foreground mt-1">BM.05.02 đã qua hạn hiệu lực; cần lưu lý do.</p></div><div className="p-6"><label htmlFor="plan-late-reason" className="text-sm font-medium">Lý do trình muộn *</label><textarea id="plan-late-reason" value={planLateReason} onChange={e => setPlanLateReason(e.target.value)} className="w-full min-h-24 border rounded p-3 mt-1" /></div><div className="p-6 border-t bg-slate-50 flex justify-end gap-2"><button onClick={() => setLatePlan(null)} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm border rounded disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={() => planLateReason.trim() ? planStatusMutation.mutate({ id: latePlan._id, status: 'Chờ duyệt', lateReason: planLateReason.trim() }) : toast.error('Nhập lý do trình muộn.')} disabled={planStatusMutation.isPending} className="px-4 py-2 text-sm bg-yellow-600 text-white rounded disabled:opacity-50">{planStatusMutation.isPending ? 'Đang xử lý...' : 'Trình duyệt'}</button></div></div>
         </div>
       )}
 

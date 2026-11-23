@@ -8,7 +8,26 @@ import type { AuthUser } from './types';
  * - Hỗ trợ upload file (multipart/form-data)
  */
 
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const configuredBaseUrl = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+if (import.meta.env.PROD && !configuredBaseUrl) {
+  throw new Error('Thiếu VITE_API_URL trong cấu hình build production.');
+}
+if (configuredBaseUrl && !/^https?:\/\//i.test(configuredBaseUrl)) {
+  throw new Error('VITE_API_URL phải là URL http hoặc https hợp lệ.');
+}
+const BASE_URL = configuredBaseUrl || 'http://localhost:5000';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 function getToken(): string | null {
   return localStorage.getItem('token');
@@ -45,7 +64,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   if (!res.ok) {
     handleUnauthorized(res);
     const errorData = await res.json().catch(() => ({ message: 'Lỗi không xác định' }));
-    throw new Error(errorData.message || `HTTP ${res.status}`);
+    throw new ApiError(errorData.message || `HTTP ${res.status}`, res.status, errorData.code);
   }
 
   return res.json();
@@ -106,7 +125,10 @@ const api = {
   /**
    * Login đặc biệt — không cần token
    */
-  login: async (username: string, password: string): Promise<{ token: string; user: AuthUser }> => {
+  login: async (username: string, password: string): Promise<{
+    token: string;
+    user: AuthUser & { mustChangePassword?: boolean };
+  }> => {
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -116,6 +138,28 @@ const api = {
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.message || 'Đăng nhập thất bại');
+    }
+    return data;
+  },
+
+  /** Rotate a temporary password without persisting its short-lived JWT. */
+  changePassword: async (
+    currentPassword: string,
+    newPassword: string,
+    token: string,
+  ): Promise<{ message: string }> => {
+    const res = await fetch(`${BASE_URL}/api/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      credentials: 'include',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = await res.json().catch(() => ({ message: 'Không thể đổi mật khẩu.' }));
+    if (!res.ok) {
+      throw new Error(data.message || `HTTP ${res.status}`);
     }
     return data;
   },
@@ -144,8 +188,49 @@ const api = {
     }
   },
 
-  /** Helper: get base URL for constructing attachment links */
-  getBaseUrl: () => BASE_URL,
+  /**
+   * Open a protected attachment with the normal Bearer token. This does not
+   * depend on third-party cookies when frontend and backend use different
+   * origins (for example Vercel + Render).
+   */
+  openAttachment: async (attachmentPath: string): Promise<void> => {
+    if (!/^\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp|gif|pdf)$/i.test(attachmentPath)) {
+      throw new Error('Đường dẫn tài liệu không hợp lệ.');
+    }
+
+    const previewWindow = window.open('about:blank', '_blank');
+    if (previewWindow) {
+      previewWindow.opener = null;
+      previewWindow.document.title = 'Đang tải tài liệu';
+      previewWindow.document.body.textContent = 'Đang tải tài liệu an toàn…';
+    }
+
+    try {
+      const res = await fetch(`${BASE_URL}${attachmentPath}`, {
+        method: 'GET',
+        headers: getHeaders(),
+      });
+      if (!res.ok) {
+        handleUnauthorized(res);
+        const errorData = await res.json().catch(() => ({ message: 'Không thể mở tài liệu.' }));
+        throw new Error(errorData.message || `HTTP ${res.status}`);
+      }
+      const blobUrl = URL.createObjectURL(await res.blob());
+      if (previewWindow) {
+        previewWindow.location.replace(blobUrl);
+      } else {
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.click();
+      }
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (error) {
+      previewWindow?.close();
+      throw error;
+    }
+  },
 };
 
 export default api;

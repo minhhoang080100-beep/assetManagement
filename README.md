@@ -35,10 +35,11 @@ Tạo `backend/.env` từ `backend/.env.example` và cấu hình:
 - `MONGODB_URI`
 - `JWT_SECRET`
 - `CORS_ORIGIN`
+- `AUDIT_SPOOL_DIR` (production: thư mục riêng trên persistent disk, không công khai)
 - `SEED_USER_PASSWORD`
 - `SEED_SYSTEM_ADMIN_PASSWORD` (khuyến nghị): mật khẩu riêng cho `ADMIN` hệ thống; nếu bỏ trống, seed tạm dùng `SEED_USER_PASSWORD`. Có thể đổi tên bằng `SEED_SYSTEM_ADMIN_USERNAME`.
-- `HCTH_LEGACY_ADMIN_COMPAT` (mặc định `false`): chỉ bật tạm thời trong thời gian chuyển tài khoản nghiệp vụ cũ từ `ADMIN` sang `HCTH`.
-- `DEPUTY_APPROVAL_LEGACY_COMPAT` (mặc định `false`): chỉ bật tạm thời nếu PTGĐ cũ chưa được cập nhật hồ sơ ủy quyền.
+- `HCTH_LEGACY_ADMIN_COMPAT` (mặc định `false`): chỉ dùng tạm ở development; production từ chối khởi động nếu bật.
+- `DEPUTY_APPROVAL_LEGACY_COMPAT` phải luôn là `false`; PTGĐ chỉ được phê duyệt khi có đủ căn cứ, thời hạn và phạm vi ủy quyền còn hiệu lực.
 
 Trong cấu hình vận hành chính thức, giữ hai cờ tương thích ở `false`. Tạo vai trò
 `HCTH` riêng cho nghiệp vụ và cấu hình `approvalDelegation` (số/văn bản ủy quyền,
@@ -50,6 +51,11 @@ Các thao tác nhiều collection sử dụng transaction khi MongoDB chạy dư
 replica set hoặc mongos. Chế độ MongoDB standalone ở localhost vẫn chạy được
 nhờ khóa trạng thái/unique key, nhưng không có cam kết atomic xuyên collection;
 không dùng topology standalone cho production.
+
+Audit log dùng write-ahead spool: mỗi sự kiện được `fsync` xuống
+`AUDIT_SPOOL_DIR` trước khi ghi MongoDB. Nếu MongoDB tạm thời không nhận bản ghi,
+backend giữ sự kiện trên ổ bền vững, chuyển readiness sang degraded và tạm khóa
+các request ghi cho đến khi replay xong.
 
 ### An toàn khi nạp hoặc xóa dữ liệu
 
@@ -125,3 +131,21 @@ Các tùy chọn:
 Báo cáo có thể chứa định danh bản ghi và dữ liệu nghiệp vụ như username, mã tài
 sản, đơn vị, tiêu đề phiếu; không commit hoặc gửi công khai kết quả audit. Sau
 khi có báo cáo và backup đã kiểm thử, mới xây/chạy migration ghi.
+
+## Phát hành production
+
+Runbook triển khai, backup, migration, rollback và các điều kiện no-go nằm tại
+`docs/RELEASE_RUNBOOK.md`. Checklist nghiệm thu theo vai trò và toàn bộ quy trình
+nằm tại `docs/UAT_CHECKLIST.md`.
+
+Production phải tắt `MONGOOSE_AUTO_INDEX`/`MONGOOSE_AUTO_CREATE` và tạo unique
+index bằng migration kiểm soát:
+
+```bash
+cd backend
+npm run migrate:release-indexes -- --dry-run
+```
+
+Chỉ chạy `--apply` sau khi đã có backup được khôi phục thử và đã đặt đúng marker
+xác nhận được mô tả trong runbook. File đính kèm production phải dùng GridFS hoặc
+ổ đĩa bền vững; không dùng filesystem tạm của nền tảng triển khai.

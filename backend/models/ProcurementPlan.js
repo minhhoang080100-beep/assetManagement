@@ -10,6 +10,12 @@ const planItemSchema = new mongoose.Schema({
   estimatedPrice: { type: Number, required: true, min: 0 },
 }, { _id: false });
 
+const rejectionTraceSchema = new mongoose.Schema({
+  reason: { type: String, required: true, trim: true },
+  rejectedBy: { type: String, required: true, trim: true },
+  rejectedDate: { type: Date, required: true },
+}, { _id: false });
+
 const procurementPlanSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
   period: { type: String, required: true, trim: true },
@@ -29,6 +35,9 @@ const procurementPlanSchema = new mongoose.Schema({
   approvedBy: { type: String, trim: true },
   approvedDate: { type: Date },
   rejectionReason: { type: String, trim: true },
+  rejectedBy: { type: String, trim: true },
+  rejectedDate: { type: Date },
+  rejectionHistory: [rejectionTraceSchema],
   lateSubmission: {
     reason: { type: String, trim: true },
     submittedBy: { type: String, trim: true },

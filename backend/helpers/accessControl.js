@@ -1,8 +1,10 @@
+import { isWorkflowApprover } from './delegation.js';
+
 export const APPROVER_ROLES = ['DIRECTOR', 'DEPUTY_DIRECTOR'];
 export const HCTH_ROLE = 'HCTH';
 
-export function isApprover(user) {
-  return APPROVER_ROLES.includes(user?.role);
+export function isApprover(user, at = new Date()) {
+  return isWorkflowApprover(user, at);
 }
 
 /**

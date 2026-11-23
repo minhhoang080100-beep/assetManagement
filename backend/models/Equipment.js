@@ -9,6 +9,13 @@ const eventSchema = new mongoose.Schema({
   sourceId: { type: String, trim: true }
 });
 
+const workflowReservationSchema = new mongoose.Schema({
+  type: { type: String, enum: ['REPAIR', 'MAINTENANCE', 'DISPOSAL'], required: true },
+  workflowId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  itemId: { type: mongoose.Schema.Types.ObjectId },
+  reservedAt: { type: Date, required: true, default: Date.now },
+}, { _id: false });
+
 const equipmentSchema = new mongoose.Schema({
   code: { type: String, required: true, unique: true, trim: true, index: true },
   name: { type: String, required: true, trim: true },
@@ -31,6 +38,7 @@ const equipmentSchema = new mongoose.Schema({
   },
   images: [{ type: String, trim: true }],
   history: [eventSchema],
+  workflowReservation: workflowReservationSchema,
   archivedAt: { type: Date, index: true },
   archivedBy: { type: String, trim: true },
   archiveReason: { type: String, trim: true }

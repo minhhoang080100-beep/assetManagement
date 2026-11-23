@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Search, AlertTriangle, Printer, CheckCircle2, X, Wrench, Clock, Paperclip } from 'lucide-react';
+import { Search, AlertTriangle, Printer, CheckCircle2, X, Wrench, Clock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useReactToPrint } from 'react-to-print';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -11,7 +11,10 @@ import api from '../lib/api';
 import RepairPrintTemplate from '../components/templates/RepairPrintTemplate';
 import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, Equipment, Repair, RepairAcceptance, UploadResponse } from '../lib/types';
-import { getErrorMessage } from '../lib/errors';
+import { getErrorMessage, getErrorStatus } from '../lib/errors';
+import { formatVietnamDateInput } from '../lib/storedDate';
+import QueryErrorState from '../components/QueryErrorState';
+import AttachmentLink from '../components/AttachmentLink';
 
 const repairFormSchema = z.object({
   equipmentId: z.string().min(1, 'Vui lòng chọn thiết bị trong danh mục'),
@@ -32,6 +35,7 @@ interface CreateRepairPayload {
 
 interface UpdateRepairPayload {
   status: Repair['status'];
+  rejectionReason?: string;
   hcthAssessment?: Repair['hcthAssessment'];
   hcthAssessmentNote?: string;
   hcthProposal?: string;
@@ -70,13 +74,15 @@ export default function RepairRequest() {
   const [completionSolution, setCompletionSolution] = useState('');
   const [completionCost, setCompletionCost] = useState(0);
   const [completionPerformedBy, setCompletionPerformedBy] = useState('');
-  const [completionAcceptance, setCompletionAcceptance] = useState<Partial<RepairAcceptance>>({ testResult: 'Đạt', acceptanceDate: new Date().toISOString().slice(0, 10) });
+  const [completionAcceptance, setCompletionAcceptance] = useState<Partial<RepairAcceptance>>({ testResult: 'Đạt', acceptanceDate: formatVietnamDateInput() });
   const [completionErrors, setCompletionErrors] = useState<string[]>([]);
   const [acceptanceUploading, setAcceptanceUploading] = useState(false);
   const [assessmentRepair, setAssessmentRepair] = useState<Repair | null>(null);
   const [assessmentResult, setAssessmentResult] = useState<Repair['hcthAssessment']>('Đúng thực tế');
   const [assessmentNote, setAssessmentNote] = useState('');
   const [assessmentProposal, setAssessmentProposal] = useState('');
+  const [rejectingRepair, setRejectingRepair] = useState<Repair | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
 
 
   const handlePrint = useReactToPrint({
@@ -84,15 +90,17 @@ export default function RepairRequest() {
     documentTitle: 'Phieu_Bao_Hong',
   });
 
-  const { data: repairs = [], isLoading } = useQuery({
+  const repairQuery = useQuery({
     queryKey: ['repairs'],
     queryFn: () => api.get<Repair[]>('/api/repairs')
   });
+  const { data: repairs = [], isLoading } = repairQuery;
 
-  const { data: equipments = [] } = useQuery({
+  const equipmentQuery = useQuery({
     queryKey: ['equipments'],
     queryFn: () => api.get<Equipment[]>('/api/equipments'),
   });
+  const { data: equipments = [] } = equipmentQuery;
 
   const addMutation = useMutation({
     mutationFn: (newRepair: CreateRepairPayload) => api.post<Repair, CreateRepairPayload>('/api/repairs', newRepair),
@@ -139,10 +147,18 @@ export default function RepairRequest() {
       queryClient.invalidateQueries({ queryKey: ['repairs'] });
       toast.success(`Đã cập nhật trạng thái phiếu thành công!`);
     },
-    onError: () => toast.error('Lỗi cập nhật.')
+    onError: (error: unknown) => {
+      if (getErrorStatus(error) === 409) {
+        void queryClient.refetchQueries({ queryKey: ['repairs'] });
+        toast.error('Phiếu vừa được người khác cập nhật. Danh sách đang được tải lại; vui lòng kiểm tra trạng thái mới.');
+        return;
+      }
+      toast.error(getErrorMessage(error, 'Lỗi cập nhật.'));
+    }
   });
 
   const handleUpdateStatus = async (repair: Repair, newStatus: Repair['status']) => {
+    if (updateStatusMutation.isPending) return;
     if (newStatus === 'Đã hoàn thành') {
       // Open completion modal instead of directly updating
       setCompletionRepair(repair);
@@ -155,7 +171,7 @@ export default function RepairRequest() {
         technicalCondition: 'Thiết bị hoạt động bình thường sau sửa chữa',
         testResult: 'Đạt',
         acceptanceNote: '',
-        acceptanceDate: new Date().toISOString().slice(0, 10),
+        acceptanceDate: formatVietnamDateInput(),
         attachment: '',
       });
       setCompletionErrors([]);
@@ -168,7 +184,30 @@ export default function RepairRequest() {
       setAssessmentProposal(repair.hcthProposal || 'Kiểm tra thực tế và trình lãnh đạo phê duyệt sửa chữa');
       return;
     }
+    if (newStatus === 'Từ chối') {
+      setRejectingRepair(repair);
+      setRejectionReason('');
+      return;
+    }
     updateStatusMutation.mutate({ id: repair._id, data: { status: newStatus } });
+  };
+
+  const handleRejectRepair = () => {
+    if (!rejectingRepair) return;
+    const reason = rejectionReason.trim();
+    if (!reason) {
+      toast.error('Nhập lý do từ chối.');
+      return;
+    }
+    updateStatusMutation.mutate(
+      { id: rejectingRepair._id, data: { status: 'Từ chối', rejectionReason: reason } },
+      {
+        onSuccess: () => {
+          setRejectingRepair(null);
+          setRejectionReason('');
+        },
+      },
+    );
   };
 
   const handleAcceptRepair = () => {
@@ -181,8 +220,14 @@ export default function RepairRequest() {
         hcthAssessmentNote: assessmentNote,
         hcthProposal: assessmentProposal,
       },
+    }, {
+      onSuccess: () => {
+        setAssessmentRepair(null);
+        setAssessmentResult('Đúng thực tế');
+        setAssessmentNote('');
+        setAssessmentProposal('');
+      },
     });
-    setAssessmentRepair(null);
   };
 
   const handleCompleteRepair = () => {
@@ -216,8 +261,16 @@ export default function RepairRequest() {
           attachment: completionAcceptance.attachment!,
         },
       }
+    }, {
+      onSuccess: () => {
+        setCompletionRepair(null);
+        setCompletionSolution('');
+        setCompletionCost(0);
+        setCompletionPerformedBy('');
+        setCompletionAcceptance({});
+        setCompletionErrors([]);
+      },
     });
-    setCompletionRepair(null);
   };
 
   const formatDate = (dateStr: string) => {
@@ -264,6 +317,16 @@ export default function RepairRequest() {
       default: return null;
     }
   };
+
+  if (repairQuery.isError || equipmentQuery.isError) {
+    return (
+      <QueryErrorState
+        message="Không thể tải đủ phiếu sửa chữa và danh mục tài sản. Vui lòng thử lại trước khi lập hoặc xử lý phiếu."
+        onRetry={() => { void Promise.all([repairQuery.refetch(), equipmentQuery.refetch()]); }}
+        isRetrying={repairQuery.isFetching || equipmentQuery.isFetching}
+      />
+    );
+  }
 
 
   return (
@@ -369,35 +432,32 @@ export default function RepairRequest() {
                                 {(item.cost || 0) > 0 && item.status === 'Đã hoàn thành' && (
                                   <span className="ml-1 text-xs text-muted-foreground">{(item.cost || 0).toLocaleString('vi-VN')}đ</span>
                                 )}
+                                {item.status === 'Từ chối' && item.rejectionReason && (
+                                  <div className="mt-1 max-w-56 text-xs text-red-700" title={item.rejectionReason}>
+                                    <p>Lý do: {item.rejectionReason}</p>
+                                    {(item.rejectedBy || item.rejectedDate) && <p className="mt-0.5 opacity-75">{item.rejectedBy ? `Người từ chối: ${item.rejectedBy}` : ''}{item.rejectedDate ? ` • ${formatDate(item.rejectedDate)}` : ''}</p>}
+                                  </div>
+                                )}
                             </td>
                             <td className="p-4 text-right">
                                 <div className="flex justify-end gap-1">
                                   {isHcth && item.status === 'Chờ duyệt' && (
-                                    <button onClick={() => handleUpdateStatus(item, 'Đã tiếp nhận')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-cyan-100 text-cyan-700 hover:bg-cyan-200 transition-colors">→ Tiếp nhận</button>
+                                    <button onClick={() => handleUpdateStatus(item, 'Đã tiếp nhận')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-cyan-100 text-cyan-700 hover:bg-cyan-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">→ Tiếp nhận</button>
                                   )}
                                   {canApprove && item.status === 'Đã tiếp nhận' && (
                                     <>
-                                      <button onClick={() => handleUpdateStatus(item, 'TGĐ phê duyệt')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors">✓ Phê duyệt</button>
-                                      <button onClick={() => handleUpdateStatus(item, 'Từ chối')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-red-100 text-red-700 hover:bg-red-200 transition-colors">✕ Từ chối</button>
+                                      <button onClick={() => handleUpdateStatus(item, 'TGĐ phê duyệt')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-blue-100 text-blue-700 hover:bg-blue-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">✓ Phê duyệt</button>
+                                      <button onClick={() => handleUpdateStatus(item, 'Từ chối')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-red-100 text-red-700 hover:bg-red-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">✕ Từ chối</button>
                                     </>
                                   )}
                                   {isHcth && item.status === 'TGĐ phê duyệt' && (
-                                    <button onClick={() => handleUpdateStatus(item, 'Đang sửa chữa')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-700 hover:bg-orange-200 transition-colors">→ Tổ chức thực hiện</button>
+                                    <button onClick={() => handleUpdateStatus(item, 'Đang sửa chữa')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-700 hover:bg-orange-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">→ Tổ chức thực hiện</button>
                                   )}
                                   {isHcth && item.status === 'Đang sửa chữa' && (
-                                    <button onClick={() => handleUpdateStatus(item, 'Đã hoàn thành')} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-green-100 text-green-700 hover:bg-green-200 transition-colors">→ Hoàn thành</button>
+                                    <button onClick={() => handleUpdateStatus(item, 'Đã hoàn thành')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-green-100 text-green-700 hover:bg-green-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">→ Hoàn thành</button>
                                   )}
-                                  {item.attachment && (
-                                    <a
-                                      href={`${api.getBaseUrl()}${item.attachment}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors"
-                                      title="Xem file đính kèm"
-                                    >
-                                      <Paperclip className="w-4 h-4" />
-                                    </a>
-                                  )}
+                                  <AttachmentLink path={item.attachment} label="Phiếu" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" />
+                                  <AttachmentLink path={item.acceptance?.attachment} label="Nghiệm thu" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-60" />
                                   <button onClick={() => { setSelectedRepair(item); setTimeout(() => handlePrint(), 100); }} className="p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="In phiếu">
                                       <Printer className="w-4 h-4"/>
                                   </button>
@@ -469,7 +529,7 @@ export default function RepairRequest() {
                    </div>
                 </div>
                 <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                   <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
+                   <button type="button" onClick={() => setIsModalOpen(false)} disabled={addMutation.isPending || isUploading} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
                    <button type="submit" disabled={formSubmitting || addMutation.isPending || isUploading} className="px-4 py-2 text-sm bg-orange-500 text-white rounded-md hover:bg-orange-600 disabled:opacity-50">
                      {formSubmitting || addMutation.isPending ? 'Đang gửi...' : 'Gửi Yêu Cầu'}
                    </button>
@@ -477,6 +537,49 @@ export default function RepairRequest() {
                 </form>
              </div>
           </div>
+      )}
+
+      {/* Modal từ chối phiếu sửa chữa */}
+      {rejectingRepair && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="repair-rejection-title">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              handleRejectRepair();
+            }}
+            className="w-full max-w-lg overflow-hidden rounded-xl border bg-card shadow-lg"
+          >
+            <div className="flex items-start justify-between border-b p-6">
+              <div>
+                <h2 id="repair-rejection-title" className="text-lg font-bold">Từ chối phiếu sửa chữa</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Phiếu {rejectingRepair.reqCode} — {rejectingRepair.equipmentName}</p>
+              </div>
+              <button type="button" onClick={() => setRejectingRepair(null)} disabled={updateStatusMutation.isPending} className="rounded p-1 hover:bg-slate-100 disabled:opacity-50" aria-label="Đóng">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-6">
+              <label htmlFor="repair-rejection-reason" className="block text-sm font-medium">Lý do/yêu cầu điều chỉnh *</label>
+              <textarea
+                id="repair-rejection-reason"
+                value={rejectionReason}
+                onChange={(event) => setRejectionReason(event.target.value)}
+                maxLength={3000}
+                required
+                autoFocus
+                className="mt-2 min-h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                placeholder="Nêu rõ nội dung cần bổ sung hoặc lý do không phê duyệt"
+              />
+              <p className="mt-1 text-right text-xs text-muted-foreground">{rejectionReason.length}/3000</p>
+            </div>
+            <div className="flex justify-end gap-2 border-t bg-slate-50 p-6">
+              <button type="button" onClick={() => setRejectingRepair(null)} disabled={updateStatusMutation.isPending} className="rounded-md border px-4 py-2 text-sm disabled:opacity-50">Hủy</button>
+              <button type="submit" disabled={updateStatusMutation.isPending || !rejectionReason.trim()} className="rounded-md bg-red-600 px-4 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50">
+                {updateStatusMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Modal Tiếp nhận / Thẩm định HCTH */}
@@ -533,9 +636,9 @@ export default function RepairRequest() {
                  </div>
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                 <button onClick={() => setAssessmentRepair(null)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
-                 <button onClick={handleAcceptRepair} className="px-4 py-2 text-sm bg-cyan-600 text-white rounded-md hover:bg-cyan-700">
-                   Xác nhận tiếp nhận
+                 <button onClick={() => setAssessmentRepair(null)} disabled={updateStatusMutation.isPending} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+                 <button onClick={handleAcceptRepair} disabled={updateStatusMutation.isPending} className="px-4 py-2 text-sm bg-cyan-600 text-white rounded-md hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-50">
+                   {updateStatusMutation.isPending ? 'Đang lưu...' : 'Xác nhận tiếp nhận'}
                  </button>
               </div>
            </div>
@@ -580,14 +683,14 @@ export default function RepairRequest() {
                     <div className="space-y-1"><label htmlFor="repair-acceptance-note" className="text-sm font-medium">Kết luận nghiệm thu *</label><textarea id="repair-acceptance-note" value={completionAcceptance.acceptanceNote || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceNote: e.target.value })} className="w-full min-h-16 border rounded px-3 py-2 text-sm" /></div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1"><label htmlFor="repair-acceptance-date" className="text-sm font-medium">Ngày nghiệm thu *</label><input id="repair-acceptance-date" type="date" value={completionAcceptance.acceptanceDate?.slice(0, 10) || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
-                      <div className="space-y-1"><label htmlFor="repair-acceptance-file" className="text-sm font-medium">Biên bản đã ký *</label><input id="repair-acceptance-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setAcceptanceUploading(true); const data = new FormData(); data.append('file', file); try { const result = await api.upload<UploadResponse>('/api/upload', data); setCompletionAcceptance({ ...completionAcceptance, attachment: result.url }); toast.success('Đã tải biên bản nghiệm thu'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setAcceptanceUploading(false); } }} className="w-full text-sm" />{completionAcceptance.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
+                      <div className="space-y-1"><label htmlFor="repair-acceptance-file" className="text-sm font-medium">Biên bản đã ký *</label><input id="repair-acceptance-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setAcceptanceUploading(true); const data = new FormData(); data.append('file', file); try { const result = await api.upload<UploadResponse>('/api/upload', data); setCompletionAcceptance((current) => ({ ...current, attachment: result.url })); toast.success('Đã tải biên bản nghiệm thu'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setAcceptanceUploading(false); } }} className="w-full text-sm" />{completionAcceptance.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
                     </div>
                     <p className="text-xs text-muted-foreground">Kết quả chạy thử: <strong className="text-emerald-700">Đạt</strong>. Nếu chưa đạt, chưa được hoàn thành phiếu.</p>
                   </fieldset>
                  </div>
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                 <button onClick={() => setCompletionRepair(null)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
+                 <button onClick={() => setCompletionRepair(null)} disabled={updateStatusMutation.isPending || acceptanceUploading} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
                   <button onClick={handleCompleteRepair} disabled={updateStatusMutation.isPending || acceptanceUploading} className="px-4 py-2 text-sm bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50">
                     {updateStatusMutation.isPending || acceptanceUploading ? 'Đang xử lý...' : 'Xác nhận Hoàn thành'}
                  </button>

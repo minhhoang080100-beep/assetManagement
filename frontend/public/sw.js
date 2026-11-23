@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'asset-management-v1';
+const CACHE_VERSION = 'asset-management-v2-2026-11-23-rc1';
 const APP_SHELL_CACHE = `${CACHE_VERSION}-app-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -44,6 +44,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // API and protected file failures must reach the application as real
+  // network errors. Returning index.html/offline.html here would make a JSON
+  // request appear successful and can turn an outage into fake empty data.
+  if (isBackendRequest(url.pathname)) return;
+
   if (request.mode === 'navigate') {
     event.respondWith(networkFirstNavigation(request));
     return;
@@ -54,14 +59,25 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
+function isBackendRequest(pathname) {
+  return pathname === '/api'
+    || pathname.startsWith('/api/')
+    || pathname === '/uploads'
+    || pathname.startsWith('/uploads/');
+}
+
 async function networkFirstNavigation(request) {
   try {
     const response = await fetch(request);
-    const cache = await caches.open(RUNTIME_CACHE);
-    cache.put(request, response.clone());
+    if (response.ok) {
+      const cache = await caches.open(RUNTIME_CACHE);
+      await cache.put(request, response.clone());
+    }
     return response;
   } catch {
-    return (await caches.match('/index.html')) || (await caches.match('/offline.html'));
+    return (await caches.match(request))
+      || (await caches.match('/index.html'))
+      || (await caches.match('/offline.html'));
   }
 }
 
@@ -72,7 +88,7 @@ async function cacheFirst(request) {
   const response = await fetch(request);
   if (response.ok) {
     const cache = await caches.open(RUNTIME_CACHE);
-    cache.put(request, response.clone());
+    await cache.put(request, response.clone());
   }
   return response;
 }

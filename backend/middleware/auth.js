@@ -2,12 +2,30 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { getAttachmentAccessToken } from '../helpers/attachmentSession.js';
 
-const authenticateToken = async (token, req, res, next) => {
+export function normalizePasswordVersion(user) {
+  const version = Number(user?.passwordVersion ?? 0);
+  return Number.isInteger(version) && version >= 0 ? version : 0;
+}
+
+export function hasCurrentPasswordVersion(decoded, user) {
+  return Number.isInteger(decoded?.passwordVersion)
+    && decoded.passwordVersion === normalizePasswordVersion(user);
+}
+
+const authenticateToken = async (token, req, res, next, { allowPasswordChangeRequired = false } = {}) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const currentUser = await User.findById(decoded.id).select('username role department isActive').lean();
+    const currentUser = await User.findById(decoded.id)
+      .select('username role department isActive mustChangePassword passwordVersion approvalDelegation')
+      .lean();
     if (!currentUser || currentUser.isActive === false) {
       return res.status(401).json({ message: 'Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.' });
+    }
+    if (!hasCurrentPasswordVersion(decoded, currentUser)) {
+      return res.status(401).json({
+        code: 'SESSION_REVOKED',
+        message: 'Phiên đăng nhập đã bị thu hồi. Vui lòng đăng nhập lại.',
+      });
     }
     // Always authorize against the current database record, not stale JWT role data.
     req.user = {
@@ -15,7 +33,19 @@ const authenticateToken = async (token, req, res, next) => {
       username: currentUser.username,
       role: currentUser.role,
       department: currentUser.department,
+      isActive: currentUser.isActive !== false,
+      approvalDelegation: currentUser.role === 'DEPUTY_DIRECTOR'
+        ? currentUser.approvalDelegation
+        : undefined,
+      mustChangePassword: currentUser.mustChangePassword !== false,
+      passwordVersion: normalizePasswordVersion(currentUser),
     };
+    if (req.user.mustChangePassword && !allowPasswordChangeRequired) {
+      return res.status(403).json({
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        message: 'Bạn phải đổi mật khẩu tạm thời trước khi sử dụng phần mềm.',
+      });
+    }
     return next();
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
@@ -40,6 +70,15 @@ const authMiddleware = async (req, res, next) => {
 
   const token = authHeader.split(' ')[1];
   return authenticateToken(token, req, res, next);
+};
+
+const passwordChangeAuthMiddleware = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'Không có quyền truy cập. Vui lòng đăng nhập.' });
+  }
+  const token = authHeader.split(' ')[1];
+  return authenticateToken(token, req, res, next, { allowPasswordChangeRequired: true });
 };
 
 /**
@@ -68,5 +107,5 @@ const authorizeRoles = (...allowedRoles) => {
   };
 };
 
-export { attachmentAuthMiddleware, authMiddleware, authorizeRoles };
+export { attachmentAuthMiddleware, authMiddleware, authorizeRoles, passwordChangeAuthMiddleware };
 export default authMiddleware;

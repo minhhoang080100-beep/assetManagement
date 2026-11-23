@@ -1,21 +1,40 @@
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
-import { seedDepartmentAccounts, seedSystemAdminAccount } from './helpers/departmentAccounts.js';
+import {
+    assertDevelopmentSharedPasswordSeed,
+    seedDepartmentAccounts,
+    seedSystemAdminAccount,
+} from './helpers/departmentAccounts.js';
+import { inspectMongoTarget, REMOTE_RESET_CONFIRMATION } from './helpers/databaseSafety.js';
 
 dotenv.config();
 
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => console.log('✅ Connected to MongoDB'))
-  .catch(err => { console.error(err); process.exit(1); });
-
 const seedUsers = async () => {
+    assertDevelopmentSharedPasswordSeed();
+    const target = inspectMongoTarget(process.env.MONGODB_URI);
+    if (!target.isDisposable) {
+        throw new Error('add-users.js chỉ được dùng với database development/test dùng một lần.');
+    }
+    if (!target.isLocal && process.env.ALLOW_REMOTE_DATABASE_RESET !== REMOTE_RESET_CONFIRMATION) {
+        throw new Error(`Database dùng một lần ở xa cần ALLOW_REMOTE_DATABASE_RESET=${REMOTE_RESET_CONFIRMATION}.`);
+    }
+    const samplePassword = process.env.SEED_USER_PASSWORD;
+    const systemAdminPassword = process.env.SEED_SYSTEM_ADMIN_PASSWORD;
+    if (!samplePassword || samplePassword.length < 12) {
+        throw new Error('Vui lòng đặt SEED_USER_PASSWORD tối thiểu 12 ký tự trước khi tạo tài khoản mẫu.');
+    }
+    if (!systemAdminPassword || systemAdminPassword.length < 12) {
+        throw new Error('Vui lòng đặt SEED_SYSTEM_ADMIN_PASSWORD riêng, tối thiểu 12 ký tự.');
+    }
+    if (systemAdminPassword === samplePassword) {
+        throw new Error('SEED_SYSTEM_ADMIN_PASSWORD phải khác SEED_USER_PASSWORD.');
+    }
+
     try {
-        const samplePassword = process.env.SEED_USER_PASSWORD;
-        if (!samplePassword || samplePassword.length < 6) {
-            throw new Error('Vui lòng đặt SEED_USER_PASSWORD tối thiểu 6 ký tự trước khi tạo tài khoản mẫu.');
-        }
+        await mongoose.connect(process.env.MONGODB_URI);
+        console.log('✅ Connected to MongoDB');
         const systemAdmin = await seedSystemAdminAccount(
-            process.env.SEED_SYSTEM_ADMIN_PASSWORD || samplePassword,
+            systemAdminPassword,
             {
                 username: process.env.SEED_SYSTEM_ADMIN_USERNAME || undefined,
                 fullName: process.env.SEED_SYSTEM_ADMIN_FULL_NAME || undefined,
@@ -27,11 +46,12 @@ const seedUsers = async () => {
         if (result.removedDeprecated > 0) {
             console.log(`ℹ️ Đã xóa ${result.removedDeprecated} tài khoản mẫu cũ không còn đúng mô hình dùng chung.`);
         }
-        process.exit(0);
-    } catch(err) {
-        console.error('❌ Lỗi:', err);
-        process.exit(1);
+    } finally {
+        await mongoose.disconnect();
     }
 }
 
-seedUsers();
+seedUsers().catch((error) => {
+    console.error('❌ Lỗi:', error.message);
+    process.exitCode = 1;
+});

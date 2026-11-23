@@ -76,6 +76,9 @@ export interface Repair {
   hcthProposal?: string;
   assessedBy?: string;
   assessedDate?: string;
+  rejectionReason?: string;
+  rejectedBy?: string;
+  rejectedDate?: string;
   dueDate?: string;
   solution?: string;
   cost?: number;
@@ -204,6 +207,13 @@ export interface ProcurementPlan {
   approvedBy?: string;
   approvedDate?: string;
   rejectionReason?: string;
+  rejectedBy?: string;
+  rejectedDate?: string;
+  rejectionHistory?: Array<{
+    reason: string;
+    rejectedBy: string;
+    rejectedDate: string;
+  }>;
   lateSubmission?: LateSubmission;
   createdAt: string;
 }
@@ -280,6 +290,13 @@ export interface MaintenancePlan {
     notifiedBy?: string;
   };
   rejectionReason?: string;
+  rejectedBy?: string;
+  rejectedDate?: string;
+  rejectionHistory?: Array<{
+    reason: string;
+    rejectedBy: string;
+    rejectedDate: string;
+  }>;
   approvedBy?: string;
   approvedDate?: string;
   dueDate?: string;
@@ -305,6 +322,7 @@ export interface InventoryAudit {
   createdBy?: string;
   items: InventoryItem[];
   status: 'Đang kiểm kê' | 'Hoàn tất';
+  revision?: number;
   completedDate?: string;
   createdAt: string;
 }
@@ -313,7 +331,7 @@ export interface InventoryItem {
   equipmentCode: string;
   equipmentName: string;
   department: string;
-  actualStatus: Equipment['status'];
+  actualStatus: Exclude<Equipment['status'], 'Thanh lý'>;
   condition?: number;
   note?: string;
   recommendation: 'Không' | 'Sửa chữa' | 'Thanh lý';
@@ -331,6 +349,9 @@ export interface DisposalRequest {
   status: 'Chờ duyệt' | 'TGĐ phê duyệt' | 'Từ chối' | 'Đã thanh lý';
   approvedBy?: string;
   approvedDate?: string;
+  rejectionReason?: string;
+  rejectedBy?: string;
+  rejectedDate?: string;
   completedBy?: string;
   completedDate?: string;
   note?: string;

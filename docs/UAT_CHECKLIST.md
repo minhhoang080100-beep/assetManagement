@@ -1,0 +1,103 @@
+# Checklist UAT phần mềm quản lý tài sản
+
+## Thông tin đợt kiểm thử
+
+- Phiên bản/commit:
+- Database UAT:
+- Ngày bắt đầu:
+- Ngày kết thúc:
+- Đại diện HCTH:
+- Đại diện TGĐ/PTGĐ:
+- Đại diện đơn vị sử dụng:
+- Người phụ trách kỹ thuật:
+
+## Đăng nhập và phân quyền
+
+- [ ] Mỗi tài khoản có mật khẩu riêng; đăng nhập lần đầu bắt buộc đổi mật khẩu.
+- [ ] Mật khẩu mới có ít nhất 12 ký tự, đủ chữ/số/ký tự đặc biệt và không vượt 72 byte UTF-8.
+- [ ] Token cũ bị thu hồi sau khi đổi/reset mật khẩu.
+- [ ] Tài khoản bị khóa không đăng nhập hoặc tiếp tục dùng phiên cũ.
+- [ ] USER chỉ thấy dữ liệu thuộc đơn vị của mình.
+- [ ] HCTH thực hiện nghiệp vụ nhưng không có quyền quản trị tài khoản.
+- [ ] ADMIN quản lý tài khoản nhưng không được coi là HCTH khi cờ tương thích tắt.
+- [ ] TGĐ phê duyệt đúng các workflow.
+- [ ] PTGĐ chỉ phê duyệt khi có số/văn bản, ngày bắt đầu/kết thúc hợp lệ và đúng phạm vi; thu hồi ủy quyền đồng thời với phê duyệt không thể lọt giao dịch cũ.
+
+## Mua sắm
+
+- [ ] HCTH ban hành thông báo nhu cầu năm và hệ thống kiểm soát mốc 15/01.
+- [ ] Đơn vị lập đề nghị định kỳ và hệ thống kiểm soát mốc 30/01.
+- [ ] HCTH tổng hợp kế hoạch và kiểm soát mốc 01/03.
+- [ ] Đề nghị đột xuất không bị buộc vào kỳ mua sắm năm.
+- [ ] Giá trị dưới 20 triệu yêu cầu tối thiểu ba báo giá.
+- [ ] Giá trị trên 20 triệu yêu cầu thông tin và file hợp đồng.
+- [ ] HCTH/TGĐ xác nhận quy tắc đúng 20.000.000 đồng; bản release hiện áp dụng nhánh hợp đồng (từ 20 triệu trở lên).
+- [ ] TGĐ/PTGĐ duyệt hoặc từ chối có lý do; đơn vị chỉnh sửa và trình lại được.
+- [ ] Lý do, người và thời điểm từ chối kế hoạch được giữ trong lịch sử dù hồ sơ đã chỉnh sửa/trình lại.
+- [ ] Nghiệm thu, bàn giao lưu đủ người giao/nhận, tình trạng, bảo hành và file.
+- [ ] Nhập kho tạo đúng số lượng tài sản, mã duy nhất và không thể nhập lặp.
+- [ ] Biểu mẫu in sử dụng ngày lưu trong hồ sơ, không tự đổi theo ngày in lại.
+
+## Sửa chữa
+
+- [ ] Đơn vị chỉ chọn được tài sản thuộc phạm vi và tạo BM.HCTH.05.04.
+- [ ] HCTH tiếp nhận/thẩm định; TGĐ/PTGĐ phê duyệt; HCTH tổ chức sửa chữa.
+- [ ] Hoàn thành bắt buộc có kết quả chạy thử đạt, nghiệm thu, bàn giao và file.
+- [ ] Lịch sử tài sản chỉ được cập nhật qua workflow, không có đường tắt ghi sửa chữa tay.
+- [ ] Hai yêu cầu đồng thời không thể tạo hai phiếu sửa chữa đang hoạt động cho cùng một tài sản.
+- [ ] Khi request lỗi, nội dung đang nhập trong modal không bị mất.
+
+## Bảo dưỡng
+
+- [ ] HCTH lập kế hoạch Quý I với dự toán, nguồn kinh phí và lịch từng tài sản.
+- [ ] Không thể thêm trùng một tài sản trong cùng kế hoạch.
+- [ ] Phê duyệt/từ chối đồng thời không ghi đè trạng thái.
+- [ ] Không thể trình/duyệt nếu tài sản đã đổi mã, đổi đơn vị, thanh lý, mồ côi hoặc đang bị workflow khác giữ.
+- [ ] Dấu vết từ chối kế hoạch bảo dưỡng vẫn còn trong lịch sử sau khi điều chỉnh.
+- [ ] Có bằng chứng thông báo đơn vị trước ít nhất ba ngày.
+- [ ] Hoàn thành từng dòng bắt buộc nghiệm thu đạt.
+- [ ] Phát hiện sửa chữa phát sinh tạo đúng phiếu sửa chữa liên kết.
+
+## Kiểm kê và thanh lý
+
+- [ ] HCTH tạo biên bản kiểm kê và nhập kết quả thực tế từng tài sản.
+- [ ] Có thể lưu tình trạng, chất lượng, ghi chú và đề xuất sửa chữa/thanh lý.
+- [ ] Revision cũ bị từ chối, không ghi đè kết quả của người khác.
+- [ ] Hoàn tất kiểm kê cập nhật tài sản đúng một lần.
+- [ ] Đề xuất thanh lý không tự chuyển tài sản sang trạng thái Thanh lý.
+- [ ] Một tài sản không có hai hồ sơ thanh lý đang hoạt động.
+- [ ] Chỉ HCTH hoàn tất thanh lý sau khi TGĐ/PTGĐ phê duyệt.
+- [ ] Sửa chữa, bảo dưỡng, đổi đơn vị và thanh lý đồng thời trên cùng tài sản chỉ có một workflow giành được reservation; các request còn lại nhận 409 và không ghi dở dang.
+
+## File đính kèm và vận hành
+
+- [ ] File giả mạo đuôi/MIME bị từ chối; ảnh/PDF hợp lệ tối đa 5 MB tải được.
+- [ ] Người chưa đăng nhập không mở được file.
+- [ ] USER không mở được file của hồ sơ thuộc đơn vị khác, kể cả khi biết URL; HCTH/TGĐ/ADMIN chỉ mở file tham chiếu bởi hồ sơ họ được phép xem.
+- [ ] Không thể lấy URL tệp do tài khoản/đơn vị khác tải lên rồi gắn vào một hồ sơ mới để chiếm quyền đọc; HCTH chỉ dùng được chứng từ nghiệp vụ đã đăng ký đúng nguồn gốc.
+- [ ] Đổi đơn vị/role hoặc tạo lại cùng username không làm tài khoản nhận được upload cũ; hồ sơ đã lưu trữ vẫn mở được file theo đúng ACL.
+- [ ] Sau khi tải lại trang, mở lại được phiếu, báo giá, hợp đồng, thông báo, biên bản bàn giao/nghiệm thu.
+- [ ] File vẫn tồn tại sau redeploy/restart backend.
+- [ ] `/health/live` và `/health/ready` phản ánh đúng trạng thái.
+- [ ] Giả lập process dừng ngay sau business commit: sự kiện còn trong `auditoutboxes`; startup/worker chuyển nó qua fsync spool vào AuditLog, readiness trả 503 và request ghi bị khóa cho tới khi drain/replay xong.
+- [ ] Production chạy đúng một backend instance; cấu hình nhiều instance bị từ chối cho tới khi có rate-limit store dùng chung.
+- [ ] Khi backend mất kết nối, UI hiện lỗi rõ, không hiển thị số 0 hoặc “không có dữ liệu” giả.
+- [ ] Menu mobile dùng được ở chiều rộng 375 px, nút thao tác không tràn màn hình.
+- [ ] Audit log ghi nhận các thao tác quan trọng và không lộ mật khẩu.
+
+## Kiểm thử kỹ thuật cuối
+
+- [ ] `npm test` backend đạt.
+- [ ] `npm run test:e2e` đạt trên database dùng một lần.
+- [ ] `npm run lint` frontend đạt.
+- [ ] `npm run build` frontend đạt với đúng API production.
+- [ ] `npm audit --omit=dev` của backend và frontend không còn vulnerability.
+- [ ] `npm run audit:data -- --verbose --fail-on-blocker` đạt 0 blocker.
+- [ ] Backup đã được khôi phục thử vào cluster/project cô lập (database vẫn tên `asset-management`) và rollback đã được diễn tập.
+
+## Xác nhận
+
+- [ ] HCTH đồng ý nghiệm thu nghiệp vụ.
+- [ ] TGĐ/PTGĐ đồng ý ma trận phê duyệt và ủy quyền.
+- [ ] Kỹ thuật xác nhận backup, bảo mật, giám sát và rollback.
+- [ ] Người chịu trách nhiệm phát hành cho phép go-live.

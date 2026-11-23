@@ -10,8 +10,10 @@
     "seed": "node seed.js",
     "db:clear": "node clear-db.js",
     "audit:data": "node audit-data.js",
+    "migrate:release-indexes": "node migrate-release-indexes.js",
+    "migrate:release-accounts": "node migrate-release-accounts.js",
     "test": "npm run test:safety",
-    "test:safety": "node --test helpers/databaseSafety.test.js helpers/procurementNotice.test.js helpers/accessControl.test.js helpers/attachmentSession.test.js helpers/dataAudit.test.js helpers/departmentAccounts.test.js helpers/delegation.test.js helpers/inventoryWorkflow.test.js helpers/maintenanceTimeline.test.js helpers/workflowDates.test.js",
+    "test:safety": "node --test \"helpers/*.test.js\" \"middleware/*.test.js\"",
     "test:e2e": "node e2e.test.js"
   },
   "dependencies": {
@@ -19,13 +21,16 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "exceljs": "^4.4.0",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.4.1",
-    "multer": "^2.1.1",
-    "zod": "^4.4.3"
+    "mongoose": "^9.12.3",
+    "multer": "^2.5.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
   }
 }

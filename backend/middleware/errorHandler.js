@@ -8,6 +8,11 @@ import { isZodError } from './validate.js';
 const errorHandler = (err, req, res, next) => {
   console.error(`[ERROR] ${req.method} ${req.originalUrl}:`, err.message);
 
+  // A streaming response (notably GridFS) may fail after headers were sent.
+  // Delegate to Express' default handler so we never attempt a second JSON
+  // response and leave the connection in an ambiguous state.
+  if (res.headersSent) return next(err);
+
   if (isZodError(err)) {
     return res.status(400).json({ message: 'Dữ liệu gửi lên không hợp lệ' });
   }
@@ -21,10 +26,14 @@ const errorHandler = (err, req, res, next) => {
     return res.status(400).json({ message: err.message });
   }
 
-  const statusCode = res.statusCode !== 200 ? res.statusCode : 500;
+  const explicitStatus = Number(err.statusCode);
+  const statusCode = explicitStatus >= 400 && explicitStatus <= 599
+    ? explicitStatus
+    : (res.statusCode !== 200 ? res.statusCode : 500);
+  const exposeMessage = statusCode < 500 || err.expose === true;
 
   res.status(statusCode).json({
-    message: err.message || 'Lỗi máy chủ nội bộ',
+    message: exposeMessage ? (err.message || 'Yêu cầu không hợp lệ') : 'Lỗi máy chủ nội bộ',
     ...(process.env.NODE_ENV !== 'production' && { stack: err.stack }),
   });
 };

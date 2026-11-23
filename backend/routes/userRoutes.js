@@ -4,28 +4,130 @@ import User from '../models/User.js';
 import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createUserSchema, resetUserPasswordSchema, updateUserSchema } from '../helpers/schemas.js';
-import logAudit from '../helpers/logAudit.js';
 import { normalizeDelegation } from '../helpers/delegation.js';
+import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
+import {
+  activeAdminFilter,
+  activeHcthFilter,
+  activeWorkflowApproverFilter,
+  removedWorkflowApprovalScopes,
+  removesActiveAdmin,
+  removesActiveHcth,
+  withAdminMutationGuard,
+} from '../helpers/adminMutationGuard.js';
 
 const router = Router();
-const SALT_ROUNDS = 10;
+const SALT_ROUNDS = 12;
 
 function publicUserQuery() {
-  return User.find().select('-password').sort({ role: 1, department: 1, username: 1 });
+  return User.find().select('-password -passwordVersion').sort({ role: 1, department: 1, username: 1 });
 }
 
-async function wouldRemoveLastActiveAdmin(user, nextRole, nextIsActive) {
-  const remainsAdmin = (nextRole || user.role) === 'ADMIN';
-  const remainsActive = nextIsActive ?? user.isActive ?? true;
-  if (remainsAdmin && remainsActive) return false;
+function normalizedPasswordVersion(user) {
+  const version = Number(user?.passwordVersion ?? 0);
+  return Number.isInteger(version) && version >= 0 ? version : 0;
+}
 
-  if (user.role !== 'ADMIN' || user.isActive === false) return false;
-  const activeAdminCount = await User.countDocuments({ role: 'ADMIN', isActive: { $ne: false } });
-  return activeAdminCount <= 1;
+function passwordVersionFilter(version) {
+  if (version === 0) {
+    return { $or: [{ passwordVersion: 0 }, { passwordVersion: { $exists: false } }] };
+  }
+  return { passwordVersion: version };
 }
 
 function isSelf(req, user) {
   return String(req.user.id) === String(user._id);
+}
+
+function httpError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode, expose: true });
+}
+
+function updateMayAffectOperationalRoles(body) {
+  return body.isActive !== undefined
+    || body.role !== undefined
+    || body.approvalDelegation !== undefined;
+}
+
+function withAuditedUserMutation(work, { guardOperationalRoles = false } = {}) {
+  return withTransactionalAudit(
+    work,
+    guardOperationalRoles ? { runTransaction: withAdminMutationGuard } : {},
+  );
+}
+
+async function assertOperationalRoleInvariants(user, changes, session, at = new Date()) {
+  const removesAdmin = removesActiveAdmin(user, changes);
+  const removesHcth = removesActiveHcth(user, changes);
+  const removedApprovalScopes = removedWorkflowApprovalScopes(user, changes, at);
+  if ((removesAdmin || removesHcth || removedApprovalScopes.length > 0) && !session) {
+    throw httpError(503, 'Thao tác thay đổi vai trò vận hành bắt buộc phải chạy trong transaction.');
+  }
+
+  if (removesAdmin) {
+    const activeAdminCount = await User.countDocuments(activeAdminFilter()).session(session);
+    if (activeAdminCount <= 1) {
+      throw httpError(400, 'Phải giữ lại ít nhất một tài khoản ADMIN đang hoạt động.');
+    }
+  }
+
+  if (removesHcth) {
+    const activeHcthCount = await User.countDocuments(activeHcthFilter()).session(session);
+    if (activeHcthCount <= 1) {
+      throw httpError(400, 'Phải giữ lại ít nhất một tài khoản HCTH đang hoạt động.');
+    }
+  }
+
+  const scopeLabels = {
+    PROCUREMENT: 'mua sắm',
+    REPAIR: 'sửa chữa',
+    MAINTENANCE: 'bảo dưỡng',
+    DISPOSAL: 'thanh lý',
+  };
+  for (const scope of removedApprovalScopes) {
+    const activeApproverCount = await User.countDocuments(
+      activeWorkflowApproverFilter(scope, at),
+    ).session(session);
+    if (activeApproverCount <= 1) {
+      throw httpError(
+        400,
+        `Phải giữ lại ít nhất một Tổng giám đốc đang hoạt động hoặc Phó Tổng giám đốc có ủy quyền ${scopeLabels[scope]} còn hiệu lực.`,
+      );
+    }
+  }
+}
+
+async function updateManagedUser(req, session) {
+  const query = User.findById(req.params.id);
+  if (session) query.session(session);
+  const user = await query;
+  if (!user) throw httpError(404, 'Không tìm thấy tài khoản.');
+
+  if (isSelf(req, user) && req.body.isActive === false) {
+    throw httpError(400, 'Không được tự khóa tài khoản đang đăng nhập.');
+  }
+  if (isSelf(req, user) && req.body.role && req.body.role !== 'ADMIN') {
+    throw httpError(400, 'Không được tự hạ quyền ADMIN của tài khoản đang đăng nhập.');
+  }
+  if (user.role !== 'DEPUTY_DIRECTOR'
+    && req.body.role === 'DEPUTY_DIRECTOR'
+    && !req.body.approvalDelegation) {
+    throw httpError(400, 'Khi chuyển sang PTGĐ phải khai báo mới hồ sơ ủy quyền (có thể để chưa kích hoạt).');
+  }
+
+  await assertOperationalRoleInvariants(user, req.body, session);
+
+  if (req.body.fullName !== undefined) user.fullName = req.body.fullName;
+  if (req.body.role !== undefined) user.role = req.body.role;
+  if (req.body.department !== undefined) user.department = req.body.department;
+  if (req.body.isActive !== undefined) user.isActive = req.body.isActive;
+  if (user.role !== 'DEPUTY_DIRECTOR') {
+    user.approvalDelegation = { isActive: false, scopes: [] };
+  } else if (req.body.approvalDelegation !== undefined) {
+    user.approvalDelegation = normalizeDelegation(req.body.approvalDelegation);
+  }
+  await user.save(session ? { session } : {});
+  return { id: user._id, username: user.username };
 }
 
 router.get('/', authMiddleware, authorizeRoles('ADMIN'), async (req, res, next) => {
@@ -40,24 +142,36 @@ router.get('/', authMiddleware, authorizeRoles('ADMIN'), async (req, res, next) 
 router.post('/', authMiddleware, authorizeRoles('ADMIN'), validateBody(createUserSchema), async (req, res, next) => {
   try {
     const username = req.body.username.toLowerCase();
-    const existing = await User.findOne({ username });
-    if (existing) return res.status(409).json({ message: 'Tên đăng nhập đã tồn tại.' });
-
     const passwordHash = await bcrypt.hash(req.body.password, SALT_ROUNDS);
-    const user = await User.create({
-      username,
-      password: passwordHash,
-      fullName: req.body.fullName,
-      role: req.body.role,
-      department: req.body.department,
-      isActive: req.body.isActive ?? true,
-      approvalDelegation: req.body.role === 'DEPUTY_DIRECTOR'
-        ? normalizeDelegation(req.body.approvalDelegation)
-        : { isActive: false, scopes: [] },
+    const mutation = await withAuditedUserMutation(async ({ session, audit }) => {
+      const existing = await User.findOne({ username }).session(session);
+      if (existing) throw httpError(409, 'Tên đăng nhập đã tồn tại.');
+
+      const [user] = await User.create([{
+        username,
+        password: passwordHash,
+        fullName: req.body.fullName,
+        role: req.body.role,
+        department: req.body.department,
+        isActive: req.body.isActive ?? true,
+        mustChangePassword: true,
+        passwordVersion: 0,
+        passwordChangedAt: new Date(),
+        approvalDelegation: req.body.role === 'DEPUTY_DIRECTOR'
+          ? normalizeDelegation(req.body.approvalDelegation)
+          : { isActive: false, scopes: [] },
+      }], { session });
+      await audit({
+        action: 'TẠO MỚI',
+        entity: 'Tài khoản',
+        entityId: user.username,
+        user: req.user.username,
+        details: `Tạo tài khoản ${user.username} (${user.role})`,
+      });
+      return { id: user._id };
     });
 
-    await logAudit('TẠO MỚI', 'Tài khoản', user.username, req.user.username, `Tạo tài khoản ${user.username} (${user.role})`);
-    const created = await User.findById(user._id).select('-password');
+    const created = await User.findById(mutation.id).select('-password');
     res.status(201).json(created);
   } catch (error) {
     next(error);
@@ -66,38 +180,20 @@ router.post('/', authMiddleware, authorizeRoles('ADMIN'), validateBody(createUse
 
 router.put('/:id', authMiddleware, authorizeRoles('ADMIN'), validateBody(updateUserSchema), async (req, res, next) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    const guardOperationalRoles = updateMayAffectOperationalRoles(req.body);
+    const mutation = await withAuditedUserMutation(async ({ session, audit }) => {
+      const result = await updateManagedUser(req, session);
+      await audit({
+        action: 'CẬP NHẬT',
+        entity: 'Tài khoản',
+        entityId: result.username,
+        user: req.user.username,
+        details: `Cập nhật tài khoản ${result.username}`,
+      });
+      return result;
+    }, { guardOperationalRoles });
 
-    if (isSelf(req, user) && req.body.isActive === false) {
-      return res.status(400).json({ message: 'Không được tự khóa tài khoản đang đăng nhập.' });
-    }
-    if (isSelf(req, user) && req.body.role && req.body.role !== 'ADMIN') {
-      return res.status(400).json({ message: 'Không được tự hạ quyền ADMIN của tài khoản đang đăng nhập.' });
-    }
-    if (await wouldRemoveLastActiveAdmin(user, req.body.role, req.body.isActive)) {
-      return res.status(400).json({ message: 'Phải giữ lại ít nhất một tài khoản ADMIN đang hoạt động.' });
-    }
-    if (user.role !== 'DEPUTY_DIRECTOR'
-      && req.body.role === 'DEPUTY_DIRECTOR'
-      && !req.body.approvalDelegation) {
-      return res.status(400).json({ message: 'Khi chuyển sang PTGĐ phải khai báo mới hồ sơ ủy quyền (có thể để chưa kích hoạt).' });
-    }
-
-    if (req.body.fullName !== undefined) user.fullName = req.body.fullName;
-    if (req.body.role !== undefined) user.role = req.body.role;
-    if (req.body.department !== undefined) user.department = req.body.department;
-    if (req.body.isActive !== undefined) user.isActive = req.body.isActive;
-    const resultingRole = req.body.role ?? user.role;
-    if (resultingRole !== 'DEPUTY_DIRECTOR') {
-      user.approvalDelegation = { isActive: false, scopes: [] };
-    } else if (req.body.approvalDelegation !== undefined) {
-      user.approvalDelegation = normalizeDelegation(req.body.approvalDelegation);
-    }
-    await user.save();
-
-    await logAudit('CẬP NHẬT', 'Tài khoản', user.username, req.user.username, `Cập nhật tài khoản ${user.username}`);
-    const updated = await User.findById(user._id).select('-password');
+    const updated = await User.findById(mutation.id).select('-password');
     res.json(updated);
   } catch (error) {
     next(error);
@@ -106,14 +202,46 @@ router.put('/:id', authMiddleware, authorizeRoles('ADMIN'), validateBody(updateU
 
 router.put('/:id/password', authMiddleware, authorizeRoles('ADMIN'), validateBody(resetUserPasswordSchema), async (req, res, next) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    const passwordHash = await bcrypt.hash(req.body.password, SALT_ROUNDS);
+    await withAuditedUserMutation(async ({ session, audit }) => {
+      const user = await User.findById(req.params.id)
+        .select('username password passwordVersion')
+        .session(session);
+      if (!user) throw httpError(404, 'Không tìm thấy tài khoản.');
+      if (await bcrypt.compare(req.body.password, user.password)) {
+        throw httpError(400, 'Mật khẩu tạm thời mới phải khác mật khẩu hiện tại.');
+      }
 
-    user.password = await bcrypt.hash(req.body.password, SALT_ROUNDS);
-    await user.save();
+      const version = normalizedPasswordVersion(user);
+      const result = await User.updateOne(
+        {
+          _id: user._id,
+          password: user.password,
+          ...passwordVersionFilter(version),
+        },
+        {
+          $set: {
+            password: passwordHash,
+            mustChangePassword: true,
+            passwordChangedAt: new Date(),
+          },
+          $inc: { passwordVersion: 1 },
+        },
+        { session },
+      );
+      if (result.modifiedCount !== 1) {
+        throw httpError(409, 'Mật khẩu vừa được đặt lại trong một phiên khác. Hãy tải lại danh sách tài khoản.');
+      }
+      await audit({
+        action: 'CẬP NHẬT',
+        entity: 'Tài khoản',
+        entityId: user.username,
+        user: req.user.username,
+        details: `Đặt lại mật khẩu tài khoản ${user.username}`,
+      });
+    });
 
-    await logAudit('CẬP NHẬT', 'Tài khoản', user.username, req.user.username, `Đặt lại mật khẩu tài khoản ${user.username}`);
-    res.json({ message: 'Đã đặt lại mật khẩu.' });
+    res.json({ message: 'Đã đặt mật khẩu tạm thời, thu hồi phiên cũ và yêu cầu người dùng đổi mật khẩu khi đăng nhập.' });
   } catch (error) {
     next(error);
   }
@@ -121,17 +249,28 @@ router.put('/:id/password', authMiddleware, authorizeRoles('ADMIN'), validateBod
 
 router.delete('/:id', authMiddleware, authorizeRoles('ADMIN'), async (req, res, next) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
-    if (isSelf(req, user)) {
-      return res.status(400).json({ message: 'Không được tự xóa tài khoản đang đăng nhập.' });
-    }
-    if (await wouldRemoveLastActiveAdmin(user, undefined, false)) {
-      return res.status(400).json({ message: 'Phải giữ lại ít nhất một tài khoản ADMIN đang hoạt động.' });
-    }
+    const deleted = await withAuditedUserMutation(async ({ session, audit }) => {
+      const user = await User.findById(req.params.id).session(session);
+      if (!user) throw httpError(404, 'Không tìm thấy tài khoản.');
+      if (isSelf(req, user)) {
+        throw httpError(400, 'Không được tự xóa tài khoản đang đăng nhập.');
+      }
+      await assertOperationalRoleInvariants(user, { isActive: false }, session);
 
-    await User.deleteOne({ _id: user._id });
-    await logAudit('XÓA', 'Tài khoản', user.username, req.user.username, `Xóa tài khoản ${user.username}`);
+      const result = await User.deleteOne({ _id: user._id }).session(session);
+      if (result.deletedCount !== 1) {
+        throw httpError(409, 'Tài khoản vừa được thay đổi trong một phiên khác. Hãy tải lại danh sách.');
+      }
+      await audit({
+        action: 'XÓA',
+        entity: 'Tài khoản',
+        entityId: user.username,
+        user: req.user.username,
+        details: `Xóa tài khoản ${user.username}`,
+      });
+      return { username: user.username };
+    }, { guardOperationalRoles: true });
+
     res.json({ message: 'Đã xóa tài khoản.' });
   } catch (error) {
     next(error);

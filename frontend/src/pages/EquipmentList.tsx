@@ -9,6 +9,7 @@ import type { AuthUser, Equipment } from '../lib/types';
 import { readWorkbookRows, writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
+import QueryErrorState from '../components/QueryErrorState';
 
 interface OutletCtx {
   user: AuthUser;
@@ -51,10 +52,11 @@ export default function EquipmentList() {
 
   const queryClient = useQueryClient();
 
-  const { data: allEquipments = [], isLoading } = useQuery({
+  const equipmentQuery = useQuery({
     queryKey: ['equipments'],
     queryFn: () => api.get<Equipment[]>('/api/equipments')
   });
+  const { data: allEquipments = [], isLoading } = equipmentQuery;
 
   const equipments = React.useMemo(() => {
     if (user.role === 'ADMIN' || isHcthRole(user.role)) return allEquipments;
@@ -159,13 +161,13 @@ export default function EquipmentList() {
     mutationFn: (code: string) => api.delete(`/api/equipments/${code}`),
     onSuccess: (_, code) => {
       queryClient.invalidateQueries({ queryKey: ['equipments'] });
-      toast.success(`Đã xóa ${code} thành công.`);
+      toast.success(`Đã lưu trữ tài sản ${code} thành công.`);
     },
-    onError: () => toast.error('Lỗi khi xóa thiết bị.')
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Không thể lưu trữ tài sản.'))
   });
 
   const handleDelete = async (equip: Equipment) => {
-    if (!confirm(`Bạn có chắc muốn xóa thiết bị "${equip.name}" (${equip.code})?`)) return;
+    if (!confirm(`Chuyển tài sản đã thanh lý "${equip.name}" (${equip.code}) vào kho lưu trữ?`)) return;
     deleteMutation.mutate(equip.code);
   };
 
@@ -235,6 +237,16 @@ export default function EquipmentList() {
     }
   };
 
+  if (equipmentQuery.isError) {
+    return (
+      <QueryErrorState
+        message="Không thể tải danh mục thiết bị. Hệ thống không hiển thị danh sách trống thay cho lỗi kết nối."
+        onRetry={() => { void equipmentQuery.refetch(); }}
+        isRetrying={equipmentQuery.isFetching}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
 
@@ -286,7 +298,7 @@ export default function EquipmentList() {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
-         <div className="flex gap-3 w-full sm:w-auto">
+         <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap">
             <div className="relative w-full sm:max-w-xs">
                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                <input
@@ -300,7 +312,7 @@ export default function EquipmentList() {
             <select
                value={deptFilter}
                onChange={(e) => { setDeptFilter(e.target.value); setCurrentPage(1); }}
-               className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-w-[180px]"
+               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[180px] sm:w-auto"
             >
                <option value="all">Tất cả đơn vị ({equipments.length})</option>
                {departments.map(d => (
@@ -310,7 +322,7 @@ export default function EquipmentList() {
             <select
                value={statusFilter}
                onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
-               className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-w-[150px]"
+               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[150px] sm:w-auto"
             >
                <option value="all">Tất cả trạng thái</option>
                <option value="Tốt">✅ Tốt</option>
@@ -360,17 +372,17 @@ export default function EquipmentList() {
                             </td>
                             <td className="p-4 align-middle text-right">
                                 <div className="flex justify-end gap-1">
-                                    <NavLink to={`/equipment/${item.code}`} className="p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="Xem Lý lịch">
-                                        <Eye className="w-4 h-4" />
+                                    <NavLink to={`/equipment/${item.code}`} aria-label={`Xem lý lịch ${item.code}`} className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="Xem Lý lịch">
+                                        <Eye className="w-4 h-4" aria-hidden="true" />
                                     </NavLink>
                                     {isHcthRole(user.role) && item.status !== 'Thanh lý' && (
-                                      <button onClick={() => openEdit(item)} className="p-2 hover:bg-slate-100 rounded-md text-blue-600 transition-colors" title="Sửa">
-                                          <Edit className="w-4 h-4" />
+                                      <button onClick={() => openEdit(item)} aria-label={`Sửa ${item.code}`} className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded-md text-blue-600 transition-colors" title="Sửa">
+                                          <Edit className="w-4 h-4" aria-hidden="true" />
                                       </button>
                                     )}
-                                    {isHcthRole(user.role) && (
-                                      <button onClick={() => handleDelete(item)} className="p-2 hover:bg-red-50 rounded-md text-red-600 transition-colors" title="Xóa">
-                                          <Trash2 className="w-4 h-4" />
+                                    {isHcthRole(user.role) && item.status === 'Thanh lý' && (
+                                      <button onClick={() => handleDelete(item)} disabled={deleteMutation.isPending} aria-label={`Lưu trữ ${item.code}`} className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-red-50 rounded-md text-red-600 transition-colors disabled:cursor-not-allowed disabled:opacity-50" title="Lưu trữ tài sản đã thanh lý">
+                                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                                       </button>
                                     )}
                                 </div>

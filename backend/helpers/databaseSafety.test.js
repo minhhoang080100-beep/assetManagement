@@ -7,6 +7,7 @@ import {
   buildIsolatedE2eMongoTarget,
   expectedDatabaseResetConfirmation,
   inspectMongoTarget,
+  mongoTargetFingerprint,
 } from './databaseSafety.js';
 
 const assertAllowed = (overrides = {}) => assertDestructiveDatabaseTarget({
@@ -31,6 +32,18 @@ test('hỗ trợ URI replica set chỉ gồm các địa chỉ loopback', () => 
   );
   assert.equal(target.isLocal, true);
   assert.equal(target.databaseName, 'assets-e2e');
+});
+
+test('fingerprint target che thông tin xác thực nhưng ràng buộc host và database', () => {
+  const first = mongoTargetFingerprint('mongodb+srv://user:secret@cluster-a.mongodb.net/asset-management');
+  const sameTarget = mongoTargetFingerprint('mongodb+srv://other:password@cluster-a.mongodb.net/asset-management');
+  const otherCluster = mongoTargetFingerprint('mongodb+srv://user:secret@cluster-b.mongodb.net/asset-management');
+  const firstPort = mongoTargetFingerprint('mongodb://user:secret@db.example:27017/asset-management');
+  const otherPort = mongoTargetFingerprint('mongodb://user:secret@db.example:27018/asset-management');
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(first, sameTarget);
+  assert.notEqual(first, otherCluster);
+  assert.notEqual(firstPort, otherPort);
 });
 
 test('từ chối URI thiếu tên database', () => {
@@ -156,8 +169,28 @@ test('E2E từ xa bắt buộc TEST_MONGODB_URI và opt-in riêng', () => {
   const target = buildIsolatedE2eMongoTarget({
     ...input,
     allowRemote: REMOTE_E2E_CONFIRMATION,
+    generatedDatabaseName: 'codex_e2e_remote_run',
   });
-  assert.equal(target.dbName, 'assets-e2e');
+  assert.equal(target.dbName, 'codex_e2e_remote_run');
+  assert.equal(
+    target.uri,
+    'mongodb+srv://user:secret@example.mongodb.net/codex_e2e_remote_run',
+  );
+});
+
+test('mỗi E2E từ TEST_MONGODB_URI dùng database riêng thay vì database chia sẻ', () => {
+  const first = buildIsolatedE2eMongoTarget({
+    testUri: 'mongodb://127.0.0.1:27017/assets-e2e?replicaSet=rs0',
+    generatedDatabaseName: 'codex_e2e_run_a',
+  });
+  const second = buildIsolatedE2eMongoTarget({
+    testUri: 'mongodb://127.0.0.1:27017/assets-e2e?replicaSet=rs0',
+    generatedDatabaseName: 'codex_e2e_run_b',
+  });
+  assert.equal(first.dbName, 'codex_e2e_run_a');
+  assert.equal(second.dbName, 'codex_e2e_run_b');
+  assert.notEqual(first.uri, second.uri);
+  assert.match(first.uri, /\/codex_e2e_run_a\?replicaSet=rs0$/);
 });
 
 test('E2E từ chối TEST_MONGODB_URI có tên mơ hồ hoặc production', () => {

@@ -1,8 +1,23 @@
 import { z } from 'zod';
 import { VALID_EQUIPMENT_TYPES } from './constants.js';
+import { BCRYPT_MAX_PASSWORD_BYTES, isBcryptSafePassword } from './passwordPolicy.js';
 
 const nonEmptyString = z.string().trim().min(1);
 const optionalString = z.string().trim().optional().or(z.literal(''));
+// Passwords are opaque credentials. Do not trim them: create/reset/change and
+// later login must compare the exact same byte sequence, including any
+// deliberate leading or trailing spaces.
+const passwordInput = z.string().min(1).max(200);
+const strongPasswordSchema = z.string()
+  .min(12, 'Mật khẩu phải có ít nhất 12 ký tự')
+  .max(200)
+  .refine(
+    isBcryptSafePassword,
+    `Mật khẩu không được vượt quá ${BCRYPT_MAX_PASSWORD_BYTES} byte UTF-8`,
+  )
+  .refine((value) => /[A-Za-zÀ-ỹ]/u.test(value), 'Mật khẩu phải có ít nhất một chữ cái')
+  .refine((value) => /\d/.test(value), 'Mật khẩu phải có ít nhất một chữ số')
+  .refine((value) => /[^\p{L}\p{N}\s]/u.test(value), 'Mật khẩu phải có ít nhất một ký tự đặc biệt');
 const mongoId = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'ID không hợp lệ');
 const dateOrDateTime = z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không hợp lệ'));
 const approvalDelegationSchema = z.object({
@@ -17,6 +32,9 @@ const approvalDelegationSchema = z.object({
   if (!data.validFrom) ctx.addIssue({ code: 'custom', path: ['validFrom'], message: 'Cần ngày bắt đầu ủy quyền.' });
   if (!data.validUntil) ctx.addIssue({ code: 'custom', path: ['validUntil'], message: 'Cần ngày kết thúc ủy quyền.' });
   if (data.scopes.length === 0) ctx.addIssue({ code: 'custom', path: ['scopes'], message: 'Cần ít nhất một phạm vi ủy quyền.' });
+  if (new Set(data.scopes).size !== data.scopes.length) {
+    ctx.addIssue({ code: 'custom', path: ['scopes'], message: 'Phạm vi ủy quyền không được lặp.' });
+  }
   if (data.validFrom && data.validUntil && new Date(data.validFrom) > new Date(data.validUntil)) {
     ctx.addIssue({ code: 'custom', path: ['validUntil'], message: 'Ngày kết thúc phải sau ngày bắt đầu.' });
   }
@@ -65,11 +83,6 @@ export const bulkEquipmentSchema = z.array(createEquipmentSchema.extend({
   code: nonEmptyString,
 }).omit({ typeCode: true })).min(1).max(1000);
 
-export const equipmentMaintenanceSchema = z.object({
-  type: z.enum(['Bảo dưỡng', 'Sửa chữa', 'Thay thế linh kiện', 'Nghiệm thu mới', 'Nhập kho', 'Kiểm kê', 'Thanh lý']).default('Bảo dưỡng'),
-  description: nonEmptyString.max(2000),
-});
-
 export const createRepairSchema = z.object({
   equipmentId: mongoId,
   issue: nonEmptyString.max(3000),
@@ -90,6 +103,7 @@ const acceptanceSchema = z.object({
 
 export const updateRepairSchema = z.object({
   status: repairStatusSchema,
+  rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),
   hcthAssessment: z.enum(['Đúng thực tế', 'Khác']).optional(),
   hcthAssessmentNote: optionalString,
   hcthProposal: optionalString,
@@ -98,6 +112,14 @@ export const updateRepairSchema = z.object({
   performedBy: optionalString,
   completedDate: dateOrDateTime.optional(),
   acceptance: acceptanceSchema.optional(),
+}).superRefine((data, ctx) => {
+  if (data.status === 'Từ chối' && !data.rejectionReason) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['rejectionReason'],
+      message: 'Cần nhập lý do từ chối.',
+    });
+  }
 });
 
 const procurementItemSchema = z.object({
@@ -350,16 +372,30 @@ export const createDisposalRequestSchema = z.object({
 export const updateDisposalRequestSchema = z.object({
   status: z.enum(['TGĐ phê duyệt', 'Từ chối', 'Đã thanh lý']),
   note: optionalString,
+  rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),
+}).superRefine((data, ctx) => {
+  if (data.status === 'Từ chối' && !data.rejectionReason) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['rejectionReason'],
+      message: 'Cần nhập lý do từ chối.',
+    });
+  }
 });
 
 export const loginSchema = z.object({
   username: nonEmptyString.max(100),
-  password: nonEmptyString.max(200),
+  password: passwordInput,
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: passwordInput,
+  newPassword: strongPasswordSchema,
 });
 
 export const createUserSchema = z.object({
   username: nonEmptyString.max(100),
-  password: z.string().min(6, 'Mật khẩu tối thiểu 6 ký tự').max(200),
+  password: strongPasswordSchema,
   fullName: nonEmptyString.max(200),
   role: userRoleSchema.default('USER'),
   department: nonEmptyString.max(300),
@@ -386,5 +422,5 @@ export const updateUserSchema = z.object({
 });
 
 export const resetUserPasswordSchema = z.object({
-  password: z.string().min(6, 'Mật khẩu tối thiểu 6 ký tự').max(200),
+  password: strongPasswordSchema,
 });

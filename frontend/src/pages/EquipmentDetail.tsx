@@ -1,67 +1,34 @@
-import { useState, useRef } from 'react';
+import { useRef } from 'react';
 import { ArrowLeft, Settings, Clock, Wrench, CheckCircle2, AlertTriangle, Package, Calendar, MapPin, QrCode, ClipboardList, FileText } from 'lucide-react';
-import { NavLink, useOutletContext, useParams } from 'react-router-dom';
+import { NavLink, useParams } from 'react-router-dom';
 
 import { useReactToPrint } from 'react-to-print';
 import api from '../lib/api';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
+import { useQuery } from '@tanstack/react-query';
 import QRPrintTemplate from '../components/templates/QRPrintTemplate';
-import HandoverPrintTemplate from '../components/templates/HandoverPrintTemplate';
-import type { AuthUser, Equipment, EquipmentHistoryEvent, Repair } from '../lib/types';
-import { isHcthRole } from '../lib/access';
-
-interface OutletCtx {
-  user: AuthUser;
-}
-
-interface MaintenancePayload {
-  type: EquipmentHistoryEvent['type'];
-  description: string;
-}
+import QueryErrorState from '../components/QueryErrorState';
+import type { Equipment, Repair } from '../lib/types';
 
 export default function EquipmentDetail() {
   const { id } = useParams<{ id: string }>();
-  const { user } = useOutletContext<OutletCtx>();
   const qrPrintRef = useRef(null);
-  const handoverPrintRef = useRef(null);
-  const queryClient = useQueryClient();
-
-  // Maintenance modal state
-  const [showMaintModal, setShowMaintModal] = useState(false);
-  const [maintType, setMaintType] = useState<EquipmentHistoryEvent['type']>('Bảo dưỡng');
-  const [maintDesc, setMaintDesc] = useState('');
 
   const handlePrintQR = useReactToPrint({
     contentRef: qrPrintRef,
     documentTitle: `QR_Code_${id}`,
   });
 
-  const handlePrintHandover = useReactToPrint({
-    contentRef: handoverPrintRef,
-    documentTitle: `Bien_Ban_Ban_Giao_${id}`,
-  });
-
-  const maintMutation = useMutation({
-    mutationFn: (data: MaintenancePayload) => api.post<Equipment, MaintenancePayload>(`/api/equipments/${id}/maintenance`, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipments', id] });
-      setShowMaintModal(false);
-      setMaintDesc('');
-      toast.success('Đã ghi nhận bảo dưỡng thành công!');
-    },
-    onError: () => toast.error('Lỗi ghi nhận.')
-  });
-
-  const { data: equipment, isLoading: loadingEq } = useQuery({
+  const equipmentQuery = useQuery({
     queryKey: ['equipments', id],
     queryFn: () => api.get<Equipment>(`/api/equipments/${id}`)
   });
+  const { data: equipment, isLoading: loadingEq } = equipmentQuery;
 
-  const { data: allRepairs = [], isLoading: loadingRep } = useQuery({
+  const repairQuery = useQuery({
     queryKey: ['repairs'],
     queryFn: () => api.get<Repair[]>('/api/repairs')
   });
+  const { data: allRepairs = [], isLoading: loadingRep } = repairQuery;
 
   const loading = loadingEq || loadingRep;
   const repairs = allRepairs.filter((r) => r.equipmentCode === id);
@@ -90,6 +57,14 @@ export default function EquipmentDetail() {
         default: return 'bg-slate-100 text-slate-700';
     }
   };
+
+  if (equipmentQuery.isError || repairQuery.isError) return (
+    <QueryErrorState
+      message="Không thể tải đủ lý lịch thiết bị và phiếu sửa chữa. Vui lòng thử lại; đây không phải trạng thái “không có dữ liệu”."
+      onRetry={() => { void Promise.all([equipmentQuery.refetch(), repairQuery.refetch()]); }}
+      isRetrying={equipmentQuery.isFetching || repairQuery.isFetching}
+    />
+  );
 
   if (loading) return (
     <div className="flex items-center justify-center p-16">
@@ -130,13 +105,11 @@ export default function EquipmentDetail() {
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
-            {isHcthRole(user.role) && (
-              <button onClick={() => setShowMaintModal(true)} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Ghi nhận bảo dưỡng định kỳ">
-                 <ClipboardList className="mr-2 h-4 w-4" /> Ghi Bảo dưỡng
-              </button>
-            )}
-            <button onClick={() => handlePrintHandover()} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-emerald-600 text-white hover:bg-emerald-700 h-10 px-4 py-2 transition-colors" title="In Biên bản bàn giao (BM.05.03)">
-               <FileText className="mr-2 h-4 w-4" /> In BB Bàn giao
+            <NavLink to="/maintenance-plan" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Mở quy trình kế hoạch và nghiệm thu bảo dưỡng">
+               <ClipboardList className="mr-2 h-4 w-4" /> Quy trình Bảo dưỡng
+            </NavLink>
+            <button disabled className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-slate-100 text-slate-500 h-10 px-4 py-2 cursor-not-allowed opacity-70" title="Chưa thể in: hồ sơ chưa có bản ghi bàn giao với ngày, bên giao và bên nhận" aria-label="Chưa thể in biên bản bàn giao vì hồ sơ chưa có dữ liệu bàn giao đầy đủ">
+               <FileText className="mr-2 h-4 w-4" /> BB Bàn giao: chưa có dữ liệu
             </button>
             <button onClick={() => handlePrintQR()} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border h-10 px-4 py-2 transition-colors" title="In mã QR dán lên thiết bị">
                <QrCode className="mr-2 h-4 w-4" /> In Tem QR
@@ -263,65 +236,18 @@ export default function EquipmentDetail() {
                  </div>
                ))}
 
-               {/* Bàn giao ban đầu */}
-               <div className="relative pl-6">
-                  <span className="absolute -left-[1.35rem] bg-background border border-green-200 p-1.5 rounded-full flex items-center justify-center">
-                     <CheckCircle2 className="w-4 h-4 text-green-500" />
-                  </span>
-                  <div className="flex justify-between items-start mb-1">
-                     <h4 className="font-medium text-green-600">Bàn giao & Nghiệm thu</h4>
-                     <span className="text-xs text-muted-foreground bg-slate-100 px-2 py-1 rounded">{equipment.purchaseYear}</span>
-                  </div>
-                  <p className="text-sm text-muted-foreground">
-                    Lắp đặt và bàn giao thiết bị cho {equipment.department}. Tình trạng ban đầu: Mới 100%.
-                  </p>
-               </div>
             </div>
 
             {repairs.length === 0 && history.length === 0 && (
-              <div className="mt-4 p-4 bg-green-50 rounded-lg border border-green-100 text-center">
-                <CheckCircle2 className="w-6 h-6 text-green-500 mx-auto mb-2" />
-                <p className="text-sm text-green-700 font-medium">Thiết bị này chưa có lịch sử sửa chữa nào</p>
-                <p className="text-xs text-green-600 mt-1">Hoạt động tốt kể từ khi bàn giao.</p>
+              <div className="mt-4 p-4 bg-slate-50 rounded-lg border border-slate-200 text-center">
+                <Clock className="w-6 h-6 text-slate-400 mx-auto mb-2" />
+                <p className="text-sm text-slate-700 font-medium">Chưa có sự kiện vòng đời được ghi nhận</p>
+                <p className="text-xs text-slate-500 mt-1">Hệ thống không tự suy đoán bàn giao, nghiệm thu hay tình trạng từ năm mua.</p>
               </div>
             )}
          </div>
       </div>
 
-
-      {/* Modal Ghi nhận Bảo dưỡng */}
-      {showMaintModal && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-           <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
-              <div className="p-6 border-b">
-                 <h2 className="text-xl font-bold flex items-center gap-2"><ClipboardList className="text-blue-600 w-5 h-5"/> Ghi nhận Bảo dưỡng / Sửa chữa (BM.05.06)</h2>
-                 <p className="text-sm text-muted-foreground mt-1">Thiết bị: {equipment.name} ({equipment.code})</p>
-              </div>
-              <div className="p-6 space-y-4">
-                 <div className="space-y-2">
-                   <label className="text-sm font-medium">Loại thao tác</label>
-                   <select value={maintType} onChange={e => setMaintType(e.target.value as EquipmentHistoryEvent['type'])} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
-                     <option value="Bảo dưỡng">Bảo dưỡng định kỳ</option>
-                     <option value="Sửa chữa">Sửa chữa</option>
-                     <option value="Thay thế linh kiện">Thay thế linh kiện</option>
-                   </select>
-                 </div>
-                 <div className="space-y-2">
-                   <label className="text-sm font-medium">Nội dung thực hiện</label>
-                   <textarea value={maintDesc} onChange={e => setMaintDesc(e.target.value)} className="flex min-h-[100px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="VD: Vệ sinh bụi bên trong, thay keo tản nhiệt CPU, kiểm tra ổ cứng..."></textarea>
-                 </div>
-              </div>
-              <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                 <button onClick={() => setShowMaintModal(false)} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100">Hủy</button>
-                 <button onClick={() => maintMutation.mutate({ type: maintType, description: maintDesc })} disabled={!maintDesc || maintMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50">
-                   {maintMutation.isPending ? 'Đang lưu...' : 'Ghi nhận'}
-                 </button>
-              </div>
-           </div>
-        </div>
-      )}
-
-      <HandoverPrintTemplate equipment={equipment} printRef={handoverPrintRef} />
       <QRPrintTemplate equipment={equipment} printRef={qrPrintRef} />
     </div>
   );

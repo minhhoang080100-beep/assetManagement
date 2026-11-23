@@ -1,6 +1,13 @@
+import {
+  canUserApproveScope,
+  delegationValidationErrors,
+} from './delegation.js';
+
 export const APPLICATION_DATABASE_AUDIT_CONFIRMATION = 'READ_ONLY_ONLY';
 
 export const AUDIT_COLLECTIONS = Object.freeze({
+  auditOutboxes: 'auditoutboxes',
+  counters: 'counters',
   users: 'users',
   equipment: 'equipment',
   repairs: 'repairrequests',
@@ -17,6 +24,7 @@ export const TRANSACTION_TOPOLOGIES = new Set([
 ]);
 
 export const EXPECTED_UNIQUE_INDEXES = Object.freeze([
+  { collection: 'counters', key: { key: 1 }, unique: true, label: 'counters.key' },
   { collection: 'users', key: { username: 1 }, unique: true, label: 'users.username' },
   { collection: 'equipment', key: { code: 1 }, unique: true, label: 'equipment.code' },
   { collection: 'repairrequests', key: { reqCode: 1 }, unique: true, label: 'repairrequests.reqCode' },
@@ -41,12 +49,20 @@ export const EXPECTED_UNIQUE_INDEXES = Object.freeze([
     name: 'unique_procurement_import_unit',
     label: 'equipment.procurementSource',
   },
+  {
+    collection: 'auditlogs',
+    key: { eventId: 1 },
+    unique: true,
+    sparse: true,
+    label: 'auditlogs.eventId',
+  },
 ]);
 
 const ALLOWED_ROLES = new Set(['ADMIN', 'HCTH', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR']);
-const ALLOWED_SCOPES = new Set(['PROCUREMENT', 'REPAIR', 'MAINTENANCE', 'DISPOSAL']);
+const REPAIRING_STATUS = 'Đang sửa chữa';
 const ACTIVE_REPAIR_STATUSES = new Set(['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa']);
 const ACTIVE_MAINTENANCE_STATUSES = new Set(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt']);
+const RESERVED_MAINTENANCE_STATUSES = new Set(['Chờ duyệt', 'TGĐ phê duyệt']);
 const ACTIVE_DISPOSAL_STATUSES = new Set(['Chờ duyệt', 'TGĐ phê duyệt']);
 
 const normalize = (value) => String(value ?? '').trim().toLocaleLowerCase('vi-VN');
@@ -59,6 +75,10 @@ function safeDate(value) {
   if (!value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function canApproveScopeAt(user, scope, now) {
+  return canUserApproveScope(user, scope, now);
 }
 
 function groupDuplicates(values, keyOf) {
@@ -92,7 +112,8 @@ function matchesExpectedIndex(index, expected) {
   if (!keysEqual(index?.key, expected.key)) return false;
   if (expected.unique === true && index.unique !== true) return false;
   if (expected.sparse === true && index.sparse !== true) return false;
-  if (expected.name && index.name !== expected.name) return false;
+  // Index names are operational labels; key and safety options enforce the
+  // invariant. Accept an equivalent existing index under another name.
   if (expected.partialFilterExpression
     && !objectsEqual(index.partialFilterExpression, expected.partialFilterExpression)) return false;
   return true;
@@ -189,13 +210,15 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   const disposals = snapshot.disposals || [];
   const rejectedProcurements = snapshot.rejectedProcurements || [];
   const procurementNotices = snapshot.procurementNotices || [];
+  const auditOutboxPendingCount = Number(snapshot.auditOutboxPendingCount || 0);
   const collectionsPresent = new Set(snapshot.collectionsPresent || []);
   const indexes = snapshot.indexes || {};
   const indexReadErrors = new Set(snapshot.indexReadErrors || []);
   const checks = [];
   const maps = equipmentMaps(equipment);
 
-  const activeAdmins = users.filter((user) => isActiveUser(user) && user.role === 'ADMIN');
+  const activeUsers = users.filter(isActiveUser);
+  const activeAdmins = activeUsers.filter((user) => user.role === 'ADMIN');
   addCheck(checks, {
     id: 'ACTIVE_SYSTEM_ADMIN',
     severity: 'BLOCKER',
@@ -205,7 +228,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     sampleLimit,
   });
 
-  const activeHcth = users.filter((user) => isActiveUser(user) && user.role === 'HCTH');
+  const activeHcth = activeUsers.filter((user) => user.role === 'HCTH');
   addCheck(checks, {
     id: 'ACTIVE_HCTH',
     severity: 'BLOCKER',
@@ -214,6 +237,26 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     recommendedAction: 'Chuyển tài khoản nghiệp vụ HCTH sang role HCTH sau khi đã có ADMIN hệ thống riêng.',
     sampleLimit,
   });
+
+  const approvalScopes = [
+    { scope: 'PROCUREMENT', id: 'ACTIVE_PROCUREMENT_APPROVER', label: 'mua sắm' },
+    { scope: 'REPAIR', id: 'ACTIVE_REPAIR_APPROVER', label: 'sửa chữa' },
+    { scope: 'MAINTENANCE', id: 'ACTIVE_MAINTENANCE_APPROVER', label: 'bảo dưỡng' },
+    { scope: 'DISPOSAL', id: 'ACTIVE_DISPOSAL_APPROVER', label: 'thanh lý' },
+  ];
+  for (const { scope, id, label } of approvalScopes) {
+    const activeApprovers = activeUsers.filter((user) => canApproveScopeAt(user, scope, now));
+    addCheck(checks, {
+      id,
+      severity: 'BLOCKER',
+      issues: activeApprovers.length > 0
+        ? []
+        : [{ reason: `Không có người phê duyệt ${label} đang có thẩm quyền` }],
+      message: `Database phải có ít nhất một TGĐ đang hoạt động hoặc PTGĐ có ủy quyền ${label} còn hiệu lực.`,
+      recommendedAction: `Kích hoạt tài khoản TGĐ hoặc lập ủy quyền ${label} hợp lệ cho PTGĐ trước khi go-live.`,
+      sampleLimit,
+    });
+  }
 
   const legacyHcthAdmins = activeAdmins.filter((user) => {
     const department = normalize(user.department);
@@ -252,6 +295,62 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     mapSample: ({ key, group }) => ({ normalizedUsername: key, usernames: group.map((user) => user.username) }),
   });
 
+  const duplicateActivePasswordHashes = groupDuplicates(
+    activeUsers,
+    (user) => (hasText(user.password) ? String(user.password) : ''),
+  );
+  addCheck(checks, {
+    id: 'DUPLICATE_ACTIVE_PASSWORD_HASH',
+    severity: 'BLOCKER',
+    issues: duplicateActivePasswordHashes,
+    message: 'Các tài khoản đang hoạt động không được dùng chung một password hash.',
+    recommendedAction: 'Đặt mật khẩu tạm riêng cho từng tài khoản, chuyển qua kênh an toàn và buộc từng người đổi mật khẩu trước khi go-live.',
+    sampleLimit,
+    mapSample: ({ group }) => ({
+      username: group.map((user) => user.username).filter(hasText).join(', '),
+      count: group.length,
+      reason: 'Nhiều tài khoản đang hoạt động có cùng password hash.',
+    }),
+  });
+
+  const invalidPasswordVersions = users.filter(
+    (user) => !Number.isInteger(user.passwordVersion) || user.passwordVersion < 0,
+  );
+  addCheck(checks, {
+    id: 'INVALID_PASSWORD_VERSION',
+    severity: 'BLOCKER',
+    issues: invalidPasswordVersions,
+    message: 'Mọi tài khoản phải có passwordVersion là số nguyên không âm.',
+    recommendedAction: 'Khởi tạo passwordVersion hợp lệ, đặt mật khẩu tạm riêng và xác minh phiên cũ đã bị thu hồi trước khi go-live.',
+    sampleLimit,
+    mapSample: (user) => ({
+      username: user.username,
+      count: 1,
+      reason: 'passwordVersion bị thiếu hoặc không phải số nguyên không âm.',
+    }),
+  });
+
+  // Legacy rows without this field are unsafe too: the login route would not
+  // know that their shared/temporary password still needs to be rotated.
+  const pendingActivePasswordRotations = activeUsers.filter(
+    (user) => user.mustChangePassword !== false,
+  );
+  addCheck(checks, {
+    id: 'ACTIVE_USER_PASSWORD_ROTATION_PENDING',
+    severity: 'BLOCKER',
+    issues: pendingActivePasswordRotations,
+    message: 'Không được go-live khi tài khoản đang hoạt động chưa xác nhận hoàn tất đổi mật khẩu.',
+    recommendedAction: 'Yêu cầu từng người hoàn tất đổi mật khẩu riêng và đăng nhập lại trước khi go-live.',
+    sampleLimit,
+    mapSample: (user) => ({
+      username: user.username,
+      count: 1,
+      reason: user.mustChangePassword === true
+        ? 'Tài khoản chưa hoàn tất đổi mật khẩu bắt buộc.'
+        : 'Tài khoản cũ thiếu cờ xác nhận trạng thái đổi mật khẩu.',
+    }),
+  });
+
   const invalidActiveDelegations = [];
   const unavailableDeputies = [];
   for (const user of users.filter((item) => isActiveUser(item) && item.role === 'DEPUTY_DIRECTOR')) {
@@ -262,15 +361,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     }
     const validFrom = safeDate(delegation.validFrom);
     const validUntil = safeDate(delegation.validUntil);
-    const scopes = Array.isArray(delegation.scopes) ? delegation.scopes : [];
-    const invalidReasons = [];
-    if (!hasText(delegation.reference)) invalidReasons.push('thiếu số/văn bản ủy quyền');
-    if (!validFrom) invalidReasons.push('validFrom không hợp lệ');
-    if (!validUntil) invalidReasons.push('validUntil không hợp lệ');
-    if (validFrom && validUntil && validFrom > validUntil) invalidReasons.push('validFrom sau validUntil');
-    if (scopes.length === 0) invalidReasons.push('không có phạm vi');
-    if (new Set(scopes).size !== scopes.length) invalidReasons.push('phạm vi bị lặp');
-    if (scopes.some((scope) => !ALLOWED_SCOPES.has(scope))) invalidReasons.push('có phạm vi không hợp lệ');
+    const invalidReasons = delegationValidationErrors(delegation);
     if (invalidReasons.length > 0) {
       invalidActiveDelegations.push({ user, reason: invalidReasons.join('; ') });
       continue;
@@ -334,7 +425,8 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
       reason: link.reason || 'Thiếu equipmentId',
       candidateEquipmentId: link.asset?._id,
     };
-    if (link.kind === 'AUTO_CANDIDATE') repairCandidates.push(issue);
+    if (link.kind === 'AUTO_CANDIDATE' && active) repairBlockers.push(issue);
+    else if (link.kind === 'AUTO_CANDIDATE') repairCandidates.push(issue);
     else if (active) repairBlockers.push(issue);
     else repairWarnings.push(issue);
   }
@@ -400,7 +492,8 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
         reason: link.reason || 'Thiếu equipmentId',
         candidateEquipmentId: link.asset?._id,
       };
-      if (link.kind === 'AUTO_CANDIDATE') maintenanceCandidates.push(issue);
+      if (link.kind === 'AUTO_CANDIDATE' && active) maintenanceBlockers.push(issue);
+      else if (link.kind === 'AUTO_CANDIDATE') maintenanceCandidates.push(issue);
       else if (active) maintenanceBlockers.push(issue);
       else maintenanceWarnings.push(issue);
     }
@@ -448,6 +541,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   const disposalCanonicalIdentity = new Map();
   const disposalActiveIdentity = new Map();
   const disposalBlockers = [];
+  const terminalDisposalBlockers = [];
   const disposalWarnings = [];
   const addDisposalIdentity = (groups, identity, disposal) => {
     if (!identity) return;
@@ -474,15 +568,15 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
         activeEquipmentId ? `active:${activeEquipmentId}` : '',
         disposal,
       );
-      if (!toId(disposal.equipmentId)) {
-        disposalWarnings.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Thiếu equipmentId', candidateEquipmentId: asset?._id });
-      }
       if (!activeEquipmentId) {
         disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Hồ sơ active thiếu activeEquipmentId', candidateEquipmentId: asset?._id });
       } else if (!activeAsset) {
         disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'activeEquipmentId không tồn tại trong danh mục tài sản' });
       } else if (asset && activeEquipmentId !== toId(asset._id)) {
         disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'activeEquipmentId không khớp tài sản chuẩn đã phân giải', candidateEquipmentId: asset._id });
+      }
+      if (!toId(disposal.equipmentId)) {
+        disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Hồ sơ active thiếu equipmentId', candidateEquipmentId: asset?._id });
       }
       if (!asset || ['BROKEN_ID', 'CONFLICT', 'ORPHAN', 'MISMATCH'].includes(link.kind)) {
         disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, department: disposal.department, status: disposal.status, reason: link.reason || 'Không liên kết được tài sản' });
@@ -497,8 +591,37 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
           disposalWarnings.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Tên/mã/đơn vị chưa khớp dữ liệu tài sản chuẩn', candidateEquipmentId: asset._id });
         }
       }
-    } else if (toId(disposal.activeEquipmentId)) {
-      disposalWarnings.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Hồ sơ terminal vẫn còn activeEquipmentId' });
+    } else {
+      if (disposal.status === 'Đã thanh lý') {
+        if (link.kind !== 'VALID' || !asset) {
+          terminalDisposalBlockers.push({
+            recordId: disposal._id,
+            equipmentCode: disposal.equipmentCode,
+            department: disposal.department,
+            status: disposal.status,
+            reason: link.reason || 'Hồ sơ Đã thanh lý không liên kết được tài sản chuẩn',
+            candidateEquipmentId: asset?._id,
+          });
+        } else if (asset.status !== 'Thanh lý') {
+          terminalDisposalBlockers.push({
+            recordId: disposal._id,
+            equipmentCode: disposal.equipmentCode,
+            department: disposal.department,
+            status: disposal.status,
+            reason: `Hồ sơ Đã thanh lý nhưng tài sản đang ở trạng thái ${asset.status || '(trống)'}`,
+            candidateEquipmentId: asset._id,
+          });
+        }
+      }
+      if (toId(disposal.activeEquipmentId)) {
+        terminalDisposalBlockers.push({
+          recordId: disposal._id,
+          equipmentCode: disposal.equipmentCode,
+          department: disposal.department,
+          status: disposal.status,
+          reason: 'Hồ sơ terminal vẫn còn activeEquipmentId và sẽ chiếm khóa unique của tài sản',
+        });
+      }
     }
   }
   const duplicateActiveDisposalsByRecords = new Map();
@@ -520,6 +643,12 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     sampleLimit, mapSample: linkSample,
   });
   addCheck(checks, {
+    id: 'TERMINAL_DISPOSAL_DATA_BLOCKER', severity: 'BLOCKER', issues: terminalDisposalBlockers,
+    message: 'Hồ sơ Đã thanh lý phải khớp tài sản đã Thanh lý; mọi hồ sơ terminal phải nhả activeEquipmentId.',
+    recommendedAction: 'Đối chiếu hồ sơ giấy, sửa trạng thái/liên kết và dọn activeEquipmentId trước khi tạo unique index hoặc go-live.',
+    sampleLimit, mapSample: linkSample,
+  });
+  addCheck(checks, {
     id: 'DUPLICATE_ACTIVE_DISPOSAL', severity: 'BLOCKER', issues: duplicateActiveDisposals,
     message: 'Một tài sản không được có nhiều hồ sơ thanh lý active.',
     recommendedAction: 'Chọn hồ sơ hợp lệ, đóng hồ sơ trùng rồi mới tạo unique index.',
@@ -531,6 +660,162 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     message: 'Một số hồ sơ thanh lý cần canonicalize hoặc dọn khóa active.',
     recommendedAction: 'Đưa các bản ghi này vào kế hoạch migration có kiểm soát.',
     sampleLimit, mapSample: linkSample,
+  });
+
+  const expectedWorkflowsByEquipment = new Map();
+  const addExpectedWorkflow = (asset, workflow) => {
+    if (!asset) return;
+    const key = toId(asset._id);
+    const entries = expectedWorkflowsByEquipment.get(key) || [];
+    entries.push(workflow);
+    expectedWorkflowsByEquipment.set(key, entries);
+  };
+  for (const repair of repairs) {
+    if (isArchived(repair) || !ACTIVE_REPAIR_STATUSES.has(repair.status)) continue;
+    const link = resolveEquipmentLink(repair, maps);
+    if (link.kind === 'VALID') {
+      addExpectedWorkflow(link.asset, { type: 'REPAIR', workflowId: toId(repair._id), recordId: toId(repair._id) });
+    }
+  }
+  for (const plan of maintenancePlans) {
+    if (isArchived(plan) || !RESERVED_MAINTENANCE_STATUSES.has(plan.status)) continue;
+    for (const item of plan.items || []) {
+      if (item.status === 'Đã thực hiện') continue;
+      const link = resolveEquipmentLink({ ...item, department: item.department || plan.department }, maps);
+      if (link.kind === 'VALID') {
+        addExpectedWorkflow(link.asset, {
+          type: 'MAINTENANCE',
+          workflowId: toId(plan._id),
+          itemId: toId(item._id),
+          recordId: toId(plan._id),
+        });
+      }
+    }
+  }
+  for (const disposal of activeDisposals) {
+    const link = resolveEquipmentLink(disposal, maps);
+    const activeAsset = maps.byId.get(toId(disposal.activeEquipmentId));
+    const reservationAsset = activeAsset || (link.kind === 'VALID' ? link.asset : undefined);
+    if (reservationAsset) {
+      addExpectedWorkflow(reservationAsset, { type: 'DISPOSAL', workflowId: toId(disposal._id), recordId: toId(disposal._id) });
+    }
+  }
+
+  const workflowReservationBlockers = [];
+  for (const asset of equipment) {
+    const expected = expectedWorkflowsByEquipment.get(toId(asset._id)) || [];
+    const reservation = asset.workflowReservation;
+    if (expected.length > 1) {
+      workflowReservationBlockers.push({
+        equipmentId: toId(asset._id),
+        equipmentCode: asset.code,
+        reason: `Tài sản có ${expected.length} workflow active cùng lúc`,
+        workflows: expected.map((entry) => `${entry.type}:${entry.recordId}`),
+      });
+      continue;
+    }
+    if (expected.length === 0) {
+      if (reservation?.workflowId) {
+        workflowReservationBlockers.push({
+          equipmentId: toId(asset._id),
+          equipmentCode: asset.code,
+          reason: 'Tài sản còn reservation nhưng không có workflow active tương ứng',
+        });
+      }
+      continue;
+    }
+    const [workflow] = expected;
+    const matches = reservation?.type === workflow.type
+      && toId(reservation.workflowId) === workflow.workflowId
+      && (workflow.type !== 'MAINTENANCE' || toId(reservation.itemId) === workflow.itemId);
+    if (!matches) {
+      workflowReservationBlockers.push({
+        equipmentId: toId(asset._id),
+        equipmentCode: asset.code,
+        reason: reservation?.workflowId
+          ? 'Reservation không khớp workflow active'
+          : 'Workflow active chưa có reservation trên tài sản',
+        workflows: [`${workflow.type}:${workflow.recordId}`],
+      });
+    }
+  }
+  addCheck(checks, {
+    id: 'EQUIPMENT_WORKFLOW_RESERVATION_BLOCKER',
+    severity: 'BLOCKER',
+    issues: workflowReservationBlockers,
+    message: 'Mỗi tài sản chỉ được có đúng một workflow active và reservation phải khớp workflow đó.',
+    recommendedAction: 'Dừng writer; đóng hồ sơ trùng/orphan hoặc backfill reservation theo hồ sơ đã duyệt trước khi go-live.',
+    sampleLimit,
+    mapSample: (item) => item,
+  });
+
+  const repairingRepairsByEquipment = new Map();
+  const repairStatusBlockers = [];
+  for (const repair of repairs) {
+    if (isArchived(repair) || repair.status !== REPAIRING_STATUS) continue;
+    const link = resolveEquipmentLink(repair, maps);
+    if (link.kind !== 'VALID') {
+      repairStatusBlockers.push({
+        repairId: toId(repair._id),
+        reqCode: repair.reqCode,
+        equipmentCode: repair.equipmentCode,
+        reason: 'Phiếu đang sửa chữa không liên kết được tài sản chuẩn',
+      });
+      continue;
+    }
+    const equipmentId = toId(link.asset._id);
+    const entries = repairingRepairsByEquipment.get(equipmentId) || [];
+    entries.push(repair);
+    repairingRepairsByEquipment.set(equipmentId, entries);
+  }
+  for (const asset of equipment) {
+    const equipmentId = toId(asset._id);
+    const linkedRepairs = repairingRepairsByEquipment.get(equipmentId) || [];
+    if (asset.status !== REPAIRING_STATUS && linkedRepairs.length === 0) continue;
+    if (linkedRepairs.length !== 1) {
+      repairStatusBlockers.push({
+        equipmentId,
+        equipmentCode: asset.code,
+        equipmentStatus: asset.status,
+        repairingRepairIds: linkedRepairs.map((repair) => toId(repair._id)),
+        reason: asset.status === REPAIRING_STATUS
+          ? `Tài sản Đang sửa chữa nhưng có ${linkedRepairs.length} phiếu Đang sửa chữa`
+          : `Tài sản có ${linkedRepairs.length} phiếu Đang sửa chữa nhưng trạng thái là ${asset.status || '(trống)'}`,
+      });
+      continue;
+    }
+    const [repair] = linkedRepairs;
+    if (asset.status !== REPAIRING_STATUS) {
+      repairStatusBlockers.push({
+        equipmentId,
+        equipmentCode: asset.code,
+        equipmentStatus: asset.status,
+        repairId: toId(repair._id),
+        reason: 'Phiếu Đang sửa chữa nhưng tài sản không ở trạng thái Đang sửa chữa',
+      });
+      continue;
+    }
+    const reservation = asset.workflowReservation;
+    const reservationMatchesRepair = reservation?.type === 'REPAIR'
+      && toId(reservation.workflowId) === toId(repair._id);
+    if (!reservationMatchesRepair) {
+      repairStatusBlockers.push({
+        equipmentId,
+        equipmentCode: asset.code,
+        equipmentStatus: asset.status,
+        repairId: toId(repair._id),
+        reason: 'Tài sản và phiếu Đang sửa chữa không có reservation REPAIR khớp nhau',
+      });
+    }
+  }
+  addCheck(checks, {
+    id: 'EQUIPMENT_REPAIR_STATUS_MISMATCH',
+    severity: 'BLOCKER',
+    issues: repairStatusBlockers,
+    message: 'Trạng thái Đang sửa chữa của tài sản và phiếu sửa chữa phải khớp hai chiều với đúng reservation.',
+    recommendedAction: 'Dừng writer; đối chiếu hồ sơ, sửa trạng thái mồ côi hoặc backfill reservation trước khi go-live.',
+    sampleLimit,
+    mapSample: (item) => item,
   });
 
   const rejectedMissingReason = rejectedProcurements.filter((item) => !hasText(item.rejectionReason));
@@ -548,6 +833,42 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     recommendedAction: 'Đối chiếu AuditLog hoặc hồ sơ giấy trước khi backfill.',
     sampleLimit,
     mapSample: (item) => ({ procurementId: toId(item._id), hasRejectedBy: hasText(item.rejectedBy), hasRejectedDate: Boolean(safeDate(item.rejectedDate)) }),
+  });
+
+  const rejectedRepairs = repairs.filter((item) => item.status === 'Từ chối');
+  const rejectedRepairMissingReason = rejectedRepairs.filter((item) => !hasText(item.rejectionReason));
+  const rejectedRepairMissingTrace = rejectedRepairs.filter((item) => !hasText(item.rejectedBy) || !safeDate(item.rejectedDate));
+  addCheck(checks, {
+    id: 'REJECTED_REPAIR_MISSING_REASON', severity: 'BLOCKER', issues: rejectedRepairMissingReason,
+    message: 'Phiếu sửa chữa bị từ chối phải có lý do để đơn vị bổ sung.',
+    recommendedAction: 'Bổ sung lý do từ hồ sơ giấy/audit log; không tự suy diễn nội dung.',
+    sampleLimit,
+    mapSample: (item) => ({ repairId: toId(item._id), reqCode: item.reqCode, department: item.department }),
+  });
+  addCheck(checks, {
+    id: 'REJECTED_REPAIR_MISSING_TRACE', severity: 'WARNING', issues: rejectedRepairMissingTrace,
+    message: 'Phiếu sửa chữa bị từ chối nên có người và ngày từ chối để truy vết.',
+    recommendedAction: 'Đối chiếu AuditLog hoặc hồ sơ giấy trước khi backfill.',
+    sampleLimit,
+    mapSample: (item) => ({ repairId: toId(item._id), hasRejectedBy: hasText(item.rejectedBy), hasRejectedDate: Boolean(safeDate(item.rejectedDate)) }),
+  });
+
+  const rejectedDisposals = disposals.filter((item) => item.status === 'Từ chối');
+  const rejectedDisposalMissingReason = rejectedDisposals.filter((item) => !hasText(item.rejectionReason));
+  const rejectedDisposalMissingTrace = rejectedDisposals.filter((item) => !hasText(item.rejectedBy) || !safeDate(item.rejectedDate));
+  addCheck(checks, {
+    id: 'REJECTED_DISPOSAL_MISSING_REASON', severity: 'BLOCKER', issues: rejectedDisposalMissingReason,
+    message: 'Hồ sơ thanh lý bị từ chối phải có lý do để HCTH hoàn thiện.',
+    recommendedAction: 'Bổ sung lý do từ hồ sơ giấy/audit log; không tự suy diễn nội dung.',
+    sampleLimit,
+    mapSample: (item) => ({ disposalId: toId(item._id), equipmentCode: item.equipmentCode, department: item.department }),
+  });
+  addCheck(checks, {
+    id: 'REJECTED_DISPOSAL_MISSING_TRACE', severity: 'WARNING', issues: rejectedDisposalMissingTrace,
+    message: 'Hồ sơ thanh lý bị từ chối nên có người và ngày từ chối để truy vết.',
+    recommendedAction: 'Đối chiếu AuditLog hoặc hồ sơ giấy trước khi backfill.',
+    sampleLimit,
+    mapSample: (item) => ({ disposalId: toId(item._id), hasRejectedBy: hasText(item.rejectedBy), hasRejectedDate: Boolean(safeDate(item.rejectedDate)) }),
   });
 
   const duplicateRepairCodes = groupDuplicates(repairs, (repair) => normalize(repair.reqCode));
@@ -585,6 +906,26 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     recommendedAction: 'Cấp quyền đọc metadata index cho tài khoản audit và chạy lại; không tự sync index.',
     sampleLimit,
     mapSample: (collection) => ({ collection }),
+  });
+  const missingRuntimeCollections = [AUDIT_COLLECTIONS.auditOutboxes]
+    .filter((collection) => !collectionsPresent.has(collection));
+  addCheck(checks, {
+    id: 'MISSING_REQUIRED_RUNTIME_COLLECTION',
+    severity: 'BLOCKER',
+    issues: missingRuntimeCollections,
+    message: 'Collection hạ tầng bắt buộc phải được tạo trước khi mở backend ghi.',
+    recommendedAction: 'Chạy release migration có kiểm soát sau backup; không bật autoCreate trong production.',
+    sampleLimit,
+    mapSample: (collection) => ({ collection }),
+  });
+  addCheck(checks, {
+    id: 'PENDING_TRANSACTIONAL_AUDIT_OUTBOX',
+    severity: 'BLOCKER',
+    issues: auditOutboxPendingCount > 0 ? [{ count: auditOutboxPendingCount }] : [],
+    message: 'Transactional audit outbox phải được đồng bộ hết trước khi mở hệ thống.',
+    recommendedAction: 'Giữ writer đóng băng, chạy outbox drain/replay và xác minh AuditLog trước khi go-live.',
+    sampleLimit,
+    mapSample: ({ count }) => ({ pendingCount: count }),
   });
   const missingIndexes = EXPECTED_UNIQUE_INDEXES.filter((expected) => (
     !indexReadErrors.has(expected.collection)

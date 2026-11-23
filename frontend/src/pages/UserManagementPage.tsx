@@ -9,6 +9,7 @@ import { DEPARTMENTS } from '../lib/constants';
 import { getRoleName } from '../lib/access';
 import { getErrorMessage } from '../lib/errors';
 import type { ApprovalDelegation, ApprovalScope, AuthUser, UserAccount, UserRole } from '../lib/types';
+import QueryErrorState from '../components/QueryErrorState';
 
 interface OutletCtx {
   user: AuthUser;
@@ -40,6 +41,14 @@ const emptyForm: UserFormState = {
   isActive: true,
   approvalDelegation: { isActive: false, reference: '', validFrom: '', validUntil: '', scopes: [] },
 };
+
+function isStrongPassword(value: string): boolean {
+  return value.length >= 12
+    && new TextEncoder().encode(value).length <= 72
+    && /[A-Za-zÀ-ỹ]/u.test(value)
+    && /\d/.test(value)
+    && /[^\p{L}\p{N}\s]/u.test(value);
+}
 
 function toVietnamDateInput(value?: string): string {
   if (!value) return '';
@@ -78,11 +87,12 @@ export default function UserManagementPage() {
     [],
   );
 
-  const { data: users = [], isLoading } = useQuery({
+  const userQuery = useQuery({
     queryKey: ['users'],
     queryFn: () => api.get<UserAccount[]>('/api/users'),
     enabled: user.role === 'ADMIN',
   });
+  const { data: users = [], isLoading } = userQuery;
 
   const createMutation = useMutation({
     mutationFn: (payload: UserFormState) => api.post<UserAccount, UserFormState>('/api/users', payload),
@@ -125,6 +135,10 @@ export default function UserManagementPage() {
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi xóa tài khoản')),
   });
+  const anyMutationPending = createMutation.isPending
+    || updateMutation.isPending
+    || resetMutation.isPending
+    || deleteMutation.isPending;
 
   const filteredUsers = users.filter((account) => {
     const q = searchTerm.toLowerCase();
@@ -198,8 +212,8 @@ export default function UserManagementPage() {
       return;
     }
 
-    if (!form.username.trim() || form.password.length < 8) {
-      toast.error('Tên đăng nhập là bắt buộc và mật khẩu tạm thời tối thiểu 8 ký tự');
+    if (!form.username.trim() || !isStrongPassword(form.password)) {
+      toast.error('Mật khẩu tạm thời cần ít nhất 12 ký tự, không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt');
       return;
     }
     createMutation.mutate({
@@ -230,6 +244,16 @@ export default function UserManagementPage() {
     );
   }
 
+  if (userQuery.isError) {
+    return (
+      <QueryErrorState
+        message="Không thể tải danh sách tài khoản. Vui lòng thử lại; không thực hiện tạo, khóa hoặc đặt lại mật khẩu khi danh sách chưa đồng bộ."
+        onRetry={() => { void userQuery.refetch(); }}
+        isRetrying={userQuery.isFetching}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -240,7 +264,7 @@ export default function UserManagementPage() {
           </h1>
           <p className="text-muted-foreground mt-1">Tạo tài khoản phòng ban, reset mật khẩu và khóa/mở quyền truy cập.</p>
         </div>
-        <button onClick={openCreateModal} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 shadow-sm transition-colors">
+        <button onClick={openCreateModal} disabled={anyMutationPending} className="inline-flex min-h-11 items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 px-4 py-2 shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50">
           <UserPlus className="mr-2 h-4 w-4" /> Tạo tài khoản
         </button>
       </div>
@@ -316,14 +340,15 @@ export default function UserManagementPage() {
                   </td>
                   <td className="p-4">
                     <div className="flex justify-end gap-1.5 flex-wrap">
-                      <button onClick={() => openEditModal(account)} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">Sửa</button>
-                      <button onClick={() => { setResetUser(account); setResetPassword(''); }} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">Reset mật khẩu</button>
-                      <button onClick={() => toggleActive(account)} className="text-xs rounded-md border px-2 py-1 hover:bg-slate-50">{account.isActive === false ? 'Mở khóa' : 'Khóa'}</button>
+                       <button onClick={() => openEditModal(account)} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">Sửa</button>
+                       <button onClick={() => { setResetUser(account); setResetPassword(''); }} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">Reset mật khẩu</button>
+                       <button onClick={() => toggleActive(account)} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{account.isActive === false ? 'Mở khóa' : 'Khóa'}</button>
                       <button
                         onClick={() => {
                           if (confirm(`Xóa tài khoản ${account.username}?`)) deleteMutation.mutate(account._id);
                         }}
-                        className="text-xs rounded-md border border-red-200 text-red-700 px-2 py-1 hover:bg-red-50"
+                         disabled={anyMutationPending}
+                         className="min-h-11 text-xs rounded-md border border-red-200 text-red-700 px-3 py-2 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Xóa
                       </button>
@@ -337,13 +362,13 @@ export default function UserManagementPage() {
       </div>
 
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="user-form-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
-              <h2 className="text-xl font-bold flex items-center gap-2">
+              <h2 id="user-form-title" className="text-xl font-bold flex items-center gap-2">
                 <Shield className="w-5 h-5 text-blue-600" /> {editingUser ? 'Cập nhật tài khoản' : 'Tạo tài khoản'}
               </h2>
-              <button onClick={() => setIsModalOpen(false)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => setIsModalOpen(false)} disabled={anyMutationPending} aria-label="Đóng biểu mẫu tài khoản" className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" aria-hidden="true" /></button>
             </div>
             <form onSubmit={submitForm}>
               <div className="p-6 space-y-4">
@@ -360,7 +385,7 @@ export default function UserManagementPage() {
                 {!editingUser && (
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium">Mật khẩu khởi tạo</label>
-                    <input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Tối thiểu 8 ký tự; gửi qua kênh an toàn và yêu cầu người dùng đổi sau lần đăng nhập đầu tiên.</p>
+                    <input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Ít nhất 12 ký tự và không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt; gửi qua kênh an toàn. Người dùng bắt buộc đổi sau lần đăng nhập đầu tiên.</p>
                   </div>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -424,8 +449,8 @@ export default function UserManagementPage() {
                 )}
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-                <button type="submit" disabled={createMutation.isPending || updateMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">
+                <button type="button" onClick={() => setIsModalOpen(false)} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+                <button type="submit" disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">
                   {editingUser ? 'Lưu thay đổi' : 'Tạo tài khoản'}
                 </button>
               </div>
@@ -435,19 +460,19 @@ export default function UserManagementPage() {
       )}
 
       {resetUser && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="reset-password-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden">
             <div className="p-6 border-b flex justify-between items-center">
-              <h2 className="text-lg font-bold">Reset mật khẩu</h2>
-              <button onClick={() => setResetUser(null)} className="p-1 hover:bg-slate-100 rounded"><X className="w-5 h-5" /></button>
+              <h2 id="reset-password-title" className="text-lg font-bold">Reset mật khẩu</h2>
+              <button type="button" onClick={() => setResetUser(null)} disabled={anyMutationPending} aria-label="Đóng biểu mẫu đặt lại mật khẩu" className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded disabled:cursor-not-allowed disabled:opacity-50"><X className="w-5 h-5" aria-hidden="true" /></button>
             </div>
             <div className="p-6 space-y-3">
               <p className="text-sm text-muted-foreground">Tài khoản: <span className="font-medium text-foreground">{resetUser.username}</span></p>
-              <label htmlFor="reset-password" className="block text-sm font-medium">Mật khẩu tạm thời</label><input id="reset-password" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Tối thiểu 8 ký tự; không dùng mật khẩu mặc định dùng chung.</p>
+              <label htmlFor="reset-password" className="block text-sm font-medium">Mật khẩu tạm thời</label><input id="reset-password" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Ít nhất 12 ký tự và không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt; không dùng mật khẩu mặc định chung.</p>
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-              <button onClick={() => setResetUser(null)} className="px-4 py-2 text-sm border rounded-md">Hủy</button>
-              <button onClick={() => resetPassword.length >= 8 ? resetMutation.mutate({ id: resetUser._id, password: resetPassword }) : toast.error('Mật khẩu tạm thời phải có ít nhất 8 ký tự.')} disabled={resetMutation.isPending} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
+              <button onClick={() => setResetUser(null)} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+              <button onClick={() => isStrongPassword(resetPassword) ? resetMutation.mutate({ id: resetUser._id, password: resetPassword }) : toast.error('Mật khẩu tạm thời cần ít nhất 12 ký tự, không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt.')} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
             </div>
           </div>
         </div>

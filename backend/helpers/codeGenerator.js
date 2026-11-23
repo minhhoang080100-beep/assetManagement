@@ -4,9 +4,11 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function getCurrentMaxSequence(model, field, prefix) {
+async function getCurrentMaxSequence(model, field, prefix, session) {
   const regex = new RegExp(`^${escapeRegExp(prefix)}-(\\d+)$`);
-  const docs = await model.find({ [field]: { $regex: regex } }).select(field).lean();
+  let query = model.find({ [field]: { $regex: regex } }).select(field).lean();
+  if (session) query = query.session(session);
+  const docs = await query;
 
   return docs.reduce((max, doc) => {
     const match = String(doc[field] || '').match(regex);
@@ -15,16 +17,34 @@ async function getCurrentMaxSequence(model, field, prefix) {
   }, 0);
 }
 
-export async function generateSequentialCode({ key, prefix, model, field = 'code', width = 3 }) {
+export async function generateSequentialCode({
+  key,
+  prefix,
+  model,
+  field = 'code',
+  width = 3,
+  session,
+}) {
   const counterKey = `${key}:${prefix}`;
-  let counter = await Counter.findOne({ key: counterKey });
+  let counterQuery = Counter.findOne({ key: counterKey });
+  if (session) counterQuery = counterQuery.session(session);
+  let counter = await counterQuery;
 
   if (!counter) {
-    const currentMax = await getCurrentMaxSequence(model, field, prefix);
+    const currentMax = await getCurrentMaxSequence(model, field, prefix, session);
     try {
-      counter = await Counter.create({ key: counterKey, seq: currentMax });
+      if (session) {
+        [counter] = await Counter.create([{ key: counterKey, seq: currentMax }], { session });
+      } else {
+        counter = await Counter.create({ key: counterKey, seq: currentMax });
+      }
     } catch (error) {
-      if (error.code !== 11000) throw error;
+      // A duplicate-key/write-conflict aborts a MongoDB transaction even when
+      // JavaScript catches it. Propagate so withTransaction can retry the whole
+      // callback on a fresh snapshot. The legacy non-transaction path may
+      // safely re-read the counter created by the competing request.
+      if (session || error.code !== 11000) throw error;
+      counter = await Counter.findOne({ key: counterKey });
     }
   }
 
@@ -32,11 +52,13 @@ export async function generateSequentialCode({ key, prefix, model, field = 'code
     const next = await Counter.findOneAndUpdate(
       { key: counterKey },
       { $inc: { seq: 1 } },
-      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true, session }
     );
 
     const code = `${prefix}-${String(next.seq).padStart(width, '0')}`;
-    const exists = await model.exists({ [field]: code });
+    let existsQuery = model.exists({ [field]: code });
+    if (session) existsQuery = existsQuery.session(session);
+    const exists = await existsQuery;
     if (!exists) return code;
   }
 

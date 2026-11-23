@@ -1,4 +1,4 @@
-import AuditLog from '../models/AuditLog.js';
+import { recordAuditReliably } from './auditReliability.js';
 
 /**
  * Ghi nhận hành động vào Audit Log.
@@ -9,11 +9,7 @@ import AuditLog from '../models/AuditLog.js';
  * @param {string} details - Mô tả chi tiết
  */
 const logAudit = async (action, entity, entityId, user, details) => {
-  try {
-    await AuditLog.create({ action, entity, entityId, user, details });
-  } catch (err) {
-    console.error('Lỗi ghi AuditLog:', err);
-  }
+  return recordAuditReliably({ action, entity, entityId, user, details });
 };
 
 export default logAudit;

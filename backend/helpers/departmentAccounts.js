@@ -1,12 +1,25 @@
 import bcrypt from 'bcrypt';
 import User from '../models/User.js';
+import { assertBcryptSafePassword } from './passwordPolicy.js';
 import { DEPARTMENTS, DEPT_CODE_MAP, UNIT_CODE_MAP } from './departments.js';
 
-const SALT_ROUNDS = 10;
-const MIN_SEED_PASSWORD_LENGTH = 6;
+const SALT_ROUNDS = 12;
+const MIN_SEED_PASSWORD_LENGTH = 12;
+export const SHARED_DEVELOPMENT_PASSWORD_CONFIRMATION = 'LOCAL_SEED_ONLY';
 
 export const DEPRECATED_SEED_USERNAMES = ['ketoan_cl', 'kythuat_bt'];
 export const DEFAULT_SYSTEM_ADMIN_USERNAME = 'system_admin';
+
+export function assertDevelopmentSharedPasswordSeed(env = process.env) {
+  if (String(env.NODE_ENV || '').toLowerCase() === 'production') {
+    throw new Error('Không được tạo hàng loạt tài khoản bằng mật khẩu dùng chung trong production.');
+  }
+  if (env.ALLOW_SHARED_DEVELOPMENT_PASSWORDS !== SHARED_DEVELOPMENT_PASSWORD_CONFIRMATION) {
+    throw new Error(
+      `Chỉ seed tài khoản dùng chung trong môi trường dùng một lần khi ALLOW_SHARED_DEVELOPMENT_PASSWORDS=${SHARED_DEVELOPMENT_PASSWORD_CONFIRMATION}.`,
+    );
+  }
+}
 
 export const PERSONAL_APPROVER_ACCOUNTS = [
   {
@@ -62,6 +75,9 @@ export function buildSystemAdminAccount(passwordHash, {
     role: 'ADMIN',
     department,
     isActive: true,
+    mustChangePassword: true,
+    passwordVersion: 0,
+    passwordChangedAt: new Date(),
   };
 }
 
@@ -76,6 +92,9 @@ export function buildDepartmentAccounts(passwordHash) {
         role: getDepartmentAccountRole(group, department),
         department: fullDepartment,
         isActive: true,
+        mustChangePassword: true,
+        passwordVersion: 0,
+        passwordChangedAt: new Date(),
       };
     }),
   );
@@ -84,15 +103,20 @@ export function buildDepartmentAccounts(passwordHash) {
     ...account,
     password: passwordHash,
     isActive: true,
+    mustChangePassword: true,
+    passwordVersion: 0,
+    passwordChangedAt: new Date(),
   }));
 
   return [...departmentAccounts, ...personalAccounts];
 }
 
 export async function seedDepartmentAccounts(password, { pruneDeprecated = true } = {}) {
+  assertDevelopmentSharedPasswordSeed();
   if (!password || password.length < MIN_SEED_PASSWORD_LENGTH) {
     throw new Error(`Vui lòng đặt SEED_USER_PASSWORD tối thiểu ${MIN_SEED_PASSWORD_LENGTH} ký tự trước khi tạo tài khoản.`);
   }
+  assertBcryptSafePassword(password);
 
   const workflowUsernames = buildDepartmentAccounts('').map((account) => account.username);
   const activeSystemAdmin = await User.exists({
@@ -107,11 +131,28 @@ export async function seedDepartmentAccounts(password, { pruneDeprecated = true 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
   const accounts = buildDepartmentAccounts(passwordHash);
 
-  await Promise.all(accounts.map((user) => User.updateOne(
-    { username: user.username },
-    { $set: user },
-    { upsert: true },
-  )));
+  await Promise.all(accounts.map((user) => {
+    const {
+      password: initialPassword,
+      mustChangePassword,
+      passwordVersion,
+      passwordChangedAt,
+      ...profile
+    } = user;
+    return User.updateOne(
+      { username: user.username },
+      {
+        $set: profile,
+        $setOnInsert: {
+          password: initialPassword,
+          mustChangePassword,
+          passwordVersion,
+          passwordChangedAt,
+        },
+      },
+      { upsert: true },
+    );
+  }));
 
   let removedDeprecated = 0;
   if (pruneDeprecated) {
@@ -129,9 +170,11 @@ export async function seedDepartmentAccounts(password, { pruneDeprecated = true 
 }
 
 export async function seedSystemAdminAccount(password, options = {}) {
+  assertDevelopmentSharedPasswordSeed();
   if (!password || password.length < MIN_SEED_PASSWORD_LENGTH) {
     throw new Error(`Vui lòng đặt SEED_SYSTEM_ADMIN_PASSWORD tối thiểu ${MIN_SEED_PASSWORD_LENGTH} ký tự trước khi tạo quản trị hệ thống.`);
   }
+  assertBcryptSafePassword(password);
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
   const account = buildSystemAdminAccount(passwordHash, options);
@@ -141,9 +184,24 @@ export async function seedSystemAdminAccount(password, options = {}) {
     throw new Error('Tài khoản ADMIN hệ thống phải tách biệt tài khoản phòng ban và tài khoản phê duyệt.');
   }
 
+  const {
+    password: initialPassword,
+    mustChangePassword,
+    passwordVersion,
+    passwordChangedAt,
+    ...profile
+  } = account;
   await User.updateOne(
     { username: account.username },
-    { $set: account },
+    {
+      $set: profile,
+      $setOnInsert: {
+        password: initialPassword,
+        mustChangePassword,
+        passwordVersion,
+        passwordChangedAt,
+      },
+    },
     { upsert: true },
   );
   const { password: _password, ...safeAccount } = account;

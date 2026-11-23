@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ProcurementPlan } from '../../lib/types';
+import { formatStoredDate, formatVietnameseDocumentDate } from '../../lib/storedDate';
 
 interface ProcurementPlanPrintTemplateProps {
   selectedPlan: ProcurementPlan | null;
@@ -8,6 +9,18 @@ interface ProcurementPlanPrintTemplateProps {
 }
 
 export default function ProcurementPlanPrintTemplate({ selectedPlan, printRef, formatCurrency }: ProcurementPlanPrintTemplateProps) {
+  if (!selectedPlan) {
+    return (
+      <div className="hidden">
+        <div ref={printRef} className="p-10 text-black bg-white" style={{ fontFamily: "'Times New Roman', Times, serif" }}>
+          <p className="border-2 border-red-700 p-6 text-center font-bold text-red-800">
+            Không thể in kế hoạch: chưa chọn hồ sơ kế hoạch mua sắm.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="hidden">
       <div ref={printRef} className="p-10 text-black bg-white" style={{ fontFamily: "'Times New Roman', Times, serif" }}>
@@ -19,18 +32,21 @@ export default function ProcurementPlanPrintTemplate({ selectedPlan, printRef, f
           <div className="text-center font-bold">
             <p>CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
             <p>Độc lập - Tự do - Hạnh Phúc</p>
+            <p className="italic text-sm font-normal mt-1">
+              Nghệ An, {formatVietnameseDocumentDate(selectedPlan.approvedDate || selectedPlan.createdAt)}
+            </p>
           </div>
         </div>
 
         <h1 className="text-xl font-bold text-center mb-8 uppercase">Kế hoạch mua sắm vật tư, trang thiết bị</h1>
         <div className="space-y-2 mb-6">
-          <p><span className="font-bold">Kế hoạch:</span> {selectedPlan?.title || '..............................'}</p>
-          <p><span className="font-bold">Kỳ/Năm:</span> {selectedPlan?.period || '..............................'}</p>
-          <p><span className="font-bold">Loại kế hoạch:</span> {selectedPlan?.planType || 'Đột xuất'}{selectedPlan?.targetYear ? ` - Năm ${selectedPlan.targetYear}` : ''}</p>
-          {selectedPlan?.planningDeadline && <p><span className="font-bold">Hạn trình theo SOP:</span> {new Date(selectedPlan.planningDeadline).toLocaleDateString('vi-VN')}</p>}
-          <p><span className="font-bold">Nguồn kinh phí:</span> {selectedPlan?.budgetSource || '..............................'}</p>
-          <p><span className="font-bold">Căn cứ rà soát:</span> {selectedPlan?.reviewBasis || 'Hiện trạng thiết bị, kết quả kiểm kê/thanh lý và nhu cầu sử dụng'}</p>
-          {selectedPlan?.note && <p><span className="font-bold">Ghi chú:</span> {selectedPlan.note}</p>}
+          <p><span className="font-bold">Kế hoạch:</span> {selectedPlan.title || '..............................'}</p>
+          <p><span className="font-bold">Kỳ/Năm:</span> {selectedPlan.period || '..............................'}</p>
+          <p><span className="font-bold">Loại kế hoạch:</span> {selectedPlan.planType || 'Đột xuất'}{selectedPlan.targetYear ? ` - Năm ${selectedPlan.targetYear}` : ''}</p>
+          {selectedPlan.planningDeadline && <p><span className="font-bold">Hạn trình theo SOP:</span> {formatStoredDate(selectedPlan.planningDeadline)}</p>}
+          <p><span className="font-bold">Nguồn kinh phí:</span> {selectedPlan.budgetSource || '..............................'}</p>
+          <p><span className="font-bold">Căn cứ rà soát:</span> {selectedPlan.reviewBasis || 'Hiện trạng thiết bị, kết quả kiểm kê/thanh lý và nhu cầu sử dụng'}</p>
+          {selectedPlan.note && <p><span className="font-bold">Ghi chú:</span> {selectedPlan.note}</p>}
         </div>
 
         <table className="w-full border-collapse border border-black mb-8">
@@ -45,7 +61,7 @@ export default function ProcurementPlanPrintTemplate({ selectedPlan, printRef, f
             </tr>
           </thead>
           <tbody>
-            {(selectedPlan?.items || []).map((item, index) => (
+            {selectedPlan.items.map((item, index) => (
               <tr key={`${item.name}-${index}`}>
                 <td className="border border-black p-2 text-center">{index + 1}</td>
                 <td className="border border-black p-2">{item.name}</td>
@@ -58,7 +74,7 @@ export default function ProcurementPlanPrintTemplate({ selectedPlan, printRef, f
             <tr>
               <td colSpan={5} className="border border-black p-2 text-right font-bold">TỔNG CỘNG:</td>
               <td className="border border-black p-2 text-right font-bold">
-                {formatCurrency(selectedPlan?.totalEstimatedCost || 0)}
+                {formatCurrency(selectedPlan.totalEstimatedCost || 0)}
               </td>
             </tr>
           </tbody>
