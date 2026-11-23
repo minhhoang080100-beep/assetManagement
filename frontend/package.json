@@ -3,9 +3,13 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": "24.x",
+    "npm": "11.x"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/clean-dist.js && tsc -b && vite build",
+    "build": "node scripts/verify-deployment-config.js && node scripts/clean-dist.js && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview"
   },

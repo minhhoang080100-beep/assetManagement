@@ -18,6 +18,7 @@ import inventoryRoutes from './routes/inventoryRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import attachmentRoutes from './routes/attachmentRoutes.js';
 import errorHandler from './middleware/errorHandler.js';
+import privateApiCache from './middleware/privateApiCache.js';
 import { attachmentAuthMiddleware } from './middleware/auth.js';
 import { isAllowedAttachmentPath } from './helpers/attachmentSession.js';
 import { buildRuntimeConfig } from './helpers/runtimeConfig.js';
@@ -67,6 +68,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', privateApiCache);
 app.use(
   '/uploads',
   attachmentAuthMiddleware,

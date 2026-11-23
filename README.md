@@ -9,6 +9,11 @@
 
 ## Chạy local
 
+Repository khóa runtime Node.js `24.x` và npm `11.x`; CI/máy triển khai phải
+dùng đúng major này. Bản release hiện được xác minh với Node.js 24.11.1
+và npm 11.6.2. Cấu hình `engine-strict` làm lệnh cài đặt dừng sớm
+nếu máy build dùng sai major.
+
 Backend:
 
 ```bash
@@ -136,7 +141,17 @@ khi có báo cáo và backup đã kiểm thử, mới xây/chạy migration ghi.
 
 Runbook triển khai, backup, migration, rollback và các điều kiện no-go nằm tại
 `docs/RELEASE_RUNBOOK.md`. Checklist nghiệm thu theo vai trò và toàn bộ quy trình
-nằm tại `docs/UAT_CHECKLIST.md`.
+nằm tại `docs/UAT_CHECKLIST.md`; mỗi rehearsal/triển khai phải sao chép và
+điền `docs/DEPLOYMENT_RECORD_TEMPLATE.md`.
+
+Cổng tổng hợp trước phát hành chỉ đọc dùng `AUDIT_MONGODB_URI`:
+
+```bash
+cd backend
+npm run preflight:release
+```
+
+Exit code `0` là GO-candidate; `2` là còn blocker; `1` là lỗi công cụ/kết nối.
 
 Production phải tắt `MONGOOSE_AUTO_INDEX`/`MONGOOSE_AUTO_CREATE` và tạo unique
 index bằng migration kiểm soát:

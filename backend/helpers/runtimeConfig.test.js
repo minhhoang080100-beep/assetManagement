@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { buildRuntimeConfig } from './runtimeConfig.js';
+
+const durableRoot = path.join(path.parse(process.cwd()).root, 'var', 'data');
+const durableUploadDir = path.join(durableRoot, 'uploads');
+const durableAuditSpoolDir = path.join(durableRoot, 'audit-spool');
 
 const productionEnv = {
   NODE_ENV: 'production',
@@ -8,8 +13,8 @@ const productionEnv = {
   JWT_SECRET: 'a-strong-random-production-key-1234567890',
   CORS_ORIGIN: 'https://assets.example.vn',
   UPLOAD_STORAGE: 'disk',
-  UPLOAD_DIR: '/var/data/uploads',
-  AUDIT_SPOOL_DIR: '/var/data/audit-spool',
+  UPLOAD_DIR: durableUploadDir,
+  AUDIT_SPOOL_DIR: durableAuditSpoolDir,
 };
 
 test('production config is fail-closed for secrets, CORS and durable uploads', () => {
@@ -47,12 +52,45 @@ test('production GridFS storage does not require a local upload directory', () =
   assert.equal(config.uploadStorage, 'gridfs');
 });
 
+test('production durable paths are absolute, non-root and separated', () => {
+  assert.throws(
+    () => buildRuntimeConfig({ ...productionEnv, AUDIT_SPOOL_DIR: './.runtime/audit-spool' }),
+    /tuyệt đối/,
+  );
+  assert.throws(
+    () => buildRuntimeConfig({ ...productionEnv, UPLOAD_DIR: './uploads' }),
+    /tuyệt đối/,
+  );
+  assert.throws(
+    () => buildRuntimeConfig({ ...productionEnv, AUDIT_SPOOL_DIR: path.parse(process.cwd()).root }),
+    /thư mục gốc/,
+  );
+  assert.throws(
+    () => buildRuntimeConfig({ ...productionEnv, AUDIT_SPOOL_DIR: durableUploadDir }),
+    /tách biệt/,
+  );
+  assert.throws(
+    () => buildRuntimeConfig({
+      ...productionEnv,
+      AUDIT_SPOOL_DIR: path.join(durableUploadDir, 'audit-spool'),
+    }),
+    /không được lồng nhau/,
+  );
+  assert.throws(
+    () => buildRuntimeConfig({
+      ...productionEnv,
+      UPLOAD_DIR: path.join(durableAuditSpoolDir, 'uploads'),
+    }),
+    /không được lồng nhau/,
+  );
+});
+
 test('production disables automatic collection and index creation by default', () => {
   const config = buildRuntimeConfig(productionEnv);
   assert.equal(config.autoIndex, false);
   assert.equal(config.autoCreate, false);
   assert.equal(config.backendInstanceCount, 1);
-  assert.equal(config.auditSpoolDir, '/var/data/audit-spool');
+  assert.equal(config.auditSpoolDir, durableAuditSpoolDir);
   assert.equal(config.trustProxy, 1);
   assert.deepEqual(config.corsOrigins, ['https://assets.example.vn']);
 });

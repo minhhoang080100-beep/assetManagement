@@ -10,6 +10,7 @@ import {
   releaseIndexConfirmation,
   releaseIndexResumeConfirmation,
 } from './helpers/releaseIndexes.js';
+import { sanitizeReleaseCliError } from './helpers/releasePreflight.js';
 
 const args = new Set(process.argv.slice(2));
 const unsupported = [...args].filter((arg) => !['--dry-run', '--apply', '--resume', '--json'].includes(arg));
@@ -127,7 +128,7 @@ try {
     console.log('Dry-run không thay đổi dữ liệu, collection hoặc index.');
   }
 } catch (error) {
-  console.error(`Migration thất bại an toàn: ${error.message}`);
+  console.error(`Migration thất bại an toàn: ${sanitizeReleaseCliError(error?.message)}`);
   process.exitCode = 1;
 } finally {
   await client.close().catch(() => {});

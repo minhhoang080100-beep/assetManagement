@@ -1,4 +1,5 @@
 import { inspectMongoTarget } from './databaseSafety.js';
+import path from 'node:path';
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
@@ -75,6 +76,22 @@ function hasMongoTransportSecurity(uri, target) {
     || options.get('ssl') === 'true';
 }
 
+function isPathInside(parentPath, candidatePath) {
+  const relative = path.relative(path.resolve(parentPath), path.resolve(candidatePath));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function assertAbsoluteNonRootPath(value, name) {
+  if (!path.isAbsolute(value)) {
+    throw new Error(`${name} production phải là đường dẫn tuyệt đối trên ổ lưu trữ bền vững.`);
+  }
+  const resolved = path.resolve(value);
+  if (resolved === path.parse(resolved).root) {
+    throw new Error(`${name} production không được trỏ tới thư mục gốc của hệ thống.`);
+  }
+  return resolved;
+}
+
 export function buildRuntimeConfig(env = process.env) {
   const nodeEnv = String(env.NODE_ENV || 'development').trim().toLowerCase();
   if (!ALLOWED_NODE_ENVS.has(nodeEnv)) {
@@ -129,6 +146,14 @@ export function buildRuntimeConfig(env = process.env) {
     }
     if (!auditSpoolDir) {
       throw new Error('AUDIT_SPOOL_DIR bắt buộc trong production và phải trỏ tới ổ lưu trữ bền vững, không công khai.');
+    }
+    const resolvedAuditSpoolDir = assertAbsoluteNonRootPath(auditSpoolDir, 'AUDIT_SPOOL_DIR');
+    if (uploadStorage === 'disk') {
+      const resolvedUploadDir = assertAbsoluteNonRootPath(uploadDir, 'UPLOAD_DIR');
+      if (isPathInside(resolvedUploadDir, resolvedAuditSpoolDir)
+        || isPathInside(resolvedAuditSpoolDir, resolvedUploadDir)) {
+        throw new Error('UPLOAD_DIR và AUDIT_SPOOL_DIR production phải là hai thư mục tách biệt, không được lồng nhau.');
+      }
     }
     if (autoIndex || autoCreate) {
       throw new Error('Production không được bật MONGOOSE_AUTO_INDEX hoặc MONGOOSE_AUTO_CREATE; hãy dùng migration có kiểm soát.');

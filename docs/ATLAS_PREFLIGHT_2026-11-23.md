@@ -53,12 +53,19 @@ trữ.
 
 ## Bằng chứng kiểm thử mã nguồn
 
-- Backend safety: 156/156 test đạt; 105/105 file JavaScript backend qua kiểm tra cú pháp.
+- Backend safety: 164/164 test đạt; 110/110 file JavaScript backend qua kiểm tra cú pháp.
 - E2E toàn quy trình: đạt trên database ngẫu nhiên cô lập `codex_e2e_*`
   được suy ra từ máy chủ disposable đã xác nhận; đã kiểm tra upload GridFS thực,
   phân quyền đọc nháp/đã ban hành, chặn chiếm URL khác đơn vị, `/auth/me`,
   race audit outbox và reservation liên workflow; database tạm được xóa sau test.
 - Frontend: ESLint đạt; TypeScript và build production đạt.
+- Build frontend xác minh CSP/anti-clickjacking, security headers Vercel và
+  `sw.js` không bị cache; API nghiệp vụ trả `Cache-Control: no-store`.
+- Runtime đã khóa Node.js `24.x`/npm `11.x`; production từ chối audit spool
+  hoặc kho upload dùng đường dẫn tương đối, thư mục gốc hay hai kho lồng nhau.
+- Cổng `preflight:release` tổng hợp trên Atlas chỉ đọc trả exit code `2`
+  (`NO-GO`) đúng thiết kế: 8 blocker dữ liệu, migration tài khoản chưa
+  áp dụng, thiếu `auditoutboxes` và 4 index; không có nhóm duplicate index.
 - `npm audit --omit=dev`: backend và frontend đều 0 vulnerability.
 - ExcelJS smoke test xuất và đọc lại workbook đạt sau khi khóa `uuid@11.1.1`.
 - Fingerprint migration đã ràng buộc cả hostname, port và database. Migration

@@ -4,6 +4,10 @@
 
 Bản phát hành phải sẵn sàng đưa vào sử dụng trước ngày 30/11/2026. Không triển khai production nếu còn bất kỳ điều kiện no-go nào dưới đây.
 
+Mỗi lần rehearsal/triển khai phải lập một bản sao
+`docs/DEPLOYMENT_RECORD_TEMPLATE.md`, điền bằng chứng và ký xác nhận; không
+ghi URI, mật khẩu, JWT secret hoặc nội dung manifest tài khoản vào biên bản.
+
 | Ngày | Công việc chính | Điều kiện hoàn tất |
 | --- | --- | --- |
 | 23-24/11 | Vá bảo mật, mật khẩu/phiên, kiểm kê, cấu hình production và migration | Unit test, lint và build đạt |
@@ -45,6 +49,22 @@ UPLOAD_STORAGE=gridfs
 AUDIT_SPOOL_DIR=/var/data/audit-spool
 ```
 
+Backend và frontend đều khai báo `engines` Node.js `24.x`, npm `11.x`.
+Nền tảng build/runtime phải dùng cùng major; bằng chứng release hiện tại
+dùng Node.js 24.11.1 và npm 11.6.2.
+
+Thiết lập triển khai trung lập nền tảng:
+
+- Backend: working directory `backend`; cài bằng `npm ci --omit=dev`; start
+  bằng `npm start`; health check `/health/ready`; đúng một instance.
+- Frontend: working directory `frontend`; cài bằng `npm ci`; build bằng
+  `npm run build`; artifact trong repository là `frontend/dist` (publish directory
+  là `dist` nếu nền tảng đã đặt working/root directory là `frontend`);
+  đặt `VITE_API_URL` trong môi trường **build** và giữ SPA rewrite về `index.html`.
+- Ghi service/project ID, lệnh build/start, runtime quan sát được và disk
+  mount thực tế vào biên bản; repository không đoán tên service hay
+  nhúng secret vào manifest.
+
 Nếu dùng Render Persistent Disk thay GridFS:
 
 ```text
@@ -65,7 +85,10 @@ Việc seed mật khẩu dùng chung chỉ được phép trên database dev/tes
 Frontend production phải có `VITE_API_URL` là URL HTTPS của backend. Build production phải dừng nếu biến này bị thiếu.
 
 `AUDIT_SPOOL_DIR` phải nằm trên persistent disk, chỉ user chạy backend được
-đọc/ghi và không nằm trong thư mục phục vụ file. Mọi business mutation phải ghi
+đọc/ghi và không nằm trong thư mục phục vụ file. Production từ chối
+đường dẫn tương đối; nếu dùng `UPLOAD_STORAGE=disk`, `UPLOAD_DIR` và
+`AUDIT_SPOOL_DIR` phải là hai thư mục tuyệt đối tách biệt, không lồng
+nhau. Mọi business mutation phải ghi
 `auditoutboxes` trong cùng MongoDB transaction; sau commit, worker fsync sự kiện
 vào spool rồi upsert `auditlogs`. Render health check dùng `/health/ready`.
 Readiness và middleware ghi trả 503 nếu MongoDB mất kết nối, outbox còn chờ hoặc
@@ -178,6 +201,27 @@ ký xác nhận cách hiểu này trước UAT; nếu quy định nội bộ kh�
 backend, giao diện và checklist trước khi đóng mã.
 
 ## Migration unique index
+
+### Preflight tổng hợp chỉ đọc
+
+Trước rehearsal và trước maintenance window production, chỉ đặt
+`AUDIT_MONGODB_URI` bằng user Atlas có quyền `read`, sau đó chạy:
+
+```bash
+cd backend
+npm run preflight:release
+```
+
+Công cụ chạy tuần tự audit dữ liệu, dry-run tài khoản và dry-run
+collection/index; nó bắt buộc cả ba kết quả cùng `targetFingerprint`, không
+fallback sang URI ghi và không in URI/mẫu bản ghi nghiệp vụ. Exit code `0` nghĩa là
+ba nhóm gate đều đạt; `2` nghĩa là NO-GO còn blocker; `1` nghĩa là công cụ
+hoặc kết nối lỗi. Dùng `--json` khi cần lưu kết quả nội bộ.
+
+Vì ba thành phần là ba lần đọc tuần tự, kết quả cuối chỉ có giá trị
+go-live khi ingress/backend writer và index DDL đã đóng băng. Lưu
+`targetFingerprint` và `sourceFingerprint` từ kết quả đã duyệt cho bước apply;
+không lưu URI hoặc credentials.
 
 Dry-run bằng user chỉ đọc:
 
