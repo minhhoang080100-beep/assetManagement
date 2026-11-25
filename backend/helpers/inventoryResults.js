@@ -7,24 +7,41 @@ export function inventoryRevisionFilter(expectedRevision) {
     : { revision: expectedRevision };
 }
 
-export function assertInventoryResultMatchesEquipment(item, equipment, actualStatus = item?.actualStatus) {
-  if (!item || !equipment) {
-    throw Object.assign(new Error('Tài sản không còn tồn tại trong danh mục hoạt động.'), { statusCode: 409 });
+export function hasVerifiedObservation(item) {
+  if (!item.checkedBy || !item.checkedAt) return false;
+  if (item.presence === 'missing') return Boolean(item.note?.trim());
+  return item.presence === 'found' && ['Tốt', 'Đang sửa chữa', 'Kém phẩm chất'].includes(item.actualStatus)
+    && Number.isFinite(item.condition) && item.condition >= 0 && item.condition <= 100
+    && ['Không', 'Sửa chữa', 'Thanh lý'].includes(item.recommendation);
+}
+
+export function inventoryBookValues(asset) {
+  return {
+    equipmentId: asset._id,
+    bookStatus: asset.status,
+    ...(asset.condition != null && { bookCondition: asset.condition }),
+    ...(asset.updatedAt && { bookUpdatedAt: asset.updatedAt }),
+  };
+}
+
+// These discrepancies belong in the signed count; none authorizes a write to
+// a different, retired, recently updated or workflow-reserved asset.
+export function inventoryReconciliationNote(item, asset) {
+  if (item.presence === 'missing') return 'Không tìm thấy khi kiểm đếm; cần đối chiếu.';
+  if (!asset || !item.equipmentId || String(item.equipmentId) !== String(asset._id)
+    || asset.code !== item.equipmentCode || asset.department !== item.department
+    || asset.archivedAt || asset.status === 'Thanh lý') {
+    return 'Tài sản trong danh mục đã thay đổi hoặc không xác định được; cần đối chiếu.';
   }
-  if (String(item.equipmentCode) !== String(equipment.code)
-    || String(item.department || '') !== String(equipment.department || '')) {
-    throw Object.assign(new Error(`Tài sản ${item.equipmentCode} đã thay đổi mã hoặc đơn vị; vui lòng tải lại.`), { statusCode: 409 });
+  if (asset.workflowReservation?.workflowId) {
+    return 'Tài sản đang được giữ cho quy trình khác; giữ nguyên thông tin danh mục.';
   }
-  if (equipment.archivedAt || equipment.status === 'Thanh lý') {
-    throw Object.assign(new Error(`Tài sản ${item.equipmentCode} đã được lưu trữ hoặc thanh lý.`), { statusCode: 409 });
+  if (asset.status !== item.bookStatus || (asset.condition ?? null) !== (item.bookCondition ?? null)
+    || (item.bookUpdatedAt && new Date(asset.updatedAt).getTime() !== new Date(item.bookUpdatedAt).getTime())) {
+    return 'Danh mục đã thay đổi sau khi lập biên bản; cần đối chiếu trước khi cập nhật.';
   }
-  if (actualStatus === 'Thanh lý') {
-    throw Object.assign(new Error('Kiểm kê chỉ được đề xuất thanh lý; trạng thái Thanh lý phải qua hồ sơ phê duyệt riêng.'), { statusCode: 400 });
+  if ((item.actualStatus === 'Đang sửa chữa') !== (asset.status === 'Đang sửa chữa')) {
+    return 'Chênh lệch trạng thái sửa chữa; đối chiếu phiếu sửa chữa trước khi cập nhật danh mục.';
   }
-  if (actualStatus === 'Đang sửa chữa' && equipment.status !== 'Đang sửa chữa') {
-    throw Object.assign(new Error(`Tài sản ${item.equipmentCode} chỉ được chuyển sang Đang sửa chữa qua phiếu sửa chữa.`), { statusCode: 400 });
-  }
-  if (equipment.status === 'Đang sửa chữa' && actualStatus !== 'Đang sửa chữa') {
-    throw Object.assign(new Error(`Tài sản ${item.equipmentCode} còn trong quy trình sửa chữa; chưa được đổi trạng thái qua kiểm kê.`), { statusCode: 409 });
-  }
+  return '';
 }

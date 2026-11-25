@@ -73,6 +73,14 @@ Hai lệnh `npm run seed` và `npm run db:clear` có thể xóa dữ liệu hi�
 
 Không đặt các biến xác nhận này trong cấu hình production. Script kiểm tra toàn bộ điều kiện trước khi kết nối MongoDB.
 
+## Kiểm kê cuối năm cho HCTH
+
+1. Mở **Kiểm kê & Thanh lý**, chọn **Đơn vị kiểm kê**, nhập kỳ và tên biên bản rồi chọn **Lập biên bản theo đơn vị**. Hệ thống lấy danh mục còn hoạt động của đơn vị tại thời điểm lập. Có thể in phiếu đang kiểm để mang xuống hiện trường.
+2. Tìm theo mã hoặc tên tài sản và chọn **Ghi kết quả**. Với **Đã thấy**, nhập tình trạng và phần trăm chất lượng thực tế. Với **Không tìm thấy**, ghi căn cứ hoặc nơi đã tìm. Bộ lọc **Chưa kiểm** giúp tiếp tục công việc ở phiên sau.
+3. Dùng **Ghi tài sản ngoài sổ** cho thiết bị phát hiện tại chỗ. Ghi tên, mã tem nếu có và vị trí để đối chiếu. Dòng này được lưu trong biên bản để HCTH xác minh trước khi lập hồ sơ tài sản.
+4. Sau khi đã kiểm hết từng dòng, rà lại các chênh lệch rồi **Chốt biên bản**. Tài sản đủ điều kiện được cập nhật tình trạng và chất lượng. Tài sản không tìm thấy, đang do quy trình khác giữ hoặc có dữ liệu sổ thay đổi được ghi chú để đối chiếu. Biên bản đã chốt chỉ còn quyền xem và xuất.
+5. Chọn **In biên bản để ký** hoặc **Xuất kết quả Excel**. Bản Excel có trang thông tin biên bản và trang chi tiết, gồm kết quả ngoài sổ. Khi in lại, dùng mã biên bản và phiên bản trên bản in để đối chiếu.
+
 ## Kiểm thử
 
 Backend E2E an toàn, tự tạo database test riêng và xóa sau khi chạy:
@@ -81,6 +89,10 @@ Backend E2E an toàn, tự tạo database test riêng và xóa sau khi chạy:
 cd backend
 npm run test:e2e
 ```
+
+Để diễn tập một biên bản lớn trên replica set thử nghiệm, đặt `E2E_YEAR_END_SCALE=853`
+trong phiên chạy lệnh trên. Ca kiểm thử gửi 853 lượt ghi thực địa qua HTTP và kiểm
+tra chốt đồng thời, lịch sử tài sản, các dòng chênh lệch và dữ liệu ngoài sổ.
 
 Mặc định E2E chỉ suy ra database tạm trên MongoDB loopback. Test không bao giờ tự suy ra database từ `MONGODB_URI` từ xa. Nếu cần dùng một database test từ xa riêng biệt, phải đặt cả `TEST_MONGODB_URI` có tên chứa `test`/`e2e` và `ALLOW_REMOTE_E2E_DATABASE=REMOTE_E2E_DISPOSABLE_ONLY`.
 
@@ -97,6 +109,7 @@ Frontend:
 
 ```bash
 cd frontend
+npm test
 npm run lint
 npm run build
 ```

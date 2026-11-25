@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { ClipboardCheck, Trash2, CheckCircle2, Pencil, X, XCircle } from 'lucide-react';
+import { ClipboardCheck, Trash2, CheckCircle2, X, XCircle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
-import type { AuthUser, DisposalRequest, Equipment, InventoryAudit, InventoryItem } from '../lib/types';
+import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
+import InventoryAuditCard from '../components/InventoryAuditCard';
 import { getErrorMessage } from '../lib/errors';
 import QueryErrorState from '../components/QueryErrorState';
 
@@ -16,8 +17,7 @@ interface OutletCtx {
 interface CreateInventoryPayload {
   title: string;
   period: string;
-  department?: string;
-  items: InventoryItem[];
+  department: string;
 }
 
 interface CreateDisposalPayload {
@@ -26,11 +26,6 @@ interface CreateDisposalPayload {
   note?: string;
 }
 
-interface InventoryResultEditor {
-  auditId: string;
-  expectedRevision: number;
-  item: InventoryItem;
-}
 
 export default function InventoryDisposalPage() {
   const { user } = useOutletContext<OutletCtx>();
@@ -41,7 +36,8 @@ export default function InventoryDisposalPage() {
   const [auditPeriod, setAuditPeriod] = useState(`${new Date().getFullYear()}`);
   const [selectedCode, setSelectedCode] = useState('');
   const [disposalReason, setDisposalReason] = useState('');
-  const [resultEditor, setResultEditor] = useState<InventoryResultEditor | null>(null);
+  const [auditDepartment, setAuditDepartment] = useState('');
+  const [openedAuditId, setOpenedAuditId] = useState<string | null>(null);
   const [rejectingDisposal, setRejectingDisposal] = useState<DisposalRequest | null>(null);
   const [disposalRejectionReason, setDisposalRejectionReason] = useState('');
 
@@ -65,55 +61,15 @@ export default function InventoryDisposalPage() {
 
   const createAuditMutation = useMutation({
     mutationFn: (payload: CreateInventoryPayload) => api.post<InventoryAudit, CreateInventoryPayload>('/api/inventory/audits', payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
+    onSuccess: (created) => {
+      queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => [created, ...current.filter((a) => a._id !== created._id)]);
+      void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
+      setOpenedAuditId(created._id);
       toast.success('Đã lập biên bản kiểm kê');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi lập kiểm kê'))
   });
 
-  const completeAuditMutation = useMutation({
-    mutationFn: (audit: InventoryAudit) => api.put<InventoryAudit, { status: 'Hoàn tất'; expectedRevision: number }>(
-      `/api/inventory/audits/${audit._id}`,
-      { status: 'Hoàn tất', expectedRevision: audit.revision ?? 0 },
-    ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
-      queryClient.invalidateQueries({ queryKey: ['equipments'] });
-      toast.success('Đã hoàn tất kiểm kê và cập nhật tài sản');
-    },
-    onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi hoàn tất kiểm kê'))
-  });
-
-  const updateAuditItemMutation = useMutation({
-    mutationFn: (editor: InventoryResultEditor) => api.patch<InventoryAudit, {
-      expectedRevision: number;
-      actualStatus: InventoryItem['actualStatus'];
-      condition: number;
-      note?: string;
-      recommendation: InventoryItem['recommendation'];
-    }>(
-      `/api/inventory/audits/${editor.auditId}/items/${encodeURIComponent(editor.item.equipmentCode)}`,
-      {
-        expectedRevision: editor.expectedRevision,
-        actualStatus: editor.item.actualStatus,
-        condition: editor.item.condition ?? 100,
-        note: editor.item.note,
-        recommendation: editor.item.recommendation,
-      },
-    ),
-    onSuccess: (updatedAudit) => {
-      queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => (
-        current.map((audit) => audit._id === updatedAudit._id ? updatedAudit : audit)
-      ));
-      setResultEditor(null);
-      toast.success('Đã lưu kết quả kiểm kê');
-    },
-    onError: (err: unknown) => {
-      queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
-      toast.error(getErrorMessage(err, 'Lỗi cập nhật kết quả kiểm kê'));
-    },
-  });
 
   const createDisposalMutation = useMutation({
     mutationFn: (payload: CreateDisposalPayload) => api.post<DisposalRequest, CreateDisposalPayload>('/api/inventory/disposals', payload),
@@ -141,27 +97,9 @@ export default function InventoryDisposalPage() {
   });
 
   const selectedEquipment = equipments.find((eq) => eq.code === selectedCode);
-  const activeEquipments = equipments.filter(
-    (eq): eq is Equipment & { status: InventoryItem['actualStatus'] } => eq.status !== 'Thanh lý',
-  );
-
-  const createAudit = () => {
-    if (activeEquipments.length === 0) return toast.error('Chưa có tài sản đang hoạt động để kiểm kê.');
-    createAuditMutation.mutate({
-      title: auditTitle,
-      period: auditPeriod,
-      department: user.department,
-      items: activeEquipments.map((eq) => ({
-        equipmentCode: eq.code,
-        equipmentName: eq.name,
-        department: eq.department,
-        actualStatus: eq.status,
-        condition: eq.condition ?? 100,
-        note: '',
-        recommendation: eq.status === 'Kém phẩm chất' ? 'Thanh lý' : 'Không',
-      })),
-    });
-  };
+  const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
+  const departments = [...new Set(activeEquipments.map(eq => eq.department).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'));
+  const departmentCount = activeEquipments.filter(eq => eq.department === auditDepartment).length;
 
   const createDisposal = () => {
     if (!selectedEquipment) return toast.error('Chọn thiết bị cần thanh lý.');
@@ -174,13 +112,6 @@ export default function InventoryDisposalPage() {
     });
   };
 
-  const openResultEditor = (audit: InventoryAudit, item: InventoryItem) => {
-    setResultEditor({
-      auditId: audit._id,
-      expectedRevision: audit.revision ?? 0,
-      item: { ...item },
-    });
-  };
 
   const formatDate = (date?: string) => date ? new Date(date).toLocaleDateString('vi-VN') : '';
 
@@ -211,14 +142,26 @@ export default function InventoryDisposalPage() {
 
       {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="rounded-xl border bg-card p-5 space-y-3">
+          <form onSubmit={event => {
+            event.preventDefault();
+            if (auditTitle.trim() && auditPeriod.trim() && departmentCount) {
+              createAuditMutation.mutate({ title: auditTitle.trim(), period: auditPeriod.trim(), department: auditDepartment });
+            }
+          }} className="rounded-xl border bg-card p-5 space-y-3">
             <h2 className="font-semibold">Lập biên bản kiểm kê</h2>
-            <label htmlFor="audit-title" className="block text-sm">Tên biên bản<input id="audit-title" value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="w-full border rounded px-3 py-2 text-sm mt-1" /></label>
-            <label htmlFor="audit-period" className="block text-sm">Kỳ kiểm kê<input id="audit-period" value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="w-full border rounded px-3 py-2 text-sm mt-1" /></label>
-            <button onClick={createAudit} disabled={createAuditMutation.isPending} className="bg-emerald-600 text-white rounded-md px-4 py-2 text-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
-              {createAuditMutation.isPending ? 'Đang tạo...' : 'Tạo từ danh mục hiện tại'}
+            <label className="block text-sm">Đơn vị kiểm kê
+              <select required value={auditDepartment} onChange={e => setAuditDepartment(e.target.value)} className="mt-1 min-h-11 w-full rounded border bg-white px-3">
+                <option value="">Chọn đơn vị</option>
+                {departments.map(department => <option key={department}>{department}</option>)}
+              </select>
+            </label>
+            <label className="block text-sm">Tên biên bản<input required maxLength={500} value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
+            <label className="block text-sm">Kỳ kiểm kê<input required maxLength={100} value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
+            {auditDepartment && <p role="status" className="text-sm text-muted-foreground">{departmentCount} tài sản trong danh mục của đơn vị.</p>}
+            <button type="submit" disabled={createAuditMutation.isPending || !departmentCount || !auditTitle.trim() || !auditPeriod.trim()} className="min-h-11 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white disabled:opacity-50">
+              {createAuditMutation.isPending ? 'Đang lập biên bản…' : 'Lập biên bản theo đơn vị'}
             </button>
-          </div>
+          </form>
 
           <div className="rounded-xl border bg-card p-5 space-y-3">
             <h2 className="font-semibold">Lập hồ sơ thanh lý</h2>
@@ -234,58 +177,14 @@ export default function InventoryDisposalPage() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-2 gap-6">
-        <div className="rounded-xl border bg-card overflow-hidden">
-          <div className="p-4 border-b font-semibold">Biên bản kiểm kê</div>
-          {loadingAudits ? <p className="p-4 text-muted-foreground">Đang tải...</p> : audits.map((audit) => (
-            <div key={audit._id} className="p-4 border-b last:border-0 space-y-2">
-              <div className="flex justify-between gap-3">
-                <div>
-                  <p className="font-medium">{audit.title}</p>
-                  <p className="text-xs text-muted-foreground">{audit.period} • {audit.items.length} thiết bị • {formatDate(audit.createdAt)}</p>
-                </div>
-                <span className="text-xs rounded-full bg-slate-100 px-2 py-1 h-fit">{audit.status}</span>
-              </div>
-              <details className="rounded-lg border bg-slate-50/50">
-                <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Kết quả từng tài sản</summary>
-                <div className="border-t divide-y">
-                  {audit.items.map((item) => (
-                    <div key={item.equipmentCode} className="p-3 space-y-1.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-medium">{item.equipmentCode} - {item.equipmentName}</p>
-                          <p className="text-xs text-muted-foreground">{item.department}</p>
-                        </div>
-                        {isHcth && audit.status === 'Đang kiểm kê' && (
-                          <button
-                            type="button"
-                            onClick={() => openResultEditor(audit, item)}
-                            disabled={updateAuditItemMutation.isPending || completeAuditMutation.isPending}
-                            className="inline-flex shrink-0 items-center gap-1 rounded border bg-white px-2 py-1 text-xs text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <Pencil className="h-3 w-3" /> Cập nhật
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-xs">Tình trạng: <span className="font-medium">{item.actualStatus}</span> • Chất lượng: {item.condition ?? 100}% • Đề xuất: {item.recommendation}</p>
-                      {item.note && <p className="text-xs text-muted-foreground">Ghi chú: {item.note}</p>}
-                    </div>
-                  ))}
-                </div>
-              </details>
-              {isHcth && audit.status === 'Đang kiểm kê' && (
-                <button
-                  onClick={() => completeAuditMutation.mutate(audit)}
-                  disabled={completeAuditMutation.isPending || updateAuditItemMutation.isPending}
-                  className="text-xs bg-emerald-100 text-emerald-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {completeAuditMutation.isPending && completeAuditMutation.variables?._id === audit._id ? 'Đang hoàn tất...' : 'Hoàn tất kiểm kê'}
-                </button>
-              )}
-            </div>
-          ))}
+      <div className="space-y-6">
+        <section className="rounded-xl border bg-card" aria-labelledby="inventory-audits-heading">
+          <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê</h2>
+          {loadingAudits && <p className="p-4" role="status">Đang tải biên bản…</p>}
+          {audits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} canEdit={isHcth}
+            open={openedAuditId === audit._id} onToggle={() => setOpenedAuditId(openedAuditId === audit._id ? null : audit._id)} />)}
           {!loadingAudits && audits.length === 0 && <p className="p-4 text-muted-foreground">Chưa có biên bản kiểm kê.</p>}
-        </div>
+        </section>
 
         <div className="rounded-xl border bg-card overflow-hidden">
           <div className="p-4 border-b font-semibold">Hồ sơ thanh lý</div>
@@ -370,94 +269,6 @@ export default function InventoryDisposalPage() {
         </div>
       )}
 
-      {resultEditor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-labelledby="inventory-result-title">
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              updateAuditItemMutation.mutate(resultEditor);
-            }}
-            className="w-full max-w-lg overflow-hidden rounded-xl border bg-white shadow-xl"
-          >
-            <div className="flex items-start justify-between border-b p-5">
-              <div>
-                <h2 id="inventory-result-title" className="text-lg font-semibold">Cập nhật kết quả kiểm kê</h2>
-                <p className="mt-1 text-sm text-muted-foreground">{resultEditor.item.equipmentCode} - {resultEditor.item.equipmentName}</p>
-              </div>
-              <button type="button" onClick={() => setResultEditor(null)} disabled={updateAuditItemMutation.isPending} className="rounded p-1 hover:bg-slate-100 disabled:opacity-50" aria-label="Đóng">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-4 p-5">
-              <label className="block space-y-1.5 text-sm font-medium">
-                <span>Tình trạng thực tế</span>
-                <select
-                  value={resultEditor.item.actualStatus}
-                  onChange={(event) => setResultEditor({
-                    ...resultEditor,
-                    item: { ...resultEditor.item, actualStatus: event.target.value as InventoryItem['actualStatus'] },
-                  })}
-                  className="h-10 w-full rounded-md border px-3 text-sm"
-                >
-                  <option value="Tốt">Tốt</option>
-                  <option value="Kém phẩm chất">Kém phẩm chất</option>
-                  <option value="Đang sửa chữa">Đang sửa chữa</option>
-                </select>
-              </label>
-              <label className="block space-y-1.5 text-sm font-medium">
-                <span>Chất lượng còn lại (%)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  required
-                  value={resultEditor.item.condition ?? 100}
-                  onChange={(event) => setResultEditor({
-                    ...resultEditor,
-                    item: { ...resultEditor.item, condition: Number(event.target.value) },
-                  })}
-                  className="h-10 w-full rounded-md border px-3 text-sm"
-                />
-              </label>
-              <label className="block space-y-1.5 text-sm font-medium">
-                <span>Đề xuất xử lý</span>
-                <select
-                  value={resultEditor.item.recommendation}
-                  onChange={(event) => setResultEditor({
-                    ...resultEditor,
-                    item: { ...resultEditor.item, recommendation: event.target.value as InventoryItem['recommendation'] },
-                  })}
-                  className="h-10 w-full rounded-md border px-3 text-sm"
-                >
-                  <option value="Không">Không</option>
-                  <option value="Sửa chữa">Sửa chữa</option>
-                  <option value="Thanh lý">Thanh lý</option>
-                </select>
-              </label>
-              <label className="block space-y-1.5 text-sm font-medium">
-                <span>Ghi chú kiểm kê</span>
-                <textarea
-                  value={resultEditor.item.note || ''}
-                  onChange={(event) => setResultEditor({
-                    ...resultEditor,
-                    item: { ...resultEditor.item, note: event.target.value },
-                  })}
-                  maxLength={3000}
-                  className="min-h-24 w-full rounded-md border px-3 py-2 text-sm"
-                  placeholder="Mô tả tình trạng thực tế, nguyên nhân hoặc kiến nghị"
-                />
-              </label>
-              <p className="text-xs text-muted-foreground">Đề xuất thanh lý không tự chuyển trạng thái tài sản; vẫn phải lập và phê duyệt hồ sơ thanh lý riêng.</p>
-            </div>
-            <div className="flex justify-end gap-2 border-t bg-slate-50 p-5">
-              <button type="button" onClick={() => setResultEditor(null)} disabled={updateAuditItemMutation.isPending} className="rounded-md border px-4 py-2 text-sm disabled:opacity-50">Hủy</button>
-              <button type="submit" disabled={updateAuditItemMutation.isPending} className="rounded-md bg-emerald-600 px-4 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50">
-                {updateAuditItemMutation.isPending ? 'Đang lưu...' : 'Lưu kết quả'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }

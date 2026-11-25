@@ -351,8 +351,11 @@ const inventoryItemSchema = z.object({
 export const createInventoryAuditSchema = z.object({
   title: nonEmptyString.max(500),
   period: nonEmptyString.max(100),
-  department: optionalString,
-  items: z.array(inventoryItemSchema).min(1).max(1000),
+  department: nonEmptyString.max(300).optional(),
+  items: z.array(inventoryItemSchema).min(1).max(1000).optional(),
+}).refine((data) => data.department || data.items, {
+  message: 'Cần chọn đơn vị kiểm kê.',
+  path: ['department'],
 });
 
 export const updateInventoryAuditSchema = z.object({

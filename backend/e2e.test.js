@@ -122,7 +122,7 @@ function expectStatus(response, status, label) {
   assert.equal(
     response.status,
     status,
-    `${label}: expected HTTP ${status}, received ${response.status}. Body: ${response.text}`,
+    `${label}: expected HTTP ${status}, received ${response.status}. Body: ${response.text.slice(0, 1000)}`,
   );
   return response.data;
 }
@@ -291,6 +291,125 @@ function quotations() {
     { supplier: 'Nhà cung cấp B', price: 7600000, attachment: '/uploads/quote-b.pdf', note: 'So sánh giá' },
     { supplier: 'Nhà cung cấp C', price: 7500000, attachment: '/uploads/quote-c.pdf', note: 'Đề xuất chọn' },
   ];
+}
+
+// Normal regression uses four rows; the opt-in rehearsal exercises the same
+// HTTP edits and transaction on a single department with 853 physical checks.
+async function verifyYearEndInventory(hcthToken, userToken) {
+  const size = process.env.E2E_YEAR_END_SCALE === '853' ? 853 : 4;
+  const department = `Kho kiểm kê E2E ${runId}`;
+  const fixtures = Array.from({ length: size }, (_, index) => ({
+    code: `KK-${runId}-${String(index).padStart(4, '0')}`,
+    name: `Thiết bị ${index}`, department, status: S.good, condition: 92,
+  }));
+  await Equipment.insertMany([
+    ...fixtures,
+    { ...fixtures[0], code: `RETIRED-${runId}`, status: S.liquidated },
+    { ...fixtures[0], code: `ARCHIVED-${runId}`, archivedAt: new Date() },
+  ]);
+  const audits = '/api/inventory/audits';
+  const meta = { title: 'Kiểm kê cuối năm', period: '2026', department };
+  const post = (url, body, token = hcthToken) => request('POST', url, { token, body });
+  expectStatus(await post(audits, meta, userToken), 403, 'only HCTH can start an inventory');
+  const audit = expectStatus(await post(audits, meta), 201, 'start an inventory by department');
+  assert.equal(audit.items.length, size);
+  assert.equal(audit.inventoryVersion, 2);
+  assert.ok(audit.items.every((item) => item.department === department
+    && item.presence === 'unchecked' && !item.checkedAt && item.bookStatus === S.good && item.bookCondition === 92));
+  assert.deepEqual(audit.items.map(i => i.equipmentCode).sort(), fixtures.map(i => i.code).sort());
+  const url = `${audits}/${audit._id}`;
+  const patch = (code, body, token = hcthToken) => request('PATCH', `${url}/items/${encodeURIComponent(code)}`, { token, body });
+  const close = (expectedRevision, token = hcthToken) => request('PUT', url, {
+    token, body: { expectedRevision, status: S.completed },
+  });
+  expectStatus(await close(0), 409, 'unfinished count cannot be posted to the ledger');
+  assert.equal(await Equipment.countDocuments({ department, 'history.sourceId': `inventory:${audit._id}` }), 0);
+  const found = { presence: 'found', actualStatus: S.poor, condition: 64, recommendation: 'Sửa chữa' };
+  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, ...found }, userToken), 403,
+    'regular account cannot edit the count');
+  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, presence: 'missing' }), 400,
+    'missing equipment requires an explanation');
+  let revision = audit.revision;
+  const [missing, reserved, transferred] = fixtures;
+  const checkedAtStart = Date.now();
+  for (const row of fixtures) {
+    const value = row === missing ? { presence: 'missing', note: 'Đã kiểm tra tại kho, chưa tìm thấy' } : found;
+    const updated = expectStatus(await patch(row.code, { ...value, expectedRevision: revision }), 200, 'record physical verification');
+    const item = updated.items.find((entry) => entry.equipmentCode === row.code);
+    assert.equal(item.presence, value.presence);
+    assert.equal(item.checkedBy, `${runId}_hcth`);
+    assert.ok(Number.isFinite(Date.parse(item.checkedAt)));
+    assert.equal(updated.revision, ++revision);
+  }
+  const extra = { equipmentName: 'Màn hình chưa có trên sổ', equipmentCode: `EXTRA-${runId}`, note: 'Tem tại phòng thực hành' };
+  expectStatus(await post(`${url}/extras`, { ...extra, expectedRevision: 0 }), 409, 'stale extra row cannot overwrite the count');
+  const withExtra = expectStatus(await post(`${url}/extras`, { ...extra, expectedRevision: revision }), 201, 'record an unlisted asset');
+  assert.equal(withExtra.extras.length, 1);
+  assert.equal(withExtra.extras[0].checkedBy, `${runId}_hcth`);
+  assert.equal(withExtra.revision, ++revision);
+  const extraUrl = `${url}/extras/${withExtra.extras[0]._id}`;
+  const replacement = { ...extra, equipmentName: 'Màn hình đã đối chiếu nhãn' };
+  const corrected = expectStatus(await request('PATCH', extraUrl, {
+    token: hcthToken, body: { ...replacement, expectedRevision: revision },
+  }), 200, 'correct an extra item while the inventory is open');
+  assert.equal(corrected.extras[0].equipmentName, replacement.equipmentName);
+  assert.equal(corrected.revision, ++revision);
+  const mistaken = expectStatus(await post(`${url}/extras`, {
+    ...extra, equipmentCode: `MISTAKE-${runId}`, expectedRevision: revision,
+  }), 201, 'record a second unlisted asset');
+  assert.equal(mistaken.revision, ++revision);
+  const mistakenId = mistaken.extras.find((item) => item.equipmentCode !== extra.equipmentCode)._id;
+  const removed = expectStatus(await post(`${url}/extras/${mistakenId}/remove`, { expectedRevision: revision }), 200,
+    'remove a wrongly counted extra before sign-off');
+  assert.equal(removed.extras.length, 1);
+  assert.equal(removed.revision, ++revision);
+  // A concurrent workflow reserves an asset after the physical check, before closing.
+  await Equipment.updateOne({ code: reserved.code }, { $set: {
+    workflowReservation: { type: 'REPAIR', workflowId: new mongoose.Types.ObjectId(), reservedAt: new Date() },
+  } });
+  await Equipment.updateOne({ code: transferred.code }, { $set: { department: deptB } });
+  expectStatus(await close(revision, userToken), 403, 'regular accounts cannot close an inventory');
+  const closeStart = Date.now();
+  const closeResponses = await Promise.all([close(revision), close(revision)]);
+  assert.equal(closeResponses.filter(response => response.status === 200).length, 1, 'exactly one concurrent completion commits');
+  assert.ok(closeResponses.some(response => [400, 409].includes(response.status)), 'the stale completion is rejected');
+  const closed = closeResponses.find(response => response.status === 200).data;
+  assert.equal(closed.status, S.completed);
+  assert.equal(closed.completedBy, `${runId}_hcth`);
+  assert.ok(closed.items.find((entry) => entry.equipmentCode === reserved.code)?.reconciliationNote);
+  assert.ok(closed.items.find((entry) => entry.equipmentCode === transferred.code)?.reconciliationNote);
+  assert.equal(closed.extras[0].equipmentCode, extra.equipmentCode);
+  const closedMs = Date.now() - closeStart;
+  expectStatus(await close(revision), 400, 'cannot apply the same count twice');
+  assert.equal(await Equipment.countDocuments({ department, 'history.sourceId': `inventory:${audit._id}`, condition: 64, status: S.poor }), size - 3);
+  assert.equal(await Equipment.countDocuments({ code: { $in: [missing.code, reserved.code] }, condition: 92, status: S.good }), 2);
+  assert.equal(await Equipment.countDocuments({ code: extra.equipmentCode }), 0);
+  assert.equal(await Equipment.countDocuments({ code: transferred.code, department: deptB, condition: 92 }), 1);
+
+  // Existing signed minutes predate the per-row physical-check markers.
+  const legacy = { title: 'Biên bản cũ', period: '2025', department: deptA, status: S.completed,
+    items: [deptA, deptB].map((unit, i) => ({
+      equipmentCode: `LEGACY-${i}`, equipmentName: `Legacy ${i}`, department: unit, actualStatus: S.good,
+    })),
+  };
+  const { insertedId } = await mongoose.connection.db.collection('inventoryaudits').insertOne({ ...legacy });
+  const list = async (token) => expectStatus(await request('GET', audits, { token }), 200, 'list minutes');
+  const legacyHcth = (await list(hcthToken)).find((entry) => entry._id === insertedId.toString());
+  assert.equal(legacyHcth?.items.length, 2);
+  assert.equal(legacyHcth.status, S.completed);
+  const regular = await list(userToken);
+  assert.ok(!regular.some((entry) => entry._id === audit._id), 'other departments cannot see the new count');
+  assert.ok(!regular.some((entry) => entry.items.some((item) => item.department !== deptA)), 'no mixed-department detail leakage');
+  const legacyDraft = await mongoose.connection.db.collection('inventoryaudits').insertOne({
+    ...legacy, status: 'Đang kiểm kê', items: [{
+      equipmentCode: fixtures[2].code, equipmentName: fixtures[2].name, department,
+      actualStatus: S.good, condition: 100,
+    }], department,
+  });
+  expectStatus(await request('PUT', `${audits}/${legacyDraft.insertedId}`, {
+    token: hcthToken, body: { expectedRevision: 0, status: S.completed },
+  }), 409, 'prefilled legacy draft rows require explicit physical confirmation');
+  console.log(`Year-end inventory PASS: ${size} physical checks; verification + close ${Date.now() - checkedAtStart}ms; close ${closedMs}ms`);
 }
 
 async function run() {
@@ -1394,6 +1513,8 @@ async function run() {
   assert.equal(equipmentAfterAudit.status, S.poor, 'inventory audit updates equipment status');
   assert.equal(equipmentAfterAudit.condition, 32, 'inventory audit updates equipment condition');
   assert.ok(equipmentAfterAudit.history.some((event) => event.type === 'Kiểm kê'), 'equipment history includes inventory event');
+
+  await verifyYearEndInventory(hcthToken, userToken);
 
   const rejectedDisposalEquipment = expectStatus(
     await request('POST', '/api/equipments', {

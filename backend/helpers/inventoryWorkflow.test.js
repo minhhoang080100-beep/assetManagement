@@ -9,7 +9,7 @@ import {
   updateEquipmentSchema,
 } from './schemas.js';
 import { completeInventoryAuditSchema, updateInventoryItemResultSchema } from './inventorySchemas.js';
-import { assertInventoryResultMatchesEquipment, inventoryRevisionFilter } from './inventoryResults.js';
+import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from './inventoryResults.js';
 
 const inventoryBase = {
   title: 'Kiểm kê năm 2026',
@@ -82,22 +82,30 @@ test('legacy audit revision zero matches missing revision while later revisions 
   assert.throws(() => inventoryRevisionFilter(-1), /không hợp lệ/i);
 });
 
-test('inventory result validates the canonical asset and workflow-owned repair status', () => {
-  const item = { equipmentCode: 'TS-001', department: 'HCTH', actualStatus: 'Tốt' };
-  const equipment = { code: 'TS-001', department: 'HCTH', status: 'Tốt' };
-  assert.doesNotThrow(() => assertInventoryResultMatchesEquipment(item, equipment));
-  assert.throws(
-    () => assertInventoryResultMatchesEquipment(item, { ...equipment, department: 'Kế toán' }),
-    /thay đổi mã hoặc đơn vị/i,
-  );
-  assert.throws(
-    () => assertInventoryResultMatchesEquipment(item, equipment, 'Đang sửa chữa'),
-    /qua phiếu sửa chữa/i,
-  );
-  assert.throws(
-    () => assertInventoryResultMatchesEquipment(item, { ...equipment, status: 'Đang sửa chữa' }, 'Tốt'),
-    /còn trong quy trình sửa chữa/i,
-  );
+test('count observations protect changed, missing and workflow-reserved assets', () => {
+  const asset = { _id: 'a1', code: 'TS-001', department: 'HCTH', status: 'Tốt', condition: 90, updatedAt: new Date() };
+  const item = { ...inventoryBookValues(asset), equipmentCode: asset.code, department: asset.department,
+    actualStatus: 'Tốt', condition: 70, recommendation: 'Không', presence: 'found', checkedBy: 'counter', checkedAt: new Date() };
+  assert.equal(inventoryReconciliationNote(item, asset), '');
+  assert.ok(hasVerifiedObservation(item));
+  assert.equal(hasVerifiedObservation({ ...item, condition: null }), false);
+  assert.equal(hasVerifiedObservation({ ...item, presence: 'missing' }), false);
+  assert.ok(hasVerifiedObservation({ ...item, presence: 'missing', note: 'Chưa tìm thấy tại vị trí cũ' }));
+  for (const variant of [null, { ...asset, _id: 'replaced' }, { ...asset, department: 'Mới' },
+    { ...asset, condition: 89 }, { ...asset, updatedAt: new Date(0) }, { ...asset, workflowReservation: { workflowId: 'r1' } }]) {
+    assert.ok(inventoryReconciliationNote(item, variant));
+  }
+  assert.ok(inventoryReconciliationNote({ ...item, actualStatus: 'Đang sửa chữa' }, asset));
+  assert.ok(inventoryReconciliationNote({ ...item, presence: 'missing' }, asset));
+});
+
+test('missing requires a field note and cannot submit catalog edits', () => {
+  const body = { presence: 'missing', expectedRevision: 1, actualStatus: 'Tốt', condition: 100, note: 'Kiểm tra lại sổ' };
+  assert.deepEqual(updateInventoryItemResultSchema.parse(body), {
+    presence: 'missing', expectedRevision: 1, note: body.note,
+  });
+  assert.equal(updateInventoryItemResultSchema.safeParse({ ...body, note: '  ' }).success, false);
+  assert.equal(updateInventoryItemResultSchema.safeParse({ ...body, expectedRevision: null }).success, false);
 });
 
 test('inventory completion claims one revision and uses an idempotent history source', () => {

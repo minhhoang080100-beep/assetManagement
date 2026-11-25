@@ -1,14 +1,30 @@
 import mongoose from 'mongoose';
 
 const inventoryItemSchema = new mongoose.Schema({
+  equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment' },
   equipmentCode: { type: String, required: true, trim: true },
   equipmentName: { type: String, required: true, trim: true },
   department: { type: String, required: true, trim: true },
-  actualStatus: { type: String, enum: ['Tốt', 'Đang sửa chữa', 'Kém phẩm chất', 'Thanh lý'], required: true },
-  condition: { type: Number, min: 0, max: 100, default: 100 },
+  bookStatus: String,
+  bookCondition: { type: Number, min: 0, max: 100 },
+  bookUpdatedAt: Date,
+  presence: { type: String, enum: ['unchecked', 'found', 'missing'] },
+  actualStatus: { type: String, enum: ['Tốt', 'Đang sửa chữa', 'Kém phẩm chất', 'Thanh lý'] },
+  condition: { type: Number, min: 0, max: 100 },
   note: { type: String, trim: true },
-  recommendation: { type: String, enum: ['Không', 'Sửa chữa', 'Thanh lý'], default: 'Không' },
+  recommendation: { type: String, enum: ['Không', 'Sửa chữa', 'Thanh lý'] },
+  checkedBy: String,
+  checkedAt: Date,
+  reconciliationNote: String,
 }, { _id: false });
+
+const extraSchema = new mongoose.Schema({
+  equipmentName: { type: String, required: true, trim: true },
+  equipmentCode: { type: String, trim: true },
+  note: { type: String, required: true, trim: true },
+  checkedBy: { type: String, required: true },
+  checkedAt: { type: Date, required: true },
+});
 
 const inventoryAuditSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
@@ -16,8 +32,11 @@ const inventoryAuditSchema = new mongoose.Schema({
   department: { type: String, trim: true },
   createdBy: { type: String, trim: true },
   items: [inventoryItemSchema],
+  inventoryVersion: Number,
+  extras: { type: [extraSchema], default: undefined },
   status: { type: String, enum: ['Đang kiểm kê', 'Hoàn tất'], default: 'Đang kiểm kê' },
   completedDate: { type: Date },
+  completedBy: String,
   revision: { type: Number, min: 0, default: 0 },
   completionToken: { type: String, select: false },
 }, { timestamps: true });

@@ -61,7 +61,19 @@
 
 ## Kiểm kê và thanh lý
 
-- [ ] HCTH tạo biên bản kiểm kê và nhập kết quả thực tế từng tài sản.
+Diễn tập kỹ thuật ngày 25/11/2026 trên replica set cục bộ với dữ liệu giả lập:
+853 dòng được kiểm qua HTTP trong cùng một biên bản. Khi chốt, 850 tài sản cập
+nhật danh mục, 1 tài sản thiếu, 1 tài sản đang được giữ và 1 tài sản đã chuyển
+đơn vị giữ nguyên danh mục. Biên bản còn có 1 dòng ngoài sổ. Hai lệnh chốt đồng
+thời cho đúng một lần thành công. Một lượt thử riêng trên Chromium đã đi từ
+đăng nhập HCTH đến mở lại file Excel vừa tải và kiểm tra nội dung bản in có ô ký.
+Các ô dưới đây dành cho đợt nghiệm thu của đơn vị trên môi trường được chọn.
+
+- [ ] HCTH chọn một đơn vị, tạo biên bản và so mã/số dòng với danh mục chưa thanh lý của đơn vị tại thời điểm lập.
+- [ ] Ban đầu tất cả dòng đều chưa kiểm. Ghi một dòng đã thấy với phẩm chất 0%, một dòng không tìm thấy kèm lý do và một tài sản phát hiện ngoài sổ.
+- [ ] Khi còn dòng chưa kiểm, thử chốt và kiểm tra biên bản vẫn mở. Sau khi ghi hết, so tổng đã thấy + không tìm thấy với số tài sản theo sổ. Tài sản ngoài sổ được đếm riêng.
+- [ ] Đối chiếu danh mục sau chốt: tài sản không tìm thấy giữ nguyên trạng thái, tài sản ngoài sổ chờ xác minh; đọc phần chênh lệch đối với tài sản đã thay đổi hoặc đang trong quy trình khác.
+- [ ] Mở lại biên bản đã chốt, xuất Excel và in để ký. Đối chiếu tổng, người ghi nhận, ngày chốt và ít nhất một dòng chênh lệch giữa giao diện và bản xuất.
 - [ ] Có thể lưu tình trạng, chất lượng, ghi chú và đề xuất sửa chữa/thanh lý.
 - [ ] Revision cũ bị từ chối, không ghi đè kết quả của người khác.
 - [ ] Hoàn tất kiểm kê cập nhật tài sản đúng một lần.

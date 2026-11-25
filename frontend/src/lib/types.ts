@@ -321,20 +321,42 @@ export interface InventoryAudit {
   department?: string;
   createdBy?: string;
   items: InventoryItem[];
+  extras?: InventoryExtra[];
+  inventoryVersion?: number;
   status: 'Đang kiểm kê' | 'Hoàn tất';
   revision?: number;
   completedDate?: string;
+  completedBy?: string;
   createdAt: string;
 }
 
+export type InventoryPresence = 'unchecked' | 'found' | 'missing';
+export type InventoryActualStatus = Exclude<Equipment['status'], 'Thanh lý'>;
+
 export interface InventoryItem {
+  equipmentId?: string;
   equipmentCode: string;
   equipmentName: string;
   department: string;
-  actualStatus: Exclude<Equipment['status'], 'Thanh lý'>;
+  bookStatus?: Equipment['status'];
+  bookCondition?: number;
+  presence?: InventoryPresence;
+  actualStatus?: InventoryActualStatus;
   condition?: number;
   note?: string;
-  recommendation: 'Không' | 'Sửa chữa' | 'Thanh lý';
+  recommendation?: 'Không' | 'Sửa chữa' | 'Thanh lý';
+  checkedBy?: string;
+  checkedAt?: string;
+  reconciliationNote?: string;
+}
+
+export interface InventoryExtra {
+  _id: string;
+  equipmentName: string;
+  equipmentCode?: string;
+  note: string;
+  checkedBy: string;
+  checkedAt: string;
 }
 
 export interface DisposalRequest {
