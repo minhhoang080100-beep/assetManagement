@@ -10,6 +10,7 @@ import { readWorkbookRows, writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
+import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 
 interface OutletCtx {
   user: AuthUser;
@@ -45,7 +46,7 @@ export default function EquipmentList() {
   // Edit form state
   const [editName, setEditName] = useState('');
   const [editSpecs, setEditSpecs] = useState('');
-  const [editStatus, setEditStatus] = useState<Equipment['status']>('Tốt');
+  const [editStatus, setEditStatus] = useState<Equipment['status']>(null);
   const [editDept, setEditDept] = useState('');
 
 
@@ -76,7 +77,7 @@ export default function EquipmentList() {
       item.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (item.department || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
-    const matchStatus = statusFilter === 'all' || item.status === statusFilter;
+    const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
     return matchSearch && matchDept && matchStatus;
   });
   const totalPages = Math.ceil(searched.length / ITEMS_PER_PAGE);
@@ -149,7 +150,9 @@ export default function EquipmentList() {
     if (!editEquip) return;
     setFormSubmitting(true);
     const data: Partial<Equipment> = { name: editName, specs: editSpecs, department: editDept };
-    if (editStatus === 'Tốt' || editStatus === 'Kém phẩm chất') data.status = editStatus;
+    if (editStatus !== editEquip.status && (editStatus === 'Tốt' || editStatus === 'Kém phẩm chất')) {
+      data.status = editStatus;
+    }
     editMutation.mutate({
       code: editEquip.code,
       data,
@@ -178,15 +181,16 @@ export default function EquipmentList() {
       'Cấu hình/Thông số': eq.specs || '',
       'Đơn vị sử dụng': eq.department,
       'Trạng thái': eq.status,
-      'Phẩm chất (%)': eq.condition !== undefined ? eq.condition : 100,
-      'Năm sử dụng': eq.purchaseYear ?? null
+      'Phẩm chất (%)': eq.condition ?? null,
+      'Năm sử dụng': eq.purchaseYear ?? null,
+      'Đơn giá (đồng)': eq.price ?? null
     }));
 
     await writeWorkbook(
       'Tai_San',
       dataToExport,
       `Danh_sach_tai_san_${new Date().toISOString().split('T')[0]}.xlsx`,
-      [15, 25, 40, 25, 15, 15, 15]
+      [15, 25, 40, 25, 15, 15, 15, 18]
     );
   };
 
@@ -223,18 +227,6 @@ export default function EquipmentList() {
 
     importFile();
     e.target.value = '';
-  };
-
-  const getStatusColor = (status: string, condition?: number) => {
-    switch(status) {
-        case 'Tốt': return 'bg-green-100 text-green-700';
-        case 'Đang sửa chữa': return 'bg-orange-100 text-orange-700';
-        case 'Kém phẩm chất': 
-            if (condition !== undefined && condition >= 60) return 'bg-yellow-100 text-yellow-700';
-            return 'bg-red-100 text-red-700';
-        case 'Thanh lý': return 'bg-slate-100 text-slate-700';
-        default: return 'bg-slate-100 text-slate-700';
-    }
   };
 
   if (equipmentQuery.isError) {
@@ -329,6 +321,7 @@ export default function EquipmentList() {
                <option value="Đang sửa chữa">🔧 Đang sửa chữa</option>
                <option value="Kém phẩm chất">⚠️ Kém phẩm chất</option>
                <option value="Thanh lý">🗑️ Thanh lý</option>
+               <option value="unknown">Chưa xác định</option>
             </select>
          </div>
          <p className="text-sm text-muted-foreground whitespace-nowrap">
@@ -366,9 +359,7 @@ export default function EquipmentList() {
                             <td className="p-4 align-middle text-muted-foreground hidden md:table-cell text-sm">{item.specs || '—'}</td>
                             <td className="p-4 align-middle hidden lg:table-cell text-sm">{item.department}</td>
                             <td className="p-4 align-middle">
-                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${getStatusColor(item.status, item.condition)}`}>
-                                    {item.status} {item.condition !== undefined ? `(${item.condition}%)` : ''}
-                                </span>
+                                <EquipmentStatusBadge equipment={item} />
                             </td>
                             <td className="p-4 align-middle text-right">
                                 <div className="flex justify-end gap-1">
@@ -513,8 +504,9 @@ export default function EquipmentList() {
                    </div>
                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                         <label className="text-sm font-medium">Tình trạng</label>
-                         <select value={editStatus} onChange={e => setEditStatus(e.target.value as Equipment['status'])} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                         <label htmlFor="edit-equipment-status" className="text-sm font-medium">Tình trạng</label>
+                         <select id="edit-equipment-status" value={editStatus ?? ''} onChange={e => setEditStatus((e.target.value || null) as Equipment['status'])} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                            {editEquip.status == null && <option value="">Chưa xác định</option>}
                             {editStatus === 'Đang sửa chữa' && <option value="Đang sửa chữa" disabled>Đang sửa chữa (theo hồ sơ sửa chữa)</option>}
                             {editStatus === 'Thanh lý' && <option value="Thanh lý" disabled>Thanh lý (theo hồ sơ thanh lý)</option>}
                             <option value="Tốt">Tốt</option>

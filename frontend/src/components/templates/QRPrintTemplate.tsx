@@ -1,14 +1,9 @@
 import React from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import type { Equipment } from '../../lib/types';
 
 interface QRPrintTemplateProps {
-  equipment: {
-    code: string;
-    name: string;
-    department: string;
-    purchaseYear?: number;
-    status: string;
-  };
+  equipment: Pick<Equipment, 'code' | 'name' | 'department' | 'purchaseYear' | 'status'>;
   printRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -34,7 +29,7 @@ export default function QRPrintTemplate({ equipment, printRef }: QRPrintTemplate
           <p className="font-bold text-lg leading-tight">{equipment.name}</p>
           <p className="font-mono text-base font-semibold bg-slate-100 inline-block px-3 py-1 rounded-md border">{equipment.code}</p>
           <p className="text-sm mt-2">{equipment.department}</p>
-          <p className="text-xs text-slate-500 mt-2">Năm SD: {equipment.purchaseYear || '—'} • TT: {equipment.status}</p>
+          <p className="text-xs text-slate-500 mt-2">Năm SD: {equipment.purchaseYear ?? '—'} • TT: {equipment.status ?? 'Chưa xác định'}</p>
         </div>
       </div>
     </div>

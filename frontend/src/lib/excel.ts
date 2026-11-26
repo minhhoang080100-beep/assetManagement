@@ -17,7 +17,7 @@ function normalizeCellValue(value: CellValue): string | number | boolean | Date 
 }
 
 export async function readWorkbookRows(file: File): Promise<ExcelRow[]> {
-  const ExcelJS = await import('exceljs');
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await file.arrayBuffer());
   const worksheet = workbook.worksheets[0];
@@ -49,7 +49,7 @@ export async function writeWorkbook(
   filename: string,
   columnWidths: number[] = []
 ): Promise<void> {
-  const ExcelJS = await import('exceljs');
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet(sheetName);
   const headers = Object.keys(rows[0] || {});

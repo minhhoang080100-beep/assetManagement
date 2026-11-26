@@ -48,10 +48,10 @@ export interface Equipment {
   name: string;
   specs?: string;
   department: string;
-  status: 'Tốt' | 'Đang sửa chữa' | 'Kém phẩm chất' | 'Thanh lý';
-  condition?: number;
+  status: 'Tốt' | 'Đang sửa chữa' | 'Kém phẩm chất' | 'Thanh lý' | null;
+  condition?: number | null;
   purchaseYear?: number;
-  price?: number;
+  price?: number | null;
   images?: string[];
   history?: EquipmentHistoryEvent[];
   createdAt?: string;
@@ -331,7 +331,7 @@ export interface InventoryAudit {
 }
 
 export type InventoryPresence = 'unchecked' | 'found' | 'missing';
-export type InventoryActualStatus = Exclude<Equipment['status'], 'Thanh lý'>;
+export type InventoryActualStatus = Exclude<Equipment['status'], 'Thanh lý' | null>;
 
 export interface InventoryItem {
   equipmentId?: string;

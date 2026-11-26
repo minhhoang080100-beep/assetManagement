@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import QRPrintTemplate from '../components/templates/QRPrintTemplate';
 import QueryErrorState from '../components/QueryErrorState';
 import type { Equipment, Repair } from '../lib/types';
+import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 
 export default function EquipmentDetail() {
   const { id } = useParams<{ id: string }>();
@@ -44,18 +45,6 @@ export default function EquipmentDetail() {
     if (age <= 3) return { text: `${age} năm`, color: 'text-blue-600' };
     if (age <= 5) return { text: `${age} năm`, color: 'text-orange-600' };
     return { text: `${age} năm (Cũ)`, color: 'text-red-600' };
-  };
-
-  const getStatusColor = (status: string, condition?: number) => {
-    switch(status) {
-        case 'Tốt': return 'bg-green-100 text-green-700';
-        case 'Đang sửa chữa': return 'bg-orange-100 text-orange-700';
-        case 'Kém phẩm chất': 
-            if (condition !== undefined && condition >= 60) return 'bg-yellow-100 text-yellow-700';
-            return 'bg-red-100 text-red-700';
-        case 'Thanh lý': return 'bg-slate-100 text-slate-700';
-        default: return 'bg-slate-100 text-slate-700';
-    }
   };
 
   if (equipmentQuery.isError || repairQuery.isError) return (
@@ -97,9 +86,7 @@ export default function EquipmentDetail() {
             <div>
                 <div className="flex items-center gap-3">
                    <h1 className="text-2xl font-bold tracking-tight">{equipment.name}</h1>
-                   <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${getStatusColor(equipment.status, equipment.condition)}`}>
-                      {equipment.status} {equipment.condition !== undefined ? `(${equipment.condition}%)` : ''}
-                   </span>
+                   <EquipmentStatusBadge equipment={equipment} />
                 </div>
                 <p className="text-muted-foreground mt-1 font-mono text-sm">Mã: {equipment.code}</p>
             </div>
@@ -169,7 +156,11 @@ export default function EquipmentDetail() {
                </div>
                <div>
                   <p className="text-sm text-muted-foreground">Năm đưa vào sử dụng</p>
-                  <p className="font-medium">{equipment.purchaseYear}</p>
+                  <p className="font-medium">{equipment.purchaseYear ?? 'Chưa xác định'}</p>
+               </div>
+               <div>
+                  <p className="text-sm text-muted-foreground">Đơn giá</p>
+                  <p className="font-medium">{equipment.price == null ? 'Chưa xác định' : equipment.price.toLocaleString('vi-VN') + ' đồng'}</p>
                </div>
                <div>
                   <p className="text-sm text-muted-foreground">Đặc tính kỹ thuật</p>
@@ -177,9 +168,7 @@ export default function EquipmentDetail() {
                </div>
                <div>
                   <p className="text-sm text-muted-foreground">Tình trạng hiện tại</p>
-                  <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold mt-1 ${getStatusColor(equipment.status, equipment.condition)}`}>
-                    {equipment.status} {equipment.condition !== undefined ? `(${equipment.condition}%)` : ''}
-                  </span>
+                  <EquipmentStatusBadge equipment={equipment} />
                </div>
             </div>
          </div>
