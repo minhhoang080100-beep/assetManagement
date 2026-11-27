@@ -6,7 +6,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import { FLAT_DEPARTMENTS, UNIT_CODE_MAP, DEPT_CODE_MAP, EQUIPMENT_TYPE_MAP } from '../lib/constants';
 import type { AuthUser, Equipment } from '../lib/types';
-import { readWorkbookRows, writeWorkbook } from '../lib/excel';
+import { readEquipmentWorkbook, exportEquipmentWorkbook } from '../lib/equipmentWorkbook';
 import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
@@ -175,23 +175,11 @@ export default function EquipmentList() {
   };
 
   const exportToExcel = async () => {
-    const dataToExport = equipments.map((eq) => ({
-      'Mã Thiết Bị': eq.code,
-      'Tên Thiết Bị': eq.name,
-      'Cấu hình/Thông số': eq.specs || '',
-      'Đơn vị sử dụng': eq.department,
-      'Trạng thái': eq.status,
-      'Phẩm chất (%)': eq.condition ?? null,
-      'Năm sử dụng': eq.purchaseYear ?? null,
-      'Đơn giá (đồng)': eq.price ?? null
-    }));
-
-    await writeWorkbook(
-      'Tai_San',
-      dataToExport,
-      `Danh_sach_tai_san_${new Date().toISOString().split('T')[0]}.xlsx`,
-      [15, 25, 40, 25, 15, 15, 15, 18]
-    );
+    try {
+      await exportEquipmentWorkbook(equipments);
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, 'Không thể xuất danh mục thiết bị.'));
+    }
   };
 
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -200,22 +188,7 @@ export default function EquipmentList() {
 
     const importFile = async () => {
       try {
-        const data = await readWorkbookRows(file);
-        const invalidWorkflowStates = data
-          .map((row, index) => ({ index: index + 2, status: String(row['Trạng thái'] || 'Tốt').trim() }))
-          .filter(({ status }) => !['Tốt', 'Kém phẩm chất'].includes(status));
-        if (invalidWorkflowStates.length > 0) {
-          throw new Error(`Dòng ${invalidWorkflowStates.slice(0, 5).map(({ index }) => index).join(', ')} có trạng thái chỉ được tạo qua hồ sơ sửa chữa/thanh lý.`);
-        }
-        const itemsToImport = data.map((row) => ({
-          code: String(row['Mã Thiết Bị'] || row['Mã'] || '').trim(),
-          name: String(row['Tên Thiết Bị'] || row['Tên'] || 'Không tên').trim(),
-          specs: String(row['Cấu hình/Thông số'] || row['Thông số'] || '').trim(),
-          department: String(row['Đơn vị sử dụng'] || row['Đơn vị'] || 'Hành chính Tổng hợp').trim(),
-          status: String(row['Trạng thái'] || 'Tốt').trim() as 'Tốt' | 'Kém phẩm chất',
-          condition: row['Phẩm chất (%)'] !== null && row['Phẩm chất (%)'] !== undefined ? Number(row['Phẩm chất (%)']) : 100,
-          purchaseYear: row['Năm sử dụng'] ? Number(row['Năm sử dụng']) : Number(row['Năm mua'] || new Date().getFullYear()),
-        })).filter((item) => item.code && item.name);
+        const itemsToImport = await readEquipmentWorkbook(file);
 
         const res = await api.post<{ message?: string; count?: number }, typeof itemsToImport>('/api/equipments/bulk', itemsToImport);
         toast.success(res.message || `Đã nhập thành công ${res.count || itemsToImport.length} thiết bị!`);
@@ -262,7 +235,7 @@ export default function EquipmentList() {
             <div className="relative">
               <input
                 type="file"
-                accept=".xlsx, .xls"
+                accept=".xlsx"
                 onChange={handleImportExcel}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 title="Nhập dữ liệu từ file Excel"

@@ -74,11 +74,12 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
   const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize));
   const shownPage = Math.min(page, lastPage);
 
-  return <article className="space-y-3 border-t p-4">
+  return <article id={'inventory-audit-' + audit._id} className="space-y-3 border-t p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0">
         <h3 className="break-words font-semibold">{audit.title}</h3>
         <p className="break-words text-sm text-muted-foreground">{audit.department || 'Chưa ghi đơn vị'} · Kỳ {audit.period} · {audit.status}</p>
+        {audit.recountOf && <p className="break-words text-sm text-muted-foreground">Kiểm kê lại biên bản {audit.recountOf}</p>}
       </div>
       <button type="button" className={countButton} aria-expanded={open} disabled={busy}
         onClick={() => { edit(null); onToggle(); }}>{open ? 'Thu gọn biên bản' : 'Mở biên bản'}</button>

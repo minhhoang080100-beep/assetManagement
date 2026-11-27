@@ -10,6 +10,7 @@ import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
 import { completeInventoryAuditSchema, inventoryExtraSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
 import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from '../helpers/inventoryResults.js';
+import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
 import { departmentScopedQuery, forbid, isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow, requireWorkflowApprover } from '../helpers/workflowApproval.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
@@ -80,41 +81,79 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
       return res.status(400).json({ message: 'Một tài sản không được lặp trong cùng biên bản kiểm kê.' });
     }
     const department = req.body.department || req.user.department;
-    const audit = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
-      const assets = await Equipment.find({
-        department, archivedAt: null, status: { $ne: 'Thanh lý' },
-        ...(equipmentCodes && { code: { $in: equipmentCodes } }),
-      }).select('code name department status condition updatedAt').sort({ code: 1 }).session(session).lean();
-      if (!assets.length || (equipmentCodes && assets.length !== equipmentCodes.length)) {
-        throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
+    const { period, recountOf, reviewedPreviousReports } = req.body;
+    const scope = equipmentCodes ? 'selection' : 'department';
+    const selectedCodes = equipmentCodes && new Set(equipmentCodes);
+    const matchesSelection = report => !selectedCodes || (report.items?.length === selectedCodes.size
+      && report.items.every(item => item.department === department && selectedCodes.has(item.equipmentCode)));
+    const identity = inventoryCreationIdentity(department, period, equipmentCodes, recountOf);
+    const existing = await InventoryAudit.findById(identity.id).lean();
+    if (existing) {
+      if (existing.creationKey !== identity.digest) throw workflowError(409, 'Định danh trùng với hồ sơ khác; cần đối chiếu trước khi lập.');
+      return res.json({ ...existing, creationOutcome: 'existing' });
+    }
+    if (recountOf) {
+      const previous = await InventoryAudit.findById(recountOf).select('department period status creationScope items.equipmentCode items.department').lean();
+      if (!previous || previous.department !== department || normalizedInventoryPeriod(previous.period) !== normalizedInventoryPeriod(period)
+        || previous.creationScope !== scope || previous.status !== 'Hoàn tất' || !matchesSelection(previous)) {
+        throw workflowError(409, 'Cần chọn biên bản đã chốt đúng đơn vị, kỳ và phạm vi để kiểm kê lại.');
       }
-      const created = new InventoryAudit({
-        title: req.body.title,
-        period: req.body.period,
-        department,
-        inventoryVersion: 2,
-        extras: [],
-        items: assets.map((asset) => ({
-          equipmentCode: asset.code,
-          equipmentName: asset.name,
+    } else if (!reviewedPreviousReports) {
+      // Older reports do not distinguish a selected list from a full
+      // department snapshot. Offer those records before starting a new count.
+      const unmarked = await InventoryAudit.find({ department, creationScope: { $exists: false } })
+        .select(selectedCodes ? 'period items.department items.equipmentCode' : 'period').lean();
+      if (unmarked.some(old => normalizedInventoryPeriod(old.period) === normalizedInventoryPeriod(period) && matchesSelection(old))) {
+        return res.status(409).json({ code: 'INVENTORY_PREVIOUS_REPORTS', message: 'Kỳ này có biên bản cũ. Mở biên bản đã có hoặc xác nhận lập riêng sau khi kiểm tra phạm vi.' });
+      }
+    }
+    let audit;
+    try {
+      audit = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
+        const assets = await Equipment.find({
+          department, archivedAt: null, status: { $ne: 'Thanh lý' },
+          ...(equipmentCodes && { code: { $in: equipmentCodes } }),
+        }).select('code name department status condition updatedAt').sort({ code: 1 }).session(session).lean();
+        if (!assets.length || (equipmentCodes && assets.length !== equipmentCodes.length)) {
+          throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
+        }
+        const created = new InventoryAudit({
+          _id: identity.id,
+          creationKey: identity.digest,
+          creationScope: scope,
+          recountOf,
+          title: req.body.title,
+          period: req.body.period,
           department,
-          ...inventoryBookValues(asset),
-          presence: 'unchecked',
-        })),
-        createdBy: req.user.username,
-        status: 'Đang kiểm kê',
+          inventoryVersion: 2,
+          extras: [],
+          items: assets.map((asset) => ({
+            equipmentCode: asset.code,
+            equipmentName: asset.name,
+            department,
+            ...inventoryBookValues(asset),
+            presence: 'unchecked',
+          })),
+          createdBy: req.user.username,
+          status: 'Đang kiểm kê',
+        });
+        await created.save({ session });
+        await enqueueAudit({
+          action: 'TẠO MỚI',
+          entity: 'Biên bản kiểm kê',
+          entityId: created._id.toString(),
+          user: req.user.username,
+          details: recountOf ? `Kiểm kê lại biên bản ${recountOf}: ${created.title}` : `Lập kiểm kê: ${created.title}`,
+        });
+        return created;
       });
-      await created.save({ session });
-      await enqueueAudit({
-        action: 'TẠO MỚI',
-        entity: 'Biên bản kiểm kê',
-        entityId: created._id.toString(),
-        user: req.user.username,
-        details: `Lập kiểm kê: ${created.title}`,
-      });
-      return created;
-    });
-    res.status(201).json(audit);
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const winner = await InventoryAudit.findById(identity.id).lean();
+      if (winner?.creationKey !== identity.digest) throw error;
+      return res.json({ ...winner, creationOutcome: 'existing' });
+    }
+    res.status(201).json({ ...audit.toObject(), creationOutcome: 'created' });
   } catch (error) {
     next(error);
   }

@@ -50,7 +50,7 @@ export interface Equipment {
   department: string;
   status: 'Tốt' | 'Đang sửa chữa' | 'Kém phẩm chất' | 'Thanh lý' | null;
   condition?: number | null;
-  purchaseYear?: number;
+  purchaseYear?: number | null;
   price?: number | null;
   images?: string[];
   history?: EquipmentHistoryEvent[];
@@ -323,6 +323,8 @@ export interface InventoryAudit {
   items: InventoryItem[];
   extras?: InventoryExtra[];
   inventoryVersion?: number;
+  creationScope?: 'department' | 'selection';
+  recountOf?: string;
   status: 'Đang kiểm kê' | 'Hoàn tất';
   revision?: number;
   completedDate?: string;

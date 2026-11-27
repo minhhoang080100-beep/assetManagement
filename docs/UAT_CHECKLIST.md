@@ -69,6 +69,11 @@ thời cho đúng một lần thành công. Một lượt thử riêng trên Chr
 đăng nhập HCTH đến mở lại file Excel vừa tải và kiểm tra nội dung bản in có ô ký.
 Các ô dưới đây dành cho đợt nghiệm thu của đơn vị trên môi trường được chọn.
 
+Ngày 27/11/2026 đã thử với hai tài khoản HCTH cùng lập một biên bản và cùng yêu cầu kiểm kê lại sau khi chốt. Mỗi lần tạo đúng một hồ sơ và một sự kiện nhật ký trên replica set thử nghiệm. Bài thử 853 lượt ghi thực địa đã đạt. Trên Chromium, đã nhập và xuất danh mục thử, đọc lại file để đối chiếu ô trống, 0%, giá 0 đồng và đơn giá 12.400.000 đồng.
+
+- [ ] HCTH đối chiếu danh sách tài sản đang có trạng thái Thanh lý với chứng từ giấy, ghi căn cứ cho từng mã trước khi quyết định phạm vi kiểm kê.
+- [ ] Trong danh mục thử nghiệm, xuất rồi nhập lại Excel với mã mới. Kiểm tra ô phẩm chất trống, phẩm chất 0%, năm trống và đơn giá có số tiền. Thử một dòng thiếu mã và xác nhận toàn bộ file được giữ lại để sửa.
+- [ ] Hai tài khoản cùng lập kiểm kê cho một đơn vị và kỳ. So mã của biên bản hai bên, mở lại sau tải trang và xác nhận chỉ một biên bản được tạo. Sau khi chốt, lập lần kiểm kê lại và đối chiếu mã biên bản trước.
 - [ ] HCTH chọn một đơn vị, tạo biên bản và so mã/số dòng với danh mục chưa thanh lý của đơn vị tại thời điểm lập.
 - [ ] Ban đầu tất cả dòng đều chưa kiểm. Ghi một dòng đã thấy với phẩm chất 0%, một dòng không tìm thấy kèm lý do và một tài sản phát hiện ngoài sổ.
 - [ ] Khi còn dòng chưa kiểm, thử chốt và kiểm tra biên bản vẫn mở. Sau khi ghi hết, so tổng đã thấy + không tìm thấy với số tài sản theo sổ. Tài sản ngoài sổ được đếm riêng.

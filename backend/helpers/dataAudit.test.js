@@ -96,6 +96,27 @@ test('pending transactional audit outbox is a blocker without exposing event det
   assert.deepEqual(check.samples, [{ pendingCount: 2 }]);
 });
 
+test('retirement review lists only unarchived excluded assets without matching disposal evidence', () => {
+  const snapshot = healthySnapshot();
+  const assets = Array.from({ length: 6 }, (_, i) => ({
+    _id: 'eq' + i, code: 'TS-' + i, name: 'Tủ ' + i, department: 'Kho', status: 'Thanh lý',
+  }));
+  assets[3].history = [{ type: 'Thanh lý' }];
+  assets[4].archivedAt = new Date();
+  assets[5].status = 'Kém phẩm chất';
+  snapshot.equipment = assets;
+  snapshot.disposals = [
+    { equipmentId: 'eq0', equipmentCode: 'TS-0', department: 'Kho', status: 'Đã thanh lý' },
+    { equipmentCode: 'TS-1', department: 'Kho', status: 'Đã thanh lý' },
+    { equipmentId: 'eq0', equipmentCode: 'TS-2', status: 'Đã thanh lý' },
+    { equipmentId: 'eq2', equipmentCode: 'TS-2', status: 'TGĐ phê duyệt' },
+  ];
+  const review = analyzeDataAudit(snapshot).checks.find(c => c.id === 'RETIRED_EQUIPMENT_WITHOUT_DISPOSAL_EVIDENCE');
+  assert.equal(review.severity, 'WARNING');
+  assert.equal(review.count, 1);
+  assert.deepEqual(review.samples, [{ equipmentId: 'eq2', code: 'TS-2', name: 'Tủ 2', department: 'Kho' }]);
+});
+
 test('active equipment workflows require one matching reservation and reject cross-workflow overlap', () => {
   const snapshot = healthySnapshot();
   snapshot.repairs = [{

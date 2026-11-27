@@ -142,6 +142,21 @@ function linkSample(issue) {
   };
 }
 
+export function retirementReviewRows(equipment, disposals) {
+  const maps = equipmentMaps(equipment);
+  const supported = new Set();
+  for (const disposal of disposals) {
+    if (disposal.status !== 'Đã thanh lý') continue;
+    const link = resolveEquipmentLink(disposal, maps);
+    if (link.kind === 'VALID' || link.kind === 'AUTO_CANDIDATE') supported.add(toId(link.asset._id));
+  }
+  return equipment.filter((asset) => asset.status === 'Thanh lý' && !isArchived(asset)
+    && !supported.has(toId(asset._id)) && !asset.history?.some((event) => event.type === 'Thanh lý'))
+    .map(({ _id, code, name, department }) => ({ equipmentId: toId(_id), code, name, department }))
+    .sort((a, b) => (a.department || '').localeCompare(b.department || '', 'vi')
+      || (a.code || '').localeCompare(b.code || '', 'vi'));
+}
+
 export function resolveAuditMongoUri(env = process.env) {
   if (hasText(env.AUDIT_MONGODB_URI)) return env.AUDIT_MONGODB_URI.trim();
   if (env.ALLOW_APPLICATION_DATABASE_AUDIT === APPLICATION_DATABASE_AUDIT_CONFIRMATION
@@ -355,6 +370,14 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   });
 
   const duplicateEquipmentCodes = groupDuplicates(equipment, (asset) => normalize(asset.code));
+  addCheck(checks, {
+    id: 'RETIRED_EQUIPMENT_WITHOUT_DISPOSAL_EVIDENCE',
+    severity: 'WARNING',
+    issues: retirementReviewRows(equipment, disposals),
+    sampleLimit,
+    message: 'Tài sản đang bị loại khỏi kiểm kê do trạng thái Thanh lý, chưa thấy phiếu hoàn tất khớp hoặc lịch sử thanh lý.',
+    recommendedAction: 'Xuất --disposal-review và đối chiếu từng mã với chứng từ giấy trước khi xác nhận phạm vi kiểm kê.',
+  });
   addCheck(checks, {
     id: 'DUPLICATE_NORMALIZED_EQUIPMENT_CODE',
     severity: 'BLOCKER',

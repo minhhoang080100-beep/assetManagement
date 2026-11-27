@@ -79,8 +79,24 @@ export const updateEquipmentSchema = createEquipmentSchema.pick({
   images: true,
 }).partial();
 
+// A blank catalog cell means the source did not supply that fact. Preserve
+// null through validation and insertMany instead of applying creation defaults.
+function importedNumber(range) {
+  return z.preprocess((value) => {
+    if (typeof value !== 'string') return value;
+    const text = value.trim();
+    if (!text) return null;
+    return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : text;
+  }, range.nullable()).default(null);
+}
+
 export const bulkEquipmentSchema = z.array(createEquipmentSchema.extend({
   code: nonEmptyString,
+  status: z.preprocess((value) => typeof value === 'string' ? value.trim() || null : value,
+    operationalEquipmentStatusSchema.nullable()).default(null),
+  condition: importedNumber(z.number().min(0).max(100)),
+  price: importedNumber(z.number().min(0)),
+  purchaseYear: importedNumber(z.number().int().min(1990).max(2100)),
 }).omit({ typeCode: true })).min(1).max(1000);
 
 export const createRepairSchema = z.object({
@@ -352,6 +368,8 @@ export const createInventoryAuditSchema = z.object({
   title: nonEmptyString.max(500),
   period: nonEmptyString.max(100),
   department: nonEmptyString.max(300).optional(),
+  recountOf: mongoId.optional(),
+  reviewedPreviousReports: z.boolean().optional(),
   items: z.array(inventoryItemSchema).min(1).max(1000).optional(),
 }).refine((data) => data.department || data.items, {
   message: 'Cần chọn đơn vị kiểm kê.',

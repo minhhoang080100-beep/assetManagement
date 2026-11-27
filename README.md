@@ -64,7 +64,9 @@ các request ghi cho đến khi replay xong.
 
 ### An toàn khi nạp hoặc xóa dữ liệu
 
-Hai lệnh `npm run seed` và `npm run db:clear` có thể xóa dữ liệu hiện có. Các lệnh này chỉ chạy khi:
+`npm run seed` nạp sổ **Kiểm kê 2024.xlsx** đã đối chiếu vào database thử nghiệm có hỗ trợ transaction. Lệnh kiểm tra bố cục, 570 dòng nguồn và số lượng 955 tài sản thực kiểm trước khi ghi. Tài sản, thông tin đợt nhập và sự kiện nhật ký được lưu cùng giao dịch. Chạy lại cùng đợt sẽ giữ các chỉnh sửa sau nhập. Nếu phát hiện mã có thể thuộc lần nhập cũ, lệnh dừng để người dùng đối chiếu.
+
+`npm run db:clear` xóa dữ liệu. Cả hai lệnh đều kiểm tra đích chạy theo các điều kiện sau:
 
 - tên database có nhãn dùng một lần như `local`, `dev`, `test`, `e2e`, `sandbox`, `seed` hoặc `temp`;
 - `NODE_ENV` không phải `production`;
@@ -73,6 +75,8 @@ Hai lệnh `npm run seed` và `npm run db:clear` có thể xóa dữ liệu hi�
 
 Không đặt các biến xác nhận này trong cấu hình production. Script kiểm tra toàn bộ điều kiện trước khi kết nối MongoDB.
 
+Để nhập danh mục thông thường, vào **Thiết bị → Xuất Excel** để lấy mẫu rồi dùng **Nhập Excel**. Mỗi dòng cần mã, tên và đơn vị. Mã phải mới. Ô trống ở trạng thái, phẩm chất, năm sử dụng và đơn giá được giữ trống. Giá trị số 0 được giữ nguyên cho đơn giá hoặc phẩm chất. Nếu có dòng lỗi, ứng dụng báo vị trí để sửa trước khi nhập cả tệp.
+
 ## Kiểm kê cuối năm cho HCTH
 
 1. Mở **Kiểm kê & Thanh lý**, chọn **Đơn vị kiểm kê**, nhập kỳ và tên biên bản rồi chọn **Lập biên bản theo đơn vị**. Hệ thống lấy danh mục còn hoạt động của đơn vị tại thời điểm lập. Có thể in phiếu đang kiểm để mang xuống hiện trường.
@@ -80,6 +84,8 @@ Không đặt các biến xác nhận này trong cấu hình production. Script 
 3. Dùng **Ghi tài sản ngoài sổ** cho thiết bị phát hiện tại chỗ. Ghi tên, mã tem nếu có và vị trí để đối chiếu. Dòng này được lưu trong biên bản để HCTH xác minh trước khi lập hồ sơ tài sản.
 4. Sau khi đã kiểm hết từng dòng, rà lại các chênh lệch rồi **Chốt biên bản**. Tài sản đủ điều kiện được cập nhật tình trạng và chất lượng. Tài sản không tìm thấy, đang do quy trình khác giữ hoặc có dữ liệu sổ thay đổi được ghi chú để đối chiếu. Biên bản đã chốt chỉ còn quyền xem và xuất.
 5. Chọn **In biên bản để ký** hoặc **Xuất kết quả Excel**. Bản Excel có trang thông tin biên bản và trang chi tiết, gồm kết quả ngoài sổ. Khi in lại, dùng mã biên bản và phiên bản trên bản in để đối chiếu.
+
+Nếu mạng ngắt khi lập, chọn lại cùng đơn vị và kỳ để mở biên bản hiện có. Sau khi đã chốt, chọn **Lập biên bản kiểm kê lại** để lập lần kiểm tiếp theo. Với biên bản cũ chưa lưu thông tin phạm vi, giao diện cho mở đối chiếu trước khi xác nhận lập thêm biên bản toàn đơn vị.
 
 ## Kiểm thử
 
@@ -142,6 +148,7 @@ Các tùy chọn:
 - `--sample-limit=20`: thay đổi số mẫu tối đa trong mỗi kiểm tra (1–100);
 - `--fail-on-blocker`: trả exit code 2 nếu có blocker, phù hợp cổng CI;
 - `--verbose`: hiển thị cả các kiểm tra đạt.
+- `--disposal-review` xuất danh sách đầy đủ các tài sản còn trong danh mục, mang trạng thái “Thanh lý” và thiếu cả phiếu hoàn tất khớp tài sản lẫn sự kiện thanh lý trong lịch sử. Mỗi dòng gồm ID, mã, tên và đơn vị để HCTH tra chứng từ.
 
 Để tránh vô tình dùng database ứng dụng, mặc định phải đặt
 `AUDIT_MONGODB_URI`. Nếu chủ động dùng `MONGODB_URI` hiện có, chỉ đặt

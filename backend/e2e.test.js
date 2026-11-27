@@ -170,6 +170,7 @@ async function seedUsers() {
   const users = [
     { username: `${runId}_admin`, password: passwordHash, fullName: 'E2E Admin', role: 'ADMIN', department: deptA },
     { username: `${runId}_hcth`, password: passwordHash, fullName: 'E2E HCTH', role: 'HCTH', department: deptA },
+    { username: `${runId}_counter2`, password: passwordHash, fullName: 'E2E HCTH 2', role: 'HCTH', department: deptB },
     { username: `${runId}_director`, password: passwordHash, fullName: 'E2E Director', role: 'DIRECTOR', department: deptA },
     {
       username: `${runId}_deputy`,
@@ -311,7 +312,13 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   const meta = { title: 'Kiểm kê cuối năm', period: '2026', department };
   const post = (url, body, token = hcthToken) => request('POST', url, { token, body });
   expectStatus(await post(audits, meta, userToken), 403, 'only HCTH can start an inventory');
-  const audit = expectStatus(await post(audits, meta), 201, 'start an inventory by department');
+  const secondCounter = await login(`${runId}_counter2`);
+  const initial = await Promise.all([post(audits, meta), post(audits, { ...meta, title: 'Tên nhập từ máy thứ hai' }, secondCounter)]);
+  assert.deepEqual(initial.map(response => response.status).sort(), [200, 201], 'only one report created by concurrent counters');
+  const audit = initial.find(response => response.status === 201).data;
+  assert.equal(initial.find(response => response.status === 200).data._id, audit._id);
+  assert.equal(await mongoose.connection.db.collection('auditlogs').countDocuments({ action: 'TẠO MỚI', entityId: audit._id }), 1);
+  expectStatus(await post(audits, { ...meta, recountOf: audit._id }), 409, 'an open count must be resumed before recounting');
   assert.equal(audit.items.length, size);
   assert.equal(audit.inventoryVersion, 2);
   assert.ok(audit.items.every((item) => item.department === department
@@ -386,6 +393,29 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   assert.equal(await Equipment.countDocuments({ code: extra.equipmentCode }), 0);
   assert.equal(await Equipment.countDocuments({ code: transferred.code, department: deptB, condition: 92 }), 1);
 
+  const originalRetry = expectStatus(await post(audits, meta), 200, 'retry after sign-off returns original snapshot');
+  assert.equal(originalRetry._id, audit._id);
+  assert.equal(originalRetry.items.length, size);
+  const repeat = { ...meta, recountOf: audit._id, title: 'Kiểm kê lại' };
+  expectStatus(await post(audits, { ...repeat, department: deptB }), 409, 'a recount cannot switch departments');
+  const recounts = await Promise.all([post(audits, repeat), post(audits, repeat, secondCounter)]);
+  assert.deepEqual(recounts.map(response => response.status).sort(), [200, 201], 'recount retries share one successor');
+  const successor = recounts[0].data;
+  assert.equal(successor._id, recounts[1].data._id);
+  assert.notEqual(successor._id, audit._id);
+  assert.equal(successor.recountOf, audit._id);
+  assert.equal(successor.status, S.inventoryOpen);
+  assert.equal(successor.items.length, size - 1, 'recount takes a new catalog snapshot');
+  assert.equal(await mongoose.connection.db.collection('auditlogs').countDocuments({ action: 'TẠO MỚI', entityId: successor._id }), 1);
+  await User.updateOne({ username: `${runId}_counter2` }, { $set: { isActive: false } });
+  const selected = { ...meta, items: fixtures.slice(0, 2).map(row => ({
+    equipmentCode: row.code, equipmentName: row.name, department, actualStatus: S.good,
+  })) };
+  const subset = expectStatus(await post(audits, selected), 201, 'a selected count stays distinct from the whole department');
+  assert.notEqual(subset._id, audit._id);
+  assert.equal(subset.items.length, 2);
+  assert.equal(expectStatus(await post(audits, { ...selected, items: selected.items.toReversed() }), 200, 'order-independent subset retry')._id, subset._id);
+
   // Existing signed minutes predate the per-row physical-check markers.
   const legacy = { title: 'Biên bản cũ', period: '2025', department: deptA, status: S.completed,
     items: [deptA, deptB].map((unit, i) => ({
@@ -393,6 +423,11 @@ async function verifyYearEndInventory(hcthToken, userToken) {
     })),
   };
   const { insertedId } = await mongoose.connection.db.collection('inventoryaudits').insertOne({ ...legacy });
+  const legacyPeriod = { department: deptA, period: legacy.period, title: 'Kiểm kê toàn đơn vị' };
+  expectStatus(await post(audits, legacyPeriod), 409, 'unmarked historical scope needs explicit review');
+  const afterReview = expectStatus(await post(audits, { ...legacyPeriod, reviewedPreviousReports: true }), 201, 'reviewed legacy reports remain separate');
+  assert.notEqual(afterReview._id, insertedId.toString());
+  assert.equal(expectStatus(await post(audits, legacyPeriod), 200, 'retry of a reviewed campaign reuses the created report')._id, afterReview._id);
   const list = async (token) => expectStatus(await request('GET', audits, { token }), 200, 'list minutes');
   const legacyHcth = (await list(hcthToken)).find((entry) => entry._id === insertedId.toString());
   assert.equal(legacyHcth?.items.length, 2);

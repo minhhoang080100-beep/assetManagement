@@ -11,7 +11,8 @@ test('a stale tab cannot submit with another token or log out its new owner', as
   const server = await createServer({
     configFile: false,
     envDir: false,
-    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, watch: null },
   });
   t.after(() => server.close());
   const { default: api } = await server.ssrLoadModule('/src/lib/api.ts');

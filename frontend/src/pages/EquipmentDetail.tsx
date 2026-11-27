@@ -38,7 +38,7 @@ export default function EquipmentDetail() {
 
   const formatDate = (d: string) => d ? new Date(d).toLocaleDateString('vi-VN') : '';
 
-  const getAge = (year?: number) => {
+  const getAge = (year?: number | null) => {
     if (!year) return { text: 'Chưa rõ', color: 'text-slate-600' };
     const age = new Date().getFullYear() - year;
     if (age <= 1) return { text: 'Mới (< 1 năm)', color: 'text-green-600' };

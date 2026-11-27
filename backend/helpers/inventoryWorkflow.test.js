@@ -10,6 +10,7 @@ import {
 } from './schemas.js';
 import { completeInventoryAuditSchema, updateInventoryItemResultSchema } from './inventorySchemas.js';
 import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from './inventoryResults.js';
+import { inventoryCreationIdentity } from './inventoryCreation.js';
 
 const inventoryBase = {
   title: 'Kiểm kê năm 2026',
@@ -22,6 +23,17 @@ const inventoryBase = {
     recommendation: 'Thanh lý',
   }],
 };
+
+test('inventory creation identity separates selected assets, whole counts and explicit recounts', () => {
+  const identity = (period, codes, previous) => inventoryCreationIdentity('Kho A', period, codes, previous);
+  const base = identity('Cuối  NĂM');
+  assert.match(base.id, /^[0-9a-f]{24}$/);
+  assert.equal(identity('  cuối năm ').digest, base.digest);
+  assert.notEqual(identity('Cuối năm', ['A']).digest, base.digest);
+  assert.equal(identity('Cuối năm', ['B', 'A']).digest, identity('Cuối năm', ['A', 'B']).digest);
+  assert.notEqual(identity('Cuối năm', undefined, base.id).digest, base.digest);
+  assert.notEqual(inventoryCreationIdentity('Kho B', 'Cuối năm').digest, base.digest);
+});
 
 test('inventory may recommend disposal but cannot directly set Thanh lý', () => {
   assert.equal(createInventoryAuditSchema.safeParse(inventoryBase).success, true);

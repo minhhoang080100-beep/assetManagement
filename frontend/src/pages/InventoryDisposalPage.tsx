@@ -3,7 +3,7 @@ import { ClipboardCheck, Trash2, CheckCircle2, X, XCircle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import api from '../lib/api';
+import api, { ApiError } from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
@@ -18,7 +18,12 @@ interface CreateInventoryPayload {
   title: string;
   period: string;
   department: string;
+  recountOf?: string;
+  reviewedPreviousReports?: boolean;
 }
+
+const normalizePeriod = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('vi');
+type CreateInventoryResult = InventoryAudit & { creationOutcome: 'created' | 'existing' };
 
 interface CreateDisposalPayload {
   equipmentId: string;
@@ -59,15 +64,27 @@ export default function InventoryDisposalPage() {
   });
   const { data: disposals = [], isLoading: loadingDisposals } = disposalQuery;
 
+  function openReport(id: string) {
+    setOpenedAuditId(id);
+    requestAnimationFrame(() => document.getElementById('inventory-audit-' + id)?.scrollIntoView({ block: 'start' }));
+  }
+
   const createAuditMutation = useMutation({
-    mutationFn: (payload: CreateInventoryPayload) => api.post<InventoryAudit, CreateInventoryPayload>('/api/inventory/audits', payload),
+    mutationFn: (payload: CreateInventoryPayload) => api.post<CreateInventoryResult, CreateInventoryPayload>('/api/inventory/audits', payload),
     onSuccess: (created) => {
-      queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => [created, ...current.filter((a) => a._id !== created._id)]);
+      queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => {
+        const existing = current.find(report => report._id === created._id);
+        if (existing && (existing.revision ?? 0) > (created.revision ?? 0)) return current;
+        return [created, ...current.filter(report => report._id !== created._id)];
+      });
       void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
-      setOpenedAuditId(created._id);
-      toast.success('Đã lập biên bản kiểm kê');
+      openReport(created._id);
+      toast.success(created.creationOutcome === 'existing' ? 'Đã mở biên bản hiện có' : 'Đã lập biên bản kiểm kê');
     },
-    onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi lập kiểm kê'))
+    onError: (err: unknown) => {
+      if (err instanceof ApiError && err.status === 409) void auditQuery.refetch();
+      toast.error(getErrorMessage(err, 'Lỗi lập kiểm kê'));
+    },
   });
 
 
@@ -100,6 +117,14 @@ export default function InventoryDisposalPage() {
   const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
   const departments = [...new Set(activeEquipments.map(eq => eq.department).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'));
   const departmentCount = activeEquipments.filter(eq => eq.department === auditDepartment).length;
+  const samePeriod = audits.filter(report => report.department === auditDepartment
+    && normalizePeriod(report.period || '') === normalizePeriod(auditPeriod));
+  const departmentReports = samePeriod.filter(report => report.creationScope === 'department');
+  const superseded = new Set(departmentReports.map(report => report.recountOf));
+  const currentReport = departmentReports.find(report => !superseded.has(report._id));
+  const oldReports = samePeriod.filter(report => !report.creationScope);
+  const canStart = Boolean(departmentCount && auditTitle.trim() && auditPeriod.trim());
+  const metadata = { title: auditTitle.trim(), period: auditPeriod.trim(), department: auditDepartment };
 
   const createDisposal = () => {
     if (!selectedEquipment) return toast.error('Chọn thiết bị cần thanh lý.');
@@ -144,9 +169,11 @@ export default function InventoryDisposalPage() {
         <div className="grid md:grid-cols-2 gap-4">
           <form onSubmit={event => {
             event.preventDefault();
-            if (auditTitle.trim() && auditPeriod.trim() && departmentCount) {
-              createAuditMutation.mutate({ title: auditTitle.trim(), period: auditPeriod.trim(), department: auditDepartment });
-            }
+            if (createAuditMutation.isPending) return;
+            if (currentReport) return openReport(currentReport._id);
+            if (!canStart) return;
+            if (oldReports.length && !window.confirm('Kỳ này có biên bản cũ. Anh/chị đã đối chiếu và muốn lập thêm biên bản cho toàn đơn vị?')) return;
+            createAuditMutation.mutate({ ...metadata, reviewedPreviousReports: oldReports.length > 0 });
           }} className="rounded-xl border bg-card p-5 space-y-3">
             <h2 className="font-semibold">Lập biên bản kiểm kê</h2>
             <label className="block text-sm">Đơn vị kiểm kê
@@ -155,12 +182,25 @@ export default function InventoryDisposalPage() {
                 {departments.map(department => <option key={department}>{department}</option>)}
               </select>
             </label>
-            <label className="block text-sm">Tên biên bản<input required maxLength={500} value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
+            <label className="block text-sm">Tên biên bản<input required={!currentReport} maxLength={500} value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
             <label className="block text-sm">Kỳ kiểm kê<input required maxLength={100} value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
             {auditDepartment && <p role="status" className="text-sm text-muted-foreground">{departmentCount} tài sản trong danh mục của đơn vị.</p>}
-            <button type="submit" disabled={createAuditMutation.isPending || !departmentCount || !auditTitle.trim() || !auditPeriod.trim()} className="min-h-11 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white disabled:opacity-50">
-              {createAuditMutation.isPending ? 'Đang lập biên bản…' : 'Lập biên bản theo đơn vị'}
+            {currentReport && <p className="text-sm">Biên bản của đơn vị trong kỳ này: {currentReport.title} · {currentReport.status}</p>}
+            {!currentReport && oldReports.length > 0 && <div className="space-y-1 text-sm">
+              <p>Kỳ này đã có biên bản cũ. Mở để đối chiếu phạm vi trước khi lập thêm.</p>
+              {oldReports.map(report => <button key={report._id} type="button" onClick={() => openReport(report._id)}
+                className="block min-h-11 text-left underline">Mở {report.title} · {report.status}</button>)}
+            </div>}
+            <button type="submit" disabled={createAuditMutation.isPending || loadingAudits || (!currentReport && !canStart)} className="min-h-11 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white disabled:opacity-50">
+              {createAuditMutation.isPending ? 'Đang mở biên bản…' : currentReport ? 'Mở biên bản hiện có' : oldReports.length ? 'Lập riêng biên bản toàn đơn vị' : 'Lập biên bản theo đơn vị'}
             </button>
+            {currentReport?.status === 'Hoàn tất' && <button type="button"
+              disabled={!canStart || createAuditMutation.isPending} className="ml-2 min-h-11 rounded-md border px-4 text-sm disabled:opacity-50"
+              onClick={() => {
+                if (window.confirm(`Lập biên bản kiểm kê lại cho ${auditDepartment}, kỳ ${auditPeriod.trim()}? Biên bản đã chốt vẫn được lưu.`)) {
+                  createAuditMutation.mutate({ ...metadata, recountOf: currentReport._id });
+                }
+              }}>Lập biên bản kiểm kê lại</button>}
           </form>
 
           <div className="rounded-xl border bg-card p-5 space-y-3">

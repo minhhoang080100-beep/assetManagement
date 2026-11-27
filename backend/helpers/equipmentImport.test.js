@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Equipment from '../models/Equipment.js';
+import { bulkEquipmentSchema } from './schemas.js';
 import {
   findDuplicateEquipmentCodes,
   normalizeEquipmentCode,
@@ -21,4 +23,24 @@ test('equipment import reports every duplicate group before writing', () => {
   ]);
   assert.equal(groups.length, 2);
   assert.deepEqual(summarizeCodeConflicts(groups), ['VPC-001 / vpc-001', 'CL-002']);
+});
+
+test('bulk catalog blanks survive model construction while measured zero remains numeric', async () => {
+  const base = { name: 'Máy in', department: 'Văn phòng' };
+  const fields = ['status', 'condition', 'price', 'purchaseYear'];
+  const rows = bulkEquipmentSchema.parse([
+    { ...base, code: 'A' },
+    { ...base, code: 'B', status: null, condition: ' ', price: null, purchaseYear: '' },
+    { ...base, code: 'C', status: 'Kém phẩm chất', condition: '0', price: 0, purchaseYear: '2024' },
+  ]).map(record => new Equipment(record));
+  for (const row of rows) await row.validate();
+  for (const item of rows.slice(0, 2)) {
+    for (const key of fields) assert.equal(item[key], null);
+  }
+  assert.deepEqual(fields.map(field => rows[2][field]), ['Kém phẩm chất', 0, 0, 2024]);
+  for (const invalid of [{ code: ' ' }, { name: '' }, { department: ' ' },
+    { price: false }, { price: '5 triệu' }, { condition: 101 }, { condition: true },
+    { purchaseYear: 2023.5 }, { status: 'Thanh lý' }, { status: 'Đang sửa chữa' }]) {
+    assert.equal(bulkEquipmentSchema.safeParse([{ ...base, code: 'D', ...invalid }]).success, false);
+  }
 });

@@ -4,7 +4,12 @@ import { createServer } from 'vite';
 import ExcelJS from 'exceljs';
 
 test('inventory workbook preserves unknowns, counts, exceptions and the saved report identity', async t => {
-  const vite = await createServer({ configFile: false, envDir: false, server: { middlewareMode: true, hmr: false, watch: null } });
+  const vite = await createServer({
+    configFile: false,
+    envDir: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, watch: null },
+  });
   t.after(() => vite.close());
   const { inventoryReport, inventoryWorkbook } = await vite.ssrLoadModule('/src/lib/inventoryReport.ts');
   const base = { equipmentCode: 'A1', equipmentName: 'Máy đo', department: 'Kho', bookStatus: 'Tốt', bookCondition: 88 };
