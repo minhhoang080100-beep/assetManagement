@@ -447,6 +447,56 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   console.log(`Year-end inventory PASS: ${size} physical checks; verification + close ${Date.now() - checkedAtStart}ms; close ${closedMs}ms`);
 }
 
+async function checkInventoryCustody({ inventoryId, disposalId, hcthToken, directorToken, userToken, otherToken }) {
+  const { insertedId: oldId } = await mongoose.connection.db.collection('inventoryaudits').insertOne({
+    department: 'Cửa Lò - Phòng Kỹ thuật', title: 'Hồ sơ kiểm kê đã ký trước đây', period: '2024',
+    status: S.completed, items: [],
+  });
+  const { insertedId: openId } = await mongoose.connection.db.collection('inventoryaudits').insertOne({
+    department: deptA, title: 'Chờ kiểm kê', period: '2026', status: S.inventoryOpen, items: [],
+  });
+  const handoff = { signedReference: 'Sổ 01 / trang 12', hcthLocation: 'Tủ HCTH A', accountingDepartment: deptB, signedCopyHandedOver: true };
+  const receipt = { accountingLocation: 'Tủ KT B', signedCopyReceived: true };
+  const send = (url, token, body) => request('POST', url, { token, body });
+  expectStatus(await send(`/api/inventory/audits/${openId}/handoff`, hcthToken, handoff), 409, 'only closed files can be handed off');
+  for (const [kind, id, years] of [['audits', inventoryId, 5], ['disposals', disposalId, 10], ['audits', oldId.toString(), 5]]) {
+    const listUrl = `/api/inventory/${kind}`;
+    const url = `${listUrl}/${id}`;
+    const list = async (token) => expectStatus(await request('GET', listUrl, { token }), 200, 'archive list').find(row => row._id === id);
+    const before = await list(hcthToken);
+    assert.ok(before && !before.custody);
+    assert.ok(!await list(otherToken), 'unassigned accounting cannot read an unrelated department file');
+    expectStatus(await send(`${url}/receipt`, otherToken, receipt), 404, 'receipt requires actual handoff');
+    expectStatus(await send(`${url}/handoff`, directorToken, handoff), 403, 'approval does not grant custody signing');
+    expectStatus(await send(`${url}/handoff`, hcthToken, { ...handoff, accountingDepartment: 'Bến Thủy - Phòng Kế toán nghiệp vụ' }), 400, 'cannot hand off to unrelated branch');
+    expectStatus(await send(`${url}/handoff`, hcthToken, { ...handoff, signedCopyHandedOver: false }), 400, 'explicit signed-copy confirmation is required');
+    const start = Date.now();
+    const reference = { ...handoff, signedReference: `${kind}/${id}` };
+    const [first, duplicate] = await Promise.all([send(`${url}/handoff`, hcthToken, reference), send(`${url}/handoff`, hcthToken, reference)]);
+    const sent = expectStatus(first, 200, 'HCTH registers physical handoff');
+    assert.deepEqual(expectStatus(duplicate, 200, 'same handoff retry is idempotent'), sent);
+    assert.equal(sent.receivedAt, undefined);
+    assert.ok(Date.parse(sent.sentAt) >= start);
+    const assigned = await list(otherToken);
+    assert.equal(assigned.custody.signedReference, reference.signedReference);
+    const deadline = new Date(assigned.completedDate || assigned.custody.sentAt);
+    deadline.setFullYear(deadline.getFullYear() + years);
+    assert.equal(new Date(assigned.retentionUntil).getTime(), deadline.getTime());
+    expectStatus(await send(`${url}/handoff`, hcthToken, { ...reference, hcthLocation: 'Ghi đè' }), 409, 'cannot overwrite a recorded handoff');
+    expectStatus(await send(`${url}/receipt`, userToken, receipt), 403, 'non-accounting cannot acknowledge receipt');
+    expectStatus(await send(`${url}/receipt`, hcthToken, receipt), 403, 'HCTH cannot acknowledge receipt on behalf of accounting');
+    expectStatus(await send(`${url}/receipt`, otherToken, { ...receipt, signedCopyReceived: false }), 400, 'physical receipt requires explicit confirmation');
+    const [r1, r2] = await Promise.all([send(`${url}/receipt`, otherToken, receipt), send(`${url}/receipt`, otherToken, receipt)]);
+    const received = expectStatus(r1, 200, 'selected accounting department signs for the copy');
+    assert.deepEqual(expectStatus(r2, 200, 'same receipt retry is idempotent'), received);
+    assert.ok(Date.parse(received.receivedAt) >= Date.parse(sent.sentAt));
+    assert.equal(received.receivedBy, `${runId}_other`);
+    assert.equal(received.accountingLocation, receipt.accountingLocation);
+    expectStatus(await send(`${url}/receipt`, otherToken, { ...receipt, accountingLocation: 'Lưu sai vị trí' }), 409, 'cannot rewrite recorded receipt');
+    assert.equal(await mongoose.connection.db.collection('auditlogs').countDocuments({ entityId: id, details: { $regex: 'bản giấy có ký' } }), 2);
+  }
+}
+
 async function run() {
   const address = server.address();
   baseUrl = `http://127.0.0.1:${address.port}`;
@@ -815,29 +865,34 @@ async function run() {
     409,
     'generic equipment edit cannot close an active repair workflow',
   );
-  expectStatus(
-    await request('PUT', `/api/repairs/${repair._id}`, {
-      token: hcthToken,
-      body: {
-        status: S.repaired,
-        solution: 'Thay nguồn',
-        cost: 450000,
-        performedBy: 'Kỹ thuật E2E',
-        completedDate: new Date().toISOString(),
-        acceptance: {
-          testedBy: 'Cán bộ HCTH E2E',
-          receiverName: 'Người dùng E2E',
-          technicalCondition: 'Thiết bị hoạt động bình thường',
-          testResult: 'Đạt',
-          acceptanceNote: 'Đã chạy thử và bàn giao đạt yêu cầu',
-          acceptanceDate: new Date().toISOString(),
-          attachment: '/uploads/repair-acceptance.pdf',
-        },
-      },
-    }),
-    200,
-    'HCTH completes repair',
-  );
+  const repairCompletion = {
+    status: S.repaired,
+    solution: 'Thay nguồn',
+    cost: 450000,
+    performedBy: 'Kỹ thuật E2E',
+    completedDate: new Date().toISOString(),
+    acceptance: {
+      testedBy: 'Cán bộ HCTH E2E',
+      receiverName: 'Người dùng E2E',
+      technicalCondition: 'Thiết bị hoạt động bình thường',
+      testResult: 'Đạt',
+      acceptanceNote: 'Đã chạy thử và bàn giao đạt yêu cầu',
+      acceptanceDate: new Date().toISOString(),
+      attachment: '/uploads/repair-acceptance.pdf',
+    },
+  };
+  const yesterday = new Date(Date.now() - 86400000).toISOString();
+  expectStatus(await request('PUT', `/api/repairs/${repair._id}`, {
+    token: hcthToken,
+    body: { ...repairCompletion, completedDate: yesterday },
+  }), 400, 'repair cannot finish before work starts');
+  expectStatus(await request('PUT', `/api/repairs/${repair._id}`, {
+    token: hcthToken,
+    body: { ...repairCompletion, acceptance: { ...repairCompletion.acceptance, acceptanceDate: yesterday } },
+  }), 400, 'repair acceptance cannot predate completion');
+  expectStatus(await request('PUT', `/api/repairs/${repair._id}`, {
+    token: hcthToken, body: repairCompletion,
+  }), 200, 'HCTH completes repair');
   const equipmentAfterRepair = await Equipment.findOne({ code: equipment.code }).lean();
   assert.equal(equipmentAfterRepair.status, S.good, 'equipment returns to good status after repair');
   assert.ok(equipmentAfterRepair.history.some((event) => event.type === S.repair), 'equipment history includes repair event');
@@ -1000,7 +1055,7 @@ async function run() {
       },
     }),
     400,
-    'low-cost procurement requires at least 3 quotations',
+    'appraisal rejects commercial documents before approval',
   );
 
   const plannedProcurement = expectStatus(
@@ -1009,12 +1064,10 @@ async function run() {
       body: {
         status: S.planned,
         hcthOpinion: 'Đủ điều kiện tổng hợp kế hoạch',
-        quotations: quotations(),
-        selectedSupplier: 'Nhà cung cấp A',
       },
     }),
     200,
-    'HCTH reviews low-cost procurement with 3 quotations',
+    'HCTH appraises annual need without choosing a supplier',
   );
   assertFutureDueDate(plannedProcurement, 'planned procurement request');
 
@@ -1033,43 +1086,17 @@ async function run() {
     'USER creates high-cost procurement request',
   );
   assert.equal(highCostProcurement.estimatedCost, 20_000_000);
-  for (const partial of [{}, { contractNumber: 'HĐ-E2E-01' }, { contractAttachment: '/uploads/contract-e2e.pdf' }]) {
-    expectStatus(await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
-      token: hcthToken,
-      body: { status: S.planned, quotations: quotations(), selectedSupplier: 'Nhà cung cấp A', ...partial },
-    }), 400, 'at exactly 20M, neither quotations nor a partial contract suffice');
-  }
-  const contractReview = expectStatus(
-    await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
-      token: hcthToken,
-      body: {
-        status: S.planned,
-        selectedSupplier: 'Nhà cung cấp A',
-        contractNumber: 'HĐ-E2E-01',
-        contractAttachment: '/uploads/contract-e2e.pdf',
-      },
-    }),
-    200,
-    'high-cost procurement accepts a contract at the threshold branch',
-  );
-  assert.equal(contractReview.requiresContract, true);
-  // Model an older already-reviewed request, whose first review predates the contract rule.
-  await ProcurementRequest.updateOne({ _id: highCostProcurement._id }, { $unset: { contractNumber: 1 } });
-  expectStatus(await request('PUT', `/api/procurements/${highCostProcurement._id}`, {
-    token: directorToken, body: { status: S.directorApproved },
-  }), 400, 'direct approval rechecks a stored 20M contract');
-  const supplement = (data, token = hcthToken) => request('PUT', `/api/procurements/${highCostProcurement._id}`, {
-    token, body: { status: S.planned, ...data },
+  const updateNeed = (id, token, status, fields = {}) => request('PUT', '/api/procurements/' + id, {
+    token, body: { status, ...fields },
   });
-  expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01' }, userToken), 403, 'only HCTH supplements the contract');
-  expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01', contractAttachment: '/uploads/other.pdf' }), 409,
-    'an existing contract file cannot be replaced during supplementation');
-  const supplemented = expectStatus(await supplement({ contractNumber: 'HĐ-E2E-01' }), 200, 'HCTH supplements missing number');
-  for (const field of ['contractAttachment', 'selectedSupplier', 'reviewedBy', 'reviewedDate', 'dueDate']) {
-    assert.equal(supplemented[field], contractReview[field], `supplement preserves ${field}`);
-  }
-  expectStatus(await supplement({ contractNumber: 'CHANGED' }), 403, 'completed contract is immutable');
-
+  const submitCommercial = (id, token, fields) => request('POST', '/api/procurements/' + id + '/commercial', { token, body: fields });
+  const decideContract = (id, token, decision, expectedRevision, fields = {}) => request('POST', '/api/procurements/' + id + '/contract-decision', {
+    token, body: { decision, expectedRevision, ...fields },
+  });
+  const appraisal = { hcthOpinion: 'Nhu cầu và dự toán hợp lý.' };
+  const offer = { expectedRevision: 0, selectedSupplier: 'Nhà cung cấp A', contractNumber: 'HĐ-E2E-01', contractAttachment: '/uploads/contract-e2e.pdf' };
+  expectStatus(await updateNeed(highCostProcurement._id, hcthToken, S.planned, appraisal), 200, '20M appraisal precedes contract');
+  expectStatus(await submitCommercial(highCostProcurement._id, hcthToken, offer), 409, 'supplier selection requires plan approval');
   const legacyPlan = expectStatus(await request('POST', '/api/procurement-plans', {
     token: hcthToken,
     body: { title: 'Kế hoạch đơn nguồn E2E', period: String(annualYear), planType: 'Đột xuất',
@@ -1079,12 +1106,8 @@ async function run() {
     token, body: { status, ...fields },
   });
   expectStatus(await updateLegacyPlan(hcthToken, S.waitingApproval), 200, 'submit single-source plan');
-  await ProcurementRequest.updateOne({ _id: highCostProcurement._id }, { $unset: { contractAttachment: 1 } });
-  expectStatus(await updateLegacyPlan(directorToken, S.directorApproved), 400, 'plan approval rechecks source contract file');
-  expectStatus(await supplement({ contractAttachment: '/uploads/contract-e2e.pdf' }), 409, 'submitted plan documents are locked');
-  expectStatus(await updateLegacyPlan(directorToken, S.rejected, { rejectionReason: 'Thiếu tệp hợp đồng' }), 200,
-    'director can return a plan missing its contract');
-  expectStatus(await supplement({ contractAttachment: '/uploads/contract-e2e.pdf' }), 200, 'supplement sole source on a returned plan');
+  expectStatus(await updateLegacyPlan(directorToken, S.rejected, { rejectionReason: 'Điều chỉnh nhu cầu' }), 200,
+    'director can return consolidated plan for revision');
   expectStatus(await request('DELETE', `/api/procurement-plans/${legacyPlan._id}`, { token: hcthToken }), 200,
     'archiving returned plan detaches the direct request');
   expectStatus(
@@ -1133,6 +1156,59 @@ async function run() {
   assert.equal(resubmittedProcurement.status, S.pending);
   assert.equal(resubmittedProcurement.estimatedCost, 28000000, 'server recalculates the revised total');
 
+  // A separate request exercises the exact threshold with a delegated needs approval.
+  const thresholdRequest = expectStatus(await request('POST', '/api/procurements', {
+    token: userToken, body: { title: 'Hợp đồng đúng 20 triệu', reason: 'Mua máy', requesterName: 'Đơn vị sử dụng',
+      items: [{ name: 'Máy kiểm tra hợp đồng', quantity: 1, estimatedPrice: 20_000_000 }] },
+  }), 201, 'create request at contract boundary');
+  const thresholdId = thresholdRequest._id;
+  expectStatus(await updateNeed(thresholdId, hcthToken, S.planned, appraisal), 200, 'appraise threshold request');
+  const needsDecision = expectStatus(await updateNeed(thresholdId, deputyToken, S.directorApproved), 200, 'authorized deputy approves need before contract');
+  assert.equal(needsDecision.contractApprovedAt, undefined);
+  expectStatus(await updateNeed(thresholdId, hcthToken, S.inProgress), 400, 'plan approval alone cannot start execution');
+  for (const partial of [{}, { contractNumber: offer.contractNumber }, { contractAttachment: offer.contractAttachment }]) {
+    expectStatus(await submitCommercial(thresholdId, hcthToken, {
+      expectedRevision: 0, selectedSupplier: offer.selectedSupplier, quotations: quotations(), ...partial,
+    }), 400, 'three quotes or a partial contract cannot substitute at 20M');
+  }
+  expectStatus(await submitCommercial(thresholdId, userToken, offer), 403, 'HCTH owns commercial submission');
+  const submitted = expectStatus(await submitCommercial(thresholdId, hcthToken, offer), 200, 'HCTH submits version one');
+  assert.equal(submitted.commercialRevision, 1);
+  assert.equal(submitted.commercialRecordedDuringExecution, false);
+  assert.ok(submitted.contractRetentionUntil > submitted.retentionUntil, 'contract has its own ten-year retention');
+  expectStatus(await submitCommercial(thresholdId, hcthToken, offer), 409, 'retry does not create a duplicate submission');
+  expectStatus(await updateNeed(thresholdId, hcthToken, S.inProgress), 400, 'unsigned contract cannot start execution');
+  expectStatus(await decideContract(thresholdId, deputyToken, 'APPROVE', 1), 403, 'delegation for plan approval does not authorize contract signoff');
+  expectStatus(await decideContract(thresholdId, directorToken, 'RETURN', 1, { reason: 'Điều chỉnh điều khoản' }), 200, 'director returns contract');
+  const resubmitted = expectStatus(await submitCommercial(thresholdId, hcthToken, { ...offer, expectedRevision: 1, contractNumber: 'HĐ/lần 2' }), 200, 'HCTH resubmits corrected terms');
+  assert.equal(resubmitted.contractReturns[0].contractNumber, offer.contractNumber);
+  expectStatus(await decideContract(thresholdId, directorToken, 'APPROVE', 1), 409, 'stale browser cannot sign superseded version');
+  const concurrentDecisions = await Promise.all([1, 2].map(() => decideContract(thresholdId, directorToken, 'APPROVE', 2)));
+  assert.deepEqual(concurrentDecisions.map((result) => result.status).sort(), [200, 409], 'exactly one contract signoff commits');
+  const approvedContract = concurrentDecisions.find((result) => result.status === 200).data;
+  assert.equal(approvedContract.contractApprovedBy, runId + '_director');
+  assert.equal(approvedContract.approvedBy, runId + '_deputy');
+  assert.ok(approvedContract.contractRetentionUntil.startsWith(String(new Date(approvedContract.contractApprovedAt).getFullYear() + 10)));
+  expectStatus(await submitCommercial(thresholdId, hcthToken, { ...offer, expectedRevision: 2 }), 409, 'signed evidence is immutable');
+  const started = expectStatus(await updateNeed(thresholdId, hcthToken, S.inProgress), 200, 'signed procurement can start');
+  assert.ok(started.executionStartedAt);
+  expectStatus(await updateNeed(thresholdId, hcthToken, S.completed), 200, 'signed procurement completes');
+
+  // Existing in-flight contracts keep their displayed supplier and scanned evidence.
+  const legacyId = (await ProcurementRequest.create({
+    title: 'Phiếu đang triển khai từ phiên bản cũ', department: deptA, reason: 'Đối chiếu hồ sơ',
+    estimatedCost: 20_000_000, status: S.inProgress, selectedSupplier: offer.selectedSupplier,
+    contractNumber: offer.contractNumber, contractAttachment: offer.contractAttachment,
+    approvedDate: new Date(Date.now() - 5 * 86400000),
+    items: [{ name: 'Thiết bị có hồ sơ giấy', quantity: 1, estimatedPrice: 20_000_000 }],
+  }))._id.toString();
+  expectStatus(await updateNeed(legacyId, hcthToken, S.completed), 400, 'legacy execution cannot silently inherit contract signoff');
+  const legacyConfirmed = expectStatus(await submitCommercial(legacyId, hcthToken, offer), 200, 'confirm legacy documents without rewinding execution');
+  assert.equal(legacyConfirmed.commercialRecordedDuringExecution, true);
+  assert.equal(legacyConfirmed.legacyCommercial.contractAttachment, offer.contractAttachment);
+  assert.equal(legacyConfirmed.contractApprovedAt, undefined);
+  expectStatus(await decideContract(legacyId, directorToken, 'APPROVE', 1), 200, 'director explicitly confirms in-flight contract');
+  expectStatus(await updateNeed(legacyId, hcthToken, S.completed), 200, 'reconciled legacy execution can continue');
   const pendingProcurement = expectStatus(
     await request('POST', '/api/procurements', {
       token: userToken,
@@ -1162,6 +1238,20 @@ async function run() {
     400,
     'cannot create procurement plan from unplanned requests',
   );
+
+  const risingId = pendingProcurement._id;
+  expectStatus(await updateNeed(risingId, hcthToken, S.planned, appraisal), 200, 'appraise below-threshold need');
+  expectStatus(await updateNeed(risingId, directorToken, S.directorApproved), 200, 'approve estimate before quotations');
+  const crossingQuotes = quotations().map((q, i) => i === 0 ? { ...q, price: 20_000_000 } : q);
+  const selectedAtThreshold = { selectedSupplier: offer.selectedSupplier, expectedRevision: 0, quotations: crossingQuotes };
+  expectStatus(await submitCommercial(risingId, hcthToken, selectedAtThreshold), 400, 'selected quotation reaches contract threshold');
+  const submittedCrossing = expectStatus(await submitCommercial(risingId, hcthToken, { ...offer, ...selectedAtThreshold }), 200,
+    'low estimate with a 20M winning quotation stores both three quotes and contract');
+  assert.equal(submittedCrossing.requiresContract, true);
+  assert.equal(submittedCrossing.quotations.length, 3);
+  expectStatus(await updateNeed(risingId, hcthToken, S.inProgress), 400, 'winning quotation governs execution signoff');
+  expectStatus(await decideContract(risingId, directorToken, 'APPROVE', 1), 200, 'director authorizes threshold-crossing contract');
+  expectStatus(await updateNeed(risingId, hcthToken, S.inProgress), 200, 'signed threshold-crossing contract proceeds');
 
   const procurementPlan = expectStatus(
     await request('POST', '/api/procurement-plans', {
@@ -1214,6 +1304,20 @@ async function run() {
   );
   const procurementAfterPlan = await ProcurementRequest.findById(lowCostProcurement._id).lean();
   assert.equal(procurementAfterPlan.status, S.directorApproved, 'procurement request follows approved plan status');
+  expectStatus(await updateNeed(lowCostProcurement._id, hcthToken, S.inProgress), 400, 'approved plan still needs commercial submission');
+  const lowOffer = { expectedRevision: 0, selectedSupplier: 'Nhà cung cấp A',
+    quotations: quotations().map((q, i) => i === 1 ? { ...q, price: 25_000_000 } : q) };
+  for (const invalid of [
+    { quotations: quotations().slice(0, 2) },
+    { quotations: quotations().map((q, i) => i === 2 ? { ...q, attachment: quotations()[0].attachment } : q) },
+    { quotations: quotations().map((q, i) => i === 2 ? { ...q, supplier: quotations()[0].supplier } : q) },
+    { selectedSupplier: 'Ngoài danh sách' },
+  ]) {
+    expectStatus(await submitCommercial(lowCostProcurement._id, hcthToken, { ...lowOffer, ...invalid }), 400, 'three independent, documented offers and an eligible selected supplier');
+  }
+  const selectedBelow = expectStatus(await submitCommercial(lowCostProcurement._id, hcthToken, lowOffer), 200, 'HCTH selects supplier after annual plan approval');
+  assert.equal(selectedBelow.requiresContract, false, 'a non-selected high quote does not require a contract');
+
 
   expectStatus(
     await request('PUT', `/api/procurements/${lowCostProcurement._id}`, {
@@ -1231,36 +1335,51 @@ async function run() {
     200,
     'HCTH completes procurement',
   );
-  expectStatus(
-    await request('POST', `/api/procurements/${lowCostProcurement._id}/import`, {
-      token: hcthToken,
-      body: {
-        giverName: 'Cán bộ HCTH E2E',
-        giverPosition: 'Chuyên viên HCTH',
-        receiverName: 'Đơn vị nhận E2E',
-        receiverPosition: 'Đại diện đơn vị sử dụng',
-        supplier: 'Nhà cung cấp A',
-        supplierPhone: '0900000000',
-        accessories: 'Cáp nguồn, tài liệu hướng dẫn',
-        warrantyMonths: 12,
-        technicalCondition: 'Đủ số lượng, đúng chủng loại, hoạt động tốt',
-        testResult: 'Đạt',
-        usageGuidanceConfirmed: true,
-        receiverCommitmentConfirmed: true,
-        acceptanceNote: 'Nghiệm thu E2E đạt yêu cầu',
-        handoverDate: new Date().toISOString(),
-        handoverAttachment: '/uploads/procurement-handover.pdf',
-        itemAcceptances: [{
-          itemId: plannedProcurement.items[0]._id,
-          acceptedQuantity: 2,
-          condition: 'Mới 100%, chạy thử đạt',
-          serialNumbers: ['E2E-001', 'E2E-002'],
-        }],
-      },
-    }),
-    200,
-    'HCTH imports completed procurement into equipment inventory',
-  );
+  const handoverPayload = {
+    giverName: 'Cán bộ HCTH E2E',
+    giverPosition: 'Chuyên viên HCTH',
+    receiverName: 'Đơn vị nhận E2E',
+    receiverPosition: 'Đại diện đơn vị sử dụng',
+    supplier: 'Nhà cung cấp A',
+    supplierPhone: '0900000000',
+    accessories: 'Cáp nguồn, tài liệu hướng dẫn',
+    warrantyMonths: 12,
+    technicalCondition: 'Đủ số lượng, đúng chủng loại, hoạt động tốt',
+    testResult: 'Đạt',
+    usageGuidanceConfirmed: true,
+    receiverCommitmentConfirmed: true,
+    acceptanceNote: 'Nghiệm thu E2E đạt yêu cầu',
+    handoverDate: new Date().toISOString(),
+    handoverAttachment: '/uploads/procurement-handover.pdf',
+    itemAcceptances: [{
+      itemId: plannedProcurement.items[0]._id,
+      acceptedQuantity: 2,
+      condition: 'Mới 100%, chạy thử đạt',
+      serialNumbers: ['E2E-001', 'E2E-002'],
+    }],
+  };
+  const importRequest = (id, body) => request('POST', '/api/procurements/' + id + '/import', { token: hcthToken, body });
+  const procurementDaysAgo = days => new Date(Date.now() - days * 86400000);
+  expectStatus(await importRequest(lowCostProcurement._id, { ...handoverPayload, handoverDate: procurementDaysAgo(1).toISOString() }), 400,
+    'handover cannot precede annual plan approval');
+  // Isolate contract and execution chronology from the original needs approval date.
+  await ProcurementRequest.updateOne({ _id: thresholdId }, {
+    $set: { approvedDate: procurementDaysAgo(5), commercialSubmittedAt: procurementDaysAgo(4), contractApprovedAt: procurementDaysAgo(3) },
+    $unset: { executionStartedAt: 1 },
+  });
+  const thresholdHandover = { ...handoverPayload, itemAcceptances: [{
+    itemId: thresholdRequest.items[0]._id, acceptedQuantity: 1, condition: 'Mới',
+  }] };
+  const beforeSignoff = expectStatus(await importRequest(thresholdId, { ...thresholdHandover, handoverDate: procurementDaysAgo(4).toISOString() }), 400, 'handover cannot precede contract signoff');
+  assert.match(beforeSignoff.message, /duyệt hợp đồng/);
+  await ProcurementRequest.updateOne({ _id: thresholdId }, { $set: { executionStartedAt: procurementDaysAgo(2) } });
+  expectStatus(await importRequest(thresholdId, { ...thresholdHandover, handoverDate: procurementDaysAgo(3).toISOString() }), 400, 'handover cannot precede execution');
+  expectStatus(await importRequest(thresholdId, thresholdHandover), 200, 'signed contract accepts valid handover');
+  expectStatus(await importRequest(legacyId, {
+    ...handoverPayload, handoverDate: procurementDaysAgo(1).toISOString(),
+    itemAcceptances: [{ itemId: legacyConfirmed.items[0]._id, acceptedQuantity: 1, condition: 'Đạt' }],
+  }), 200, 'today’s confirmation of a historical contract preserves genuine earlier handover dates');
+  expectStatus(await importRequest(lowCostProcurement._id, handoverPayload), 200, 'HCTH imports completed procurement into equipment inventory');
   const importedEquipments = await Equipment.find({ name: 'Máy in laser' }).lean();
   assert.equal(importedEquipments.length, 2, 'procurement import creates one equipment per quantity');
   assert.equal(importedEquipments[0].specs, 'In laser A4, kết nối mạng', 'procurement import carries item technical specs into equipment');
@@ -1396,6 +1515,10 @@ async function run() {
           content: 'Vệ sinh và kiểm tra nguồn',
           scheduledDate: maintenanceScheduledDate.toISOString(),
           manufacturerRecommendation: 'Bảo dưỡng định kỳ hằng năm',
+        }, {
+          equipmentId: String(importedEquipments[0]._id),
+          content: 'Kiểm tra nguồn máy in',
+          scheduledDate: maintenanceScheduledDate.toISOString(),
         }],
       },
     }),
@@ -1419,40 +1542,102 @@ async function run() {
     200,
     'DIRECTOR approves maintenance plan',
   );
+  const daysAgo = (days) => new Date(Date.now() - days * 86400000);
+  const noticeBody = {
+    noticeDate: daysAgo(3).toISOString(),
+    attachment: '/uploads/maintenance-notice.pdf',
+    note: 'Đã thông báo đơn vị sử dụng',
+  };
+  expectStatus(await request('POST', `/api/maintenance-plans/${maintenancePlan._id}/notice`, {
+    token: hcthToken, body: noticeBody,
+  }), 400, 'maintenance notice cannot predate the approval');
+  // Simulate elapsed calendar days after approval only in this isolated fixture.
+  await mongoose.connection.db.collection('maintenanceplans').updateOne(
+    { _id: new mongoose.Types.ObjectId(maintenancePlan._id) },
+    { $set: { approvedDate: daysAgo(4), 'items.$[].scheduledDate': new Date() } },
+  );
+  expectStatus(await request('POST', `/api/maintenance-plans/${maintenancePlan._id}/notice`, {
+    token: hcthToken, body: { ...noticeBody, noticeDate: yesterday },
+  }), 400, 'maintenance notice must precede the scheduled day by three days');
   expectStatus(
     await request('POST', `/api/maintenance-plans/${maintenancePlan._id}/notice`, {
       token: hcthToken,
-      body: {
-        noticeDate: new Date().toISOString(),
-        attachment: '/uploads/maintenance-notice.pdf',
-        note: 'Đã thông báo đơn vị sử dụng',
-      },
+      body: noticeBody,
     }),
     200,
     'HCTH records maintenance notice at least 3 days in advance',
   );
-  const completedMaintenancePlan = expectStatus(
-    await request('PUT', `/api/maintenance-plans/${maintenancePlan._id}/items/${maintenancePlan.items[0]._id}`, {
-      token: hcthToken,
-      body: {
-        result: 'Đã vệ sinh và kiểm tra nguồn, thiết bị hoạt động tốt',
-        performedBy: 'Kỹ thuật E2E',
-        completedDate: new Date().toISOString(),
-        acceptance: {
-          testedBy: 'Cán bộ HCTH E2E',
-          receiverName: 'Người dùng E2E',
-          technicalCondition: 'Hoạt động bình thường',
-          testResult: 'Đạt',
-          acceptanceNote: 'Nghiệm thu đạt yêu cầu',
-          acceptanceDate: new Date().toISOString(),
-          attachment: '/uploads/maintenance-acceptance.pdf',
-        },
-      },
-    }),
-    200,
-    'HCTH completes and accepts one maintenance item',
-  );
-  assert.equal(completedMaintenancePlan.status, S.maintenanceDone, 'plan completes when all items are accepted');
+  const maintenanceCompletion = {
+    result: 'Đã vệ sinh và kiểm tra nguồn, thiết bị hoạt động tốt',
+    performedBy: 'Kỹ thuật E2E',
+    completedDate: new Date().toISOString(),
+    acceptance: {
+      testedBy: 'Cán bộ HCTH E2E',
+      receiverName: 'Người dùng E2E',
+      technicalCondition: 'Hoạt động bình thường',
+      testResult: 'Đạt',
+      acceptanceNote: 'Nghiệm thu đạt yêu cầu',
+      acceptanceDate: new Date().toISOString(),
+      attachment: '/uploads/maintenance-acceptance.pdf',
+    },
+  };
+  const maintenanceItemUrl = `/api/maintenance-plans/${maintenancePlan._id}/items/${maintenancePlan.items[0]._id}`;
+  expectStatus(await request('PUT', maintenanceItemUrl, {
+    token: hcthToken, body: { ...maintenanceCompletion, completedDate: yesterday },
+  }), 400, 'maintenance work requires the full three-day notice');
+  expectStatus(await request('PUT', maintenanceItemUrl, {
+    token: hcthToken, body: { ...maintenanceCompletion, acceptance: { ...maintenanceCompletion.acceptance, acceptanceDate: yesterday } },
+  }), 400, 'maintenance acceptance cannot predate completion');
+  const failedItem = maintenancePlan.items[1];
+  const failureUrl = `/api/maintenance-plans/${maintenancePlan._id}/items/${failedItem._id}`;
+  const failure = {
+    result: 'Dừng bảo dưỡng do hỏng nguồn',
+    performedBy: 'Kỹ thuật E2E',
+    completedDate: new Date().toISOString(),
+    inspection: { testedBy: 'Cán bộ HCTH E2E', testResult: 'Không đạt' },
+    repairIssue: 'Nguồn máy in không khởi động',
+  };
+  expectStatus(await request('PUT', failureUrl, {
+    token: hcthToken, body: { ...failure, repairIssue: '' },
+  }), 400, 'failed inspection requires a fault description');
+  expectStatus(await request('PUT', failureUrl, {
+    token: hcthToken, body: { ...failure, acceptance: maintenanceCompletion.acceptance },
+  }), 400, 'cannot both accept and stop a maintenance item');
+  const handoffs = await Promise.all([1, 2].map(() =>
+    request('PUT', failureUrl, { token: hcthToken, body: failure })));
+  for (const response of handoffs) {
+    const handedOff = expectStatus(response, 200, 'concurrent failure handoff is retry-safe');
+    assert.equal(handedOff.status, S.directorApproved, 'other item still needs maintenance');
+    assert.equal(handedOff.items[1].status, 'Đã chuyển sửa chữa');
+    assert.equal(handedOff.items[1].inspection.testResult, 'Không đạt');
+    assert.equal(handedOff.items[1].acceptance?.testResult, undefined);
+  }
+  const repairsFromMaintenance = await RepairRequest.find({ originMaintenanceItemId: failedItem._id }).lean();
+  expectStatus(await request('POST', `/api/maintenance-plans/${maintenancePlan._id}/notice`, {
+    token: hcthToken, body: noticeBody,
+  }), 409, 'a partially processed plan retains its original notification');
+  assert.equal(repairsFromMaintenance.length, 1);
+  const linkedRepair = repairsFromMaintenance[0];
+  assert.equal(linkedRepair.issue, failure.repairIssue);
+  assert.equal(linkedRepair.requestType, S.repair);
+  const heldEquipment = await Equipment.findById(failedItem.equipmentId).lean();
+  assert.equal(heldEquipment.workflowReservation.type, 'REPAIR');
+  assert.equal(String(heldEquipment.workflowReservation.workflowId), String(linkedRepair._id));
+  assert.equal(heldEquipment.status, S.poor);
+  assert.equal(heldEquipment.history.filter(event => event.sourceId === `maintenance:${maintenancePlan._id}:${failedItem._id}`).length, 1);
+  expectStatus(await request('PUT', `/api/repairs/${linkedRepair._id}`, {
+    token: hcthToken, body: { status: S.accepted, hcthAssessment: 'Đúng thực tế', hcthProposal: 'Sửa bộ nguồn' },
+  }), 200, 'HCTH can process the linked repair while other plan items remain open');
+  const completedMaintenancePlan = expectStatus(await request('PUT', maintenanceItemUrl, {
+    token: hcthToken, body: maintenanceCompletion,
+  }), 200, 'HCTH completes and accepts one maintenance item');
+  assert.equal(completedMaintenancePlan.items[0].status, S.maintenanceDone);
+  expectStatus(await request('PUT', maintenanceItemUrl, {
+    token: hcthToken, body: { ...maintenanceCompletion, acceptance: { ...maintenanceCompletion.acceptance, receiverName: 'Khác người nhận đã ký' } },
+  }), 409, 'changing the signed acceptance cannot be treated as an identical retry');
+  assert.equal(completedMaintenancePlan.status, 'Kết thúc có chuyển sửa chữa');
+  expectStatus(await request('PUT', failureUrl, { token: hcthToken, body: failure }), 200, 'retry after plan closure is idempotent');
+  expectStatus(await request('PUT', failureUrl, { token: hcthToken, body: maintenanceCompletion }), 409, 'cannot overwrite a handoff with successful acceptance');
   const equipmentAfterMaintenance = await Equipment.findById(equipment._id).lean();
   assert.ok(
     equipmentAfterMaintenance.history.some((event) => event.type === 'Bảo dưỡng'),
@@ -1653,6 +1838,8 @@ async function run() {
   assert.equal(equipmentAfterDisposal.status, S.liquidated, 'disposal marks equipment as liquidated');
   assert.ok(equipmentAfterDisposal.history.some((event) => event.type === S.liquidated), 'equipment history includes disposal event');
 
+  await checkInventoryCustody({ inventoryId: inventoryAudit._id, disposalId: disposal._id, hcthToken, directorToken, userToken, otherToken });
+
   expectStatus(await request('GET', '/api/auditlogs', { token: userToken }), 403, 'USER cannot read audit logs');
   const auditLogs = expectStatus(await request('GET', '/api/auditlogs', { token: adminToken }), 200, 'ADMIN reads audit logs');
   assert.ok(auditLogs.length > 0, 'audit logs are written during workflow');
@@ -1673,6 +1860,23 @@ async function run() {
   );
 
   const deputyAccount = await User.findOne({ username: `${runId}_deputy` }).lean();
+  const directorAccount = await User.findOne({ username: `${runId}_director` }).lean();
+  const manageDirector = (id, body) => request('PUT', '/api/users/' + id, { token: adminToken, body });
+  for (const change of [{ isActive: false }, { role: 'USER' }, { role: 'DEPUTY_DIRECTOR', approvalDelegation: deputyAccount.approvalDelegation }]) {
+    const denied = expectStatus(await manageDirector(directorAccount._id, change), 400, 'last director remains when a delegated deputy is available');
+    assert.match(denied.message, /duyệt hợp đồng mua sắm/);
+  }
+  expectStatus(await request('DELETE', '/api/users/' + directorAccount._id, { token: adminToken }), 400, 'last director cannot be deleted');
+  // A pre-existing installation with no director can bootstrap one through the normal admin API.
+  await User.updateOne({ _id: directorAccount._id }, { $set: { isActive: false } });
+  const replacement = expectStatus(await request('POST', '/api/users', { token: adminToken, body: {
+    username: runId + '_director_new', role: 'DIRECTOR', fullName: 'TGĐ thay thế', department: deptA, password,
+  } }), 201, 'admin can create the first active director');
+  expectStatus(await manageDirector(directorAccount._id, { isActive: true }), 200, 'admin can restore a director');
+  const raced = await Promise.all([replacement._id, directorAccount._id].map(id => manageDirector(id, { isActive: false })));
+  assert.deepEqual(raced.map(response => response.status).sort(), [200, 400], 'concurrent deactivation retains one active director');
+  expectStatus(await manageDirector(directorAccount._id, { isActive: true }), 200, 'reactivate original director for remaining tests');
+  expectStatus(await request('DELETE', '/api/users/' + replacement._id, { token: adminToken }), 200, 'remove replacement after restoring original director');
   expectStatus(
     await request('PUT', `/api/users/${deputyAccount._id}`, {
       token: adminToken,
@@ -1681,7 +1885,6 @@ async function run() {
     200,
     'ADMIN can disable deputy procurement delegation while an active director remains',
   );
-  const directorAccount = await User.findOne({ username: `${runId}_director` }).lean();
   expectStatus(
     await request('PUT', `/api/users/${directorAccount._id}`, {
       token: adminToken,

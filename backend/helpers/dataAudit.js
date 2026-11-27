@@ -3,10 +3,11 @@ import {
   delegationValidationErrors,
 } from './delegation.js';
 import { REQUIRED_RELEASE_INDEXES, indexMatches } from './releaseIndexes.js';
-import { missingProcurementContract } from './procurementContract.js';
+import { missingProcurementContract, requiresProcurementContract } from './procurementContract.js';
+import { CLOSED_MAINTENANCE_ITEMS } from './maintenanceStatus.js';
 
 export const REVIEWED_PROCUREMENT_STATUSES = Object.freeze([
-  'Đã lập kế hoạch', 'TGĐ phê duyệt', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho',
+  'TGĐ phê duyệt', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho',
 ]);
 
 export const APPLICATION_DATABASE_AUDIT_CONFIRMATION = 'READ_ONLY_ONLY';
@@ -204,8 +205,15 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     sampleLimit,
   });
 
+  addCheck(checks, {
+    id: 'ACTIVE_PROCUREMENT_CONTRACT_DIRECTOR', severity: 'BLOCKER',
+    issues: activeUsers.some((user) => user.role === 'DIRECTOR') ? [] : [{ reason: 'Thiếu Tổng giám đốc đang hoạt động' }],
+    message: 'Cần Tổng giám đốc đang hoạt động để duyệt hợp đồng mua sắm từ 20.000.000 đồng.',
+    recommendedAction: 'Quản trị viên tạo hoặc kích hoạt tài khoản Tổng giám đốc có thẩm quyền.',
+    sampleLimit,
+  });
   const approvalScopes = [
-    { scope: 'PROCUREMENT', id: 'ACTIVE_PROCUREMENT_APPROVER', label: 'mua sắm' },
+    { scope: 'PROCUREMENT', id: 'ACTIVE_PROCUREMENT_APPROVER', label: 'kế hoạch mua sắm' },
     { scope: 'REPAIR', id: 'ACTIVE_REPAIR_APPROVER', label: 'sửa chữa' },
     { scope: 'MAINTENANCE', id: 'ACTIVE_MAINTENANCE_APPROVER', label: 'bảo dưỡng' },
     { scope: 'DISPOSAL', id: 'ACTIVE_DISPOSAL_APPROVER', label: 'thanh lý' },
@@ -448,7 +456,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
     for (const item of plan.items || []) {
       const effectiveDepartment = item.department || plan.department;
       const active = ACTIVE_MAINTENANCE_STATUSES.has(plan.status)
-        && item.status !== 'Đã thực hiện' && !isArchived(plan);
+        && !CLOSED_MAINTENANCE_ITEMS.includes(item.status) && !isArchived(plan);
       const identityKey = toId(item.equipmentId) || normalize(item.equipmentCode);
       if (identityKey) {
         const seen = itemKeys.get(identityKey) || [];
@@ -669,7 +677,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
   for (const plan of maintenancePlans) {
     if (isArchived(plan) || !RESERVED_MAINTENANCE_STATUSES.has(plan.status)) continue;
     for (const item of plan.items || []) {
-      if (item.status === 'Đã thực hiện') continue;
+      if (CLOSED_MAINTENANCE_ITEMS.includes(item.status)) continue;
       const link = resolveEquipmentLink({ ...item, department: item.department || plan.department }, maps);
       if (link.kind === 'VALID') {
         addExpectedWorkflow(link.asset, {
@@ -809,14 +817,25 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
 
   const missingContracts = procurements.filter((item) => (
     !isArchived(item) && REVIEWED_PROCUREMENT_STATUSES.includes(item.status)
+    && (item.status !== 'TGĐ phê duyệt' || item.commercialSubmittedAt)
     && missingProcurementContract(item)
   ));
   addCheck(checks, {
     id: 'REVIEWED_PROCUREMENT_MISSING_CONTRACT', severity: 'BLOCKER', issues: missingContracts,
-    message: 'Phiếu từ 20.000.000 đồng trở lên đã qua thẩm định phải có số hợp đồng và tệp hợp đồng.',
+    message: 'Phiếu có dự toán hoặc tổng báo giá đã chọn từ 20.000.000 đồng cần số và tệp hợp đồng khi trình hoặc triển khai.',
     recommendedAction: 'HCTH đối chiếu hợp đồng gốc và bổ sung chứng từ cho từng phiếu thiếu.',
     sampleLimit,
     mapSample: (item) => ({ procurementId: toId(item._id), status: item.status }),
+  });
+
+  const unsignedContracts = procurements.filter((item) => !isArchived(item)
+    && ['Đang thực hiện', 'Hoàn tất', 'Đã nhập kho'].includes(item.status) && requiresProcurementContract(item)
+    && !(item.contractApprovedAt && item.contractApprovedBy));
+  addCheck(checks, {
+    id: 'EXECUTED_PROCUREMENT_MISSING_CONTRACT_APPROVAL', severity: 'WARNING', issues: unsignedContracts,
+    message: 'Hồ sơ đã thực hiện chưa ghi nhận riêng việc Tổng giám đốc duyệt hợp đồng.',
+    recommendedAction: 'Đối chiếu hợp đồng giấy. Hồ sơ đang xử lý cần trình duyệt trước bước tiếp theo.',
+    sampleLimit, mapSample: (item) => ({ procurementId: toId(item._id), status: item.status }),
   });
 
   const rejectedMissingReason = rejectedProcurements.filter((item) => !hasText(item.rejectionReason));

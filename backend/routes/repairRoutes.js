@@ -2,6 +2,7 @@ import { Router } from 'express';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
+import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -10,7 +11,7 @@ import { canAccessDepartment, departmentScopedQuery, forbid, isHcth, requireHcth
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
-import { parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
+import { assertBusinessDayOrder, parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import {
   EQUIPMENT_WORKFLOW_TYPES,
@@ -36,7 +37,7 @@ async function assertNoCompetingEquipmentWorkflow(equipment, repairId, session) 
     status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
     items: {
       $elemMatch: {
-        status: { $ne: 'Đã thực hiện' },
+        status: { $nin: CLOSED_MAINTENANCE_ITEMS },
         ...equipmentReferenceFilter(equipment),
       },
     },
@@ -242,7 +243,12 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
         repair.dueDate = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
       }
 
+      if (req.body.status === 'TGĐ phê duyệt') {
+        repair.approvedDate = new Date();
+        repair.approvedBy = req.user.username;
+      }
       if (req.body.status === 'Đang sửa chữa') {
+        repair.startedDate = new Date();
         equipment.status = 'Đang sửa chữa';
         await equipment.save({ session });
       }
@@ -267,6 +273,9 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
           req.body.acceptance.acceptanceDate,
           'Ngày nghiệm thu sửa chữa',
         );
+        assertBusinessDayOrder(completedAt, repair.startedDate ?? repair.approvedDate ?? repair.receivedDate ?? repair.requestedDate,
+          'Ngày hoàn tất sửa chữa không được trước ngày bắt đầu sửa chữa hoặc mốc xử lý đã ghi trên phiếu.');
+        assertBusinessDayOrder(acceptanceAt, completedAt, 'Ngày nghiệm thu sửa chữa không được trước ngày hoàn tất sửa chữa.');
 
         repair.solution = req.body.solution;
         repair.cost = req.body.cost ?? repair.cost;

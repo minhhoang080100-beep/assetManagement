@@ -11,7 +11,7 @@ import api from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
 import { getErrorMessage } from '../lib/errors';
 import type { AuthUser, Equipment, MaintenanceItem, MaintenancePlan, RepairAcceptance, UploadResponse } from '../lib/types';
-import { formatVietnamDateInput } from '../lib/storedDate';
+import { formatStoredDate, formatVietnamDateInput } from '../lib/storedDate';
 import QueryErrorState from '../components/QueryErrorState';
 import AttachmentLink from '../components/AttachmentLink';
 
@@ -28,13 +28,14 @@ type DraftItem = { equipmentId: string; content: string; scheduledDate: string; 
 type PlanPayload = PlanForm & { items: Array<Omit<DraftItem, 'scheduledDate'> & { scheduledDate: string }> };
 type CompletionPayload = {
   result: string; performedBy: string; completedDate: string; note?: string;
-  acceptance: RepairAcceptance; requiresRepair?: boolean; repairIssue?: string;
+  acceptance?: RepairAcceptance; inspection?: MaintenanceItem['inspection'];
+  requiresRepair?: boolean; repairIssue?: string; repairRequestType?: 'Sửa chữa' | 'Thay thế linh kiện';
 };
 interface OutletCtx { user: AuthUser }
 const newItem = (): DraftItem => ({ equipmentId: '', content: '', scheduledDate: '', manufacturerRecommendation: '' });
 const newAcceptance = (): Partial<RepairAcceptance> => ({
-  testedBy: '', receiverName: '', technicalCondition: 'Thiết bị hoạt động bình thường sau bảo dưỡng',
-  testResult: 'Đạt', acceptanceNote: '', acceptanceDate: formatVietnamDateInput(), attachment: '',
+  testedBy: '', receiverName: '', technicalCondition: '',
+  acceptanceNote: '', acceptanceDate: formatVietnamDateInput(), attachment: '',
 });
 
 export default function MaintenancePlanPage() {
@@ -62,6 +63,10 @@ export default function MaintenancePlanPage() {
   const [completionNote, setCompletionNote] = useState('');
   const [acceptance, setAcceptance] = useState<Partial<RepairAcceptance>>(newAcceptance());
   const [requiresRepair, setRequiresRepair] = useState(false);
+  const [testResult, setTestResult] = useState<'' | 'Đạt' | 'Không đạt' | 'Chưa thể chạy thử'>('');
+  const [repairRequestType, setRepairRequestType] = useState<'Sửa chữa' | 'Thay thế linh kiện'>('Sửa chữa');
+  const handoff = testResult === 'Không đạt' || testResult === 'Chưa thể chạy thử';
+  const createRepair = handoff || requiresRepair;
   const [repairIssue, setRepairIssue] = useState('');
   const [completionErrors, setCompletionErrors] = useState<string[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -107,8 +112,13 @@ export default function MaintenancePlanPage() {
   });
   const completeMutation = useMutation({
     mutationFn: ({ planId, itemId, data }: { planId: string; itemId: string; data: CompletionPayload }) => api.put<MaintenancePlan, CompletionPayload>(`/api/maintenance-plans/${planId}/items/${itemId}`, data),
-    onSuccess: () => { refresh(); queryClient.invalidateQueries({ queryKey: ['repairs'] }); setCompletion(null); toast.success('Đã nghiệm thu hạng mục'); },
-    onError: (error: unknown) => showError(error, 'Lỗi nghiệm thu hạng mục'),
+    onSuccess: (_, { data }) => {
+      refresh();
+      for (const key of ['repairs', 'equipments', 'notifications']) void queryClient.invalidateQueries({ queryKey: [key] });
+      setCompletion(null);
+      toast.success(data.inspection ? 'Đã dừng bảo dưỡng và lập phiếu sửa chữa' : 'Đã nghiệm thu hạng mục');
+    },
+    onError: (error: unknown) => showError(error, 'Chưa lưu được kết quả bảo dưỡng'),
   });
   const archiveMutation = useMutation({
     mutationFn: (id: string) => api.delete<{ message: string }>(`/api/maintenance-plans/${id}`),
@@ -117,7 +127,7 @@ export default function MaintenancePlanPage() {
   });
 
   const upload = async (file: File) => { const form = new FormData(); form.append('file', file); return (await api.upload<UploadResponse>('/api/upload', form)).url; };
-  const fmtDate = (value?: string) => value ? new Date(value).toLocaleDateString('vi-VN') : '—';
+  const fmtDate = (value?: string) => formatStoredDate(value, '—');
   const fmtMoney = (value?: number) => `${(value || 0).toLocaleString('vi-VN')} VNĐ`;
   const updateDraft = <K extends keyof DraftItem>(index: number, key: K, value: DraftItem[K]) => setDraftItems((items) => items.map((item, i) => i === index ? { ...item, [key]: value } : item));
 
@@ -170,6 +180,7 @@ export default function MaintenancePlanPage() {
   const openCompletion = (plan: MaintenancePlan, item: MaintenanceItem) => {
     setCompletion({ plan, item }); setResult(''); setPerformedBy(''); setCompletedDate(formatVietnamDateInput()); setCompletionNote('');
     setAcceptance({ ...newAcceptance(), testedBy: user.fullName }); setRequiresRepair(false); setRepairIssue(''); setCompletionErrors([]);
+    setTestResult(''); setRepairRequestType('Sửa chữa');
   };
   const submitCompletion = () => {
     if (!completion) return;
@@ -177,13 +188,18 @@ export default function MaintenancePlanPage() {
     if (!completion.item._id) validation.push('Hạng mục thiếu mã dữ liệu.');
     if (!result.trim()) validation.push('Nhập kết quả bảo dưỡng.');
     if (!performedBy.trim()) validation.push('Nhập người/đơn vị thực hiện.');
-    if (!a.testedBy?.trim() || !a.receiverName?.trim() || !a.technicalCondition?.trim() || !a.acceptanceNote?.trim() || !a.acceptanceDate || !a.attachment) validation.push('Hoàn thành đủ thông tin và file BM.05.03 đã ký.');
-    if (requiresRepair && !repairIssue.trim()) validation.push('Mô tả hư hỏng để lập BM.05.04.');
+    if (!completedDate) validation.push('Nhập ngày thực hiện.');
+    if (!testResult) validation.push('Chọn kết quả kiểm tra vận hành.');
+    if (!a.testedBy?.trim()) validation.push('Nhập người kiểm tra.');
+    if (testResult === 'Đạt' && (!a.receiverName?.trim() || !a.technicalCondition?.trim() || !a.acceptanceNote?.trim() || !a.acceptanceDate || !a.attachment)) validation.push('Hoàn thành đủ thông tin và file BM.05.03 đã ký.');
+    if (createRepair && !repairIssue.trim()) validation.push('Mô tả hư hỏng để lập BM.05.04.');
     setCompletionErrors(validation); if (validation.length) return;
     completeMutation.mutate({ planId: completion.plan._id, itemId: completion.item._id!, data: {
-      result: result.trim(), performedBy: performedBy.trim(), completedDate: new Date(completedDate).toISOString(), note: completionNote || undefined,
-      acceptance: { testedBy: a.testedBy!, receiverName: a.receiverName!, technicalCondition: a.technicalCondition!, testResult: 'Đạt', acceptanceNote: a.acceptanceNote!, acceptanceDate: new Date(a.acceptanceDate!).toISOString(), attachment: a.attachment! },
-      requiresRepair, repairIssue: requiresRepair ? repairIssue.trim() : undefined,
+      result: result.trim(), performedBy: performedBy.trim(), completedDate, note: completionNote || undefined,
+      ...(handoff ? { inspection: { testResult, testedBy: a.testedBy!.trim() } } : {
+        acceptance: { testedBy: a.testedBy!, receiverName: a.receiverName!, technicalCondition: a.technicalCondition!, testResult: 'Đạt', acceptanceNote: a.acceptanceNote!, acceptanceDate: a.acceptanceDate!, attachment: a.attachment! },
+      }),
+      ...(createRepair ? { requiresRepair: true, repairRequestType, repairIssue: repairIssue.trim() } : {}),
     } });
   };
 
@@ -207,8 +223,8 @@ export default function MaintenancePlanPage() {
       <div className="space-y-4">
         {isLoading ? <div className="p-8 text-center text-muted-foreground">Đang tải dữ liệu...</div> : plans.length === 0 ? <div className="p-8 text-center text-muted-foreground border rounded-xl">Chưa có kế hoạch bảo dưỡng.</div> : plans.map((plan) => (
           <article key={plan._id} className="rounded-xl border bg-card p-5 space-y-4">
-            <header className="flex justify-between gap-3 border-b pb-3"><div><h2 className="font-bold text-lg text-blue-700">{plan.title}</h2><p className="text-sm text-muted-foreground">Kỳ {plan.period} • Năm {plan.planYear} • Dự toán {fmtMoney(plan.estimatedBudget)}</p><p className="text-xs text-muted-foreground">Nguồn: {plan.budgetSource || 'Chưa khai báo'}</p>{plan.rejectionReason && <div className="text-xs text-red-700 mt-1"><p>Lý do từ chối: {plan.rejectionReason}</p>{(plan.rejectedBy || plan.rejectedDate) && <p className="opacity-80">{plan.rejectedBy ? `Người từ chối: ${plan.rejectedBy}` : ''}{plan.rejectedDate ? ` • ${fmtDate(plan.rejectedDate)}` : ''}</p>}</div>}{(plan.notification?.noticeDate || plan.noticeDate) && <p className="text-xs text-emerald-700 mt-1">Đã thông báo: {fmtDate(plan.notification?.noticeDate || plan.noticeDate)}</p>}<AttachmentLink path={plan.notification?.attachment} label="Tài liệu thông báo" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" /></div><span className={`h-fit text-xs font-semibold px-2.5 py-1 rounded-full ${plan.status === 'Chờ duyệt' ? 'bg-yellow-100 text-yellow-700' : plan.status === 'TGĐ phê duyệt' ? 'bg-blue-100 text-blue-700' : plan.status === 'Từ chối' ? 'bg-red-100 text-red-700' : plan.status === 'Đã thực hiện' ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-700'}`}>{plan.status}</span></header>
-            <div className="overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b"><th className="text-left p-2">Thiết bị</th><th className="text-left p-2">Nội dung</th><th className="text-left p-2">Lịch</th><th className="text-left p-2">Trạng thái</th><th className="text-right p-2">Thao tác</th></tr></thead><tbody>{plan.items.map((item, index) => <tr key={item._id || index} className="border-b last:border-0"><td className="p-2"><p className="font-medium">{item.equipmentName}</p><p className="font-mono text-xs text-muted-foreground">{item.equipmentCode}</p></td><td className="p-2"><p>{item.content}</p>{item.manufacturerRecommendation && <p className="text-xs text-muted-foreground">Khuyến nghị NSX: {item.manufacturerRecommendation}</p>}</td><td className="p-2">{fmtDate(item.scheduledDate)}</td><td className="p-2"><span className={`text-xs px-2 py-0.5 rounded-full ${item.status === 'Đã thực hiện' ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-700'}`}>{item.status || 'Chưa thực hiện'}</span>{item.result && <p className="text-xs mt-1">{item.result}</p>}<AttachmentLink path={item.acceptance?.attachment} label="Biên bản nghiệm thu" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" /></td><td className="p-2 text-right">{isHcth && plan.status === 'TGĐ phê duyệt' && (plan.notification?.noticeDate || plan.noticeDate) && item.status !== 'Đã thực hiện' && <button onClick={() => openCompletion(plan, item)} disabled={completeMutation.isPending} className="text-xs bg-emerald-100 text-emerald-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">Nghiệm thu</button>}</td></tr>)}</tbody></table></div>
+            <header className="flex justify-between gap-3 border-b pb-3"><div><h2 className="font-bold text-lg text-blue-700">{plan.title}</h2><p className="text-sm text-muted-foreground">Kỳ {plan.period} • Năm {plan.planYear} • Dự toán {fmtMoney(plan.estimatedBudget)}</p><p className="text-xs text-muted-foreground">Nguồn: {plan.budgetSource || 'Chưa khai báo'}</p>{plan.approvedBy && <p className="text-xs mt-1">Người phê duyệt kế hoạch: {plan.approvedBy}{plan.approvedDate && ` • ${fmtDate(plan.approvedDate)}`}</p>}{plan.rejectionReason && <div className="text-xs text-red-700 mt-1"><p>Lý do từ chối: {plan.rejectionReason}</p>{(plan.rejectedBy || plan.rejectedDate) && <p className="opacity-80">{plan.rejectedBy ? `Người từ chối: ${plan.rejectedBy}` : ''}{plan.rejectedDate ? ` • ${fmtDate(plan.rejectedDate)}` : ''}</p>}</div>}{(plan.notification?.noticeDate || plan.noticeDate) && <p className="text-xs text-emerald-700 mt-1">Đã thông báo: {fmtDate(plan.notification?.noticeDate || plan.noticeDate)}</p>}<AttachmentLink path={plan.notification?.attachment} label="Tài liệu thông báo" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" /></div><span className={`h-fit text-xs font-semibold px-2.5 py-1 rounded-full ${plan.status === 'Chờ duyệt' ? 'bg-yellow-100 text-yellow-700' : plan.status === 'TGĐ phê duyệt' ? 'bg-blue-100 text-blue-700' : plan.status === 'Từ chối' ? 'bg-red-100 text-red-700' : plan.status === 'Đã thực hiện' ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-700'}`}>{plan.status}</span></header>
+            <div className="overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b"><th className="text-left p-2">Thiết bị</th><th className="text-left p-2">Nội dung</th><th className="text-left p-2">Lịch</th><th className="text-left p-2">Trạng thái</th><th className="text-right p-2">Thao tác</th></tr></thead><tbody>{plan.items.map((item, index) => <tr key={item._id || index} className="border-b last:border-0"><td className="p-2"><p className="font-medium">{item.equipmentName}</p><p className="font-mono text-xs text-muted-foreground">{item.equipmentCode}</p></td><td className="p-2"><p>{item.content}</p>{item.manufacturerRecommendation && <p className="text-xs text-muted-foreground">Khuyến nghị NSX: {item.manufacturerRecommendation}</p>}</td><td className="p-2">{fmtDate(item.scheduledDate)}</td><td className="p-2"><span className={`text-xs px-2 py-0.5 rounded-full ${item.status === 'Đã thực hiện' ? 'bg-green-100 text-green-700' : item.status === 'Đã chuyển sửa chữa' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'}`}>{item.status || 'Chưa thực hiện'}</span>{item.inspection?.testResult && <p className="text-xs mt-1">Kiểm tra: {item.inspection.testResult} • {item.inspection.testedBy}</p>}{item.result && <p className="text-xs mt-1">{item.result}</p>}{item.repairRequestCode && <p className="text-xs mt-1">Phiếu {item.repairRequestCode} • {item.repairIssue}</p>}<AttachmentLink path={item.acceptance?.attachment} label="Biên bản nghiệm thu" className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" /></td><td className="p-2 text-right">{isHcth && plan.status === 'TGĐ phê duyệt' && (plan.notification?.noticeDate || plan.noticeDate) && (!item.status || item.status === 'Chưa thực hiện') && <button onClick={() => openCompletion(plan, item)} disabled={completeMutation.isPending} className="text-xs bg-emerald-100 text-emerald-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50">Ghi kết quả</button>}</td></tr>)}</tbody></table></div>
             <footer className="flex justify-end gap-2 flex-wrap">
               {isHcth && plan.status === 'Đang lập' && <><button onClick={() => openEditPlan(plan)} disabled={editMutation.isPending || planMutation.isPending} className="text-sm bg-slate-100 text-slate-700 rounded px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">Sửa nội dung</button><button onClick={() => planMutation.mutate({ id: plan._id, status: 'Chờ duyệt' })} disabled={planMutation.isPending} className="text-sm bg-yellow-100 text-yellow-700 rounded px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">{planMutation.isPending ? 'Đang xử lý...' : 'Trình duyệt'}</button></>}
               {isHcth && plan.status === 'Từ chối' && <button onClick={() => openEditPlan(plan)} disabled={editMutation.isPending} className="text-sm bg-slate-100 text-slate-700 rounded px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">Điều chỉnh theo ý kiến</button>}
@@ -255,9 +271,61 @@ export default function MaintenancePlanPage() {
 
       {noticePlan && <div className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"><div className="bg-card w-full max-w-lg rounded-xl border shadow-lg"><div className="p-6 border-b"><h2 className="text-lg font-bold">Thông báo bảo dưỡng</h2><p className="text-sm text-muted-foreground">Gửi đơn vị trước lịch sớm nhất ít nhất 03 ngày.</p></div><div className="p-6 space-y-3"><label className="block text-sm">Ngày thông báo *<input type="date" value={noticeDate} onChange={e => setNoticeDate(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label><label className="block text-sm">Tài liệu thông báo *<input type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setUploading(true); try { setNoticeAttachment(await upload(file)); toast.success('Đã tải tài liệu'); } catch (error) { showError(error, 'Lỗi tải file'); } finally { setUploading(false); } }} className="w-full mt-1" />{noticeAttachment && <span className="text-xs text-emerald-700">File đã tải</span>}</label><label className="block text-sm">Ghi chú<textarea value={noticeNote} onChange={e => setNoticeNote(e.target.value)} className="w-full min-h-16 border rounded p-3 mt-1" /></label></div><div className="p-6 border-t flex justify-end gap-2"><button onClick={() => setNoticePlan(null)} disabled={noticeMutation.isPending || uploading} className="px-4 py-2 border rounded text-sm disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={submitNotice} disabled={noticeMutation.isPending || uploading} className="px-4 py-2 bg-cyan-600 text-white rounded text-sm disabled:cursor-not-allowed disabled:opacity-50">{noticeMutation.isPending || uploading ? 'Đang xử lý...' : 'Ghi nhận'}</button></div></div></div>}
 
-      {completion && <div className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"><div className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden"><div className="p-6 border-b"><h2 className="text-lg font-bold">Kết quả & nghiệm thu: {completion.item.equipmentName}</h2></div><div className="p-6 space-y-4 max-h-[72vh] overflow-auto">{completionErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><ul className="list-disc pl-5">{completionErrors.map(error => <li key={error}>{error}</li>)}</ul></div>}<label className="block text-sm">Kết quả bảo dưỡng *<textarea value={result} onChange={e => setResult(e.target.value)} className="w-full min-h-20 border rounded p-3 mt-1" /></label><div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><label className="text-sm">Người/đơn vị thực hiện *<input value={performedBy} onChange={e => setPerformedBy(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label><label className="text-sm">Ngày hoàn thành *<input type="date" value={completedDate} onChange={e => setCompletedDate(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label></div><label className="block text-sm">Ghi chú<input value={completionNote} onChange={e => setCompletionNote(e.target.value)} className="w-full h-10 border rounded px-3 mt-1" /></label><fieldset className="border rounded p-4 space-y-3"><legend className="px-1 text-sm font-semibold">Nghiệm thu BM.05.03</legend><div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><label className="text-sm">Người kiểm tra *<input value={acceptance.testedBy || ''} onChange={e => setAcceptance({ ...acceptance, testedBy: e.target.value })} className="w-full h-10 border rounded px-3 mt-1" /></label><label className="text-sm">Người nhận *<input value={acceptance.receiverName || ''} onChange={e => setAcceptance({ ...acceptance, receiverName: e.target.value })} className="w-full h-10 border rounded px-3 mt-1" /></label></div><label className="block text-sm">Tình trạng kỹ thuật *<input value={acceptance.technicalCondition || ''} onChange={e => setAcceptance({ ...acceptance, technicalCondition: e.target.value })} className="w-full h-10 border rounded px-3 mt-1" /></label><label className="block text-sm">Kết luận *<textarea value={acceptance.acceptanceNote || ''} onChange={e => setAcceptance({ ...acceptance, acceptanceNote: e.target.value })} className="w-full min-h-16 border rounded p-3 mt-1" /></label><div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><label className="text-sm">Ngày nghiệm thu *<input type="date" value={acceptance.acceptanceDate?.slice(0, 10) || ''} onChange={e => setAcceptance({ ...acceptance, acceptanceDate: e.target.value })} className="w-full h-10 border rounded px-3 mt-1" /></label><label className="text-sm">Biên bản đã ký *<input type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setUploading(true); try { const attachment = await upload(file); setAcceptance(current => ({ ...current, attachment })); toast.success('Đã tải biên bản'); } catch (error) { showError(error, 'Lỗi tải file'); } finally { setUploading(false); } }} className="w-full mt-1" />{acceptance.attachment && <span className="text-xs text-emerald-700">File đã tải</span>}</label></div><p className="text-xs text-muted-foreground">Kết quả chạy thử: <strong className="text-emerald-700">Đạt</strong></p></fieldset><label className="flex gap-2 items-start border rounded p-3 text-sm"><input type="checkbox" checked={requiresRepair} onChange={e => setRequiresRepair(e.target.checked)} className="mt-1" /><span>Phát hiện hư hỏng/linh kiện giá trị cao, tự động lập BM.05.04.</span></label>{requiresRepair && <label className="block text-sm">Mô tả hư hỏng *<textarea value={repairIssue} onChange={e => setRepairIssue(e.target.value)} className="w-full min-h-20 border rounded p-3 mt-1" /></label>}</div><div className="p-6 border-t flex justify-end gap-2"><button onClick={() => setCompletion(null)} disabled={completeMutation.isPending || uploading} className="px-4 py-2 border rounded text-sm disabled:cursor-not-allowed disabled:opacity-50">Hủy</button><button onClick={submitCompletion} disabled={completeMutation.isPending || uploading} className="px-4 py-2 bg-emerald-600 text-white rounded text-sm disabled:cursor-not-allowed disabled:opacity-50">{completeMutation.isPending || uploading ? 'Đang xử lý...' : 'Xác nhận nghiệm thu'}</button></div></div></div>}
+      {completion && (
+        <div className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="maintenance-result-title" className="bg-card w-full max-w-2xl rounded-xl border shadow-lg overflow-hidden">
+            <div className="p-6 border-b"><h2 id="maintenance-result-title" className="text-lg font-bold">Kết quả bảo dưỡng – {completion.item.equipmentName}</h2></div>
+            <div className="p-6 space-y-4 max-h-[68vh] overflow-auto">
+              {completionErrors.length > 0 && <div role="alert" className="border border-red-200 bg-red-50 text-red-800 rounded p-3 text-sm"><ul className="list-disc pl-5">{completionErrors.map(error => <li key={error}>{error}</li>)}</ul></div>}
+              <label className="block text-sm">Kết quả kiểm tra vận hành *
+                <select value={testResult} onChange={e => setTestResult(e.target.value as typeof testResult)} className="w-full h-11 border rounded px-3 mt-1">
+                  <option value="">Chọn kết quả</option><option>Đạt</option><option>Không đạt</option><option>Chưa thể chạy thử</option>
+                </select>
+              </label>
+              <label className="block text-sm">Kết quả bảo dưỡng *<textarea value={result} onChange={e => setResult(e.target.value)} className="w-full min-h-20 border rounded p-3 mt-1" /></label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="text-sm">Người/đơn vị thực hiện *<input value={performedBy} onChange={e => setPerformedBy(e.target.value)} className="w-full h-11 border rounded px-3 mt-1" /></label>
+                <label className="text-sm">{handoff ? 'Ngày dừng bảo dưỡng' : 'Ngày hoàn thành'} *<input type="date" value={completedDate} onChange={e => setCompletedDate(e.target.value)} className="w-full h-11 border rounded px-3 mt-1" /></label>
+              </div>
+              <label className="block text-sm">Người kiểm tra *<input value={acceptance.testedBy || ''} onChange={e => setAcceptance({ ...acceptance, testedBy: e.target.value })} className="w-full h-11 border rounded px-3 mt-1" /></label>
+              <label className="block text-sm">Ghi chú<input value={completionNote} onChange={e => setCompletionNote(e.target.value)} className="w-full h-11 border rounded px-3 mt-1" /></label>
+              {testResult === 'Đạt' && <>
+                <fieldset className="border rounded p-4 space-y-3">
+                  <legend className="px-1 text-sm font-semibold">Nghiệm thu BM.05.03</legend>
+                  <label className="block text-sm">Người nhận *<input value={acceptance.receiverName || ''} onChange={e => setAcceptance({ ...acceptance, receiverName: e.target.value })} className="w-full h-11 border rounded px-3 mt-1" /></label>
+                  <label className="block text-sm">Tình trạng kỹ thuật *<input value={acceptance.technicalCondition || ''} onChange={e => setAcceptance({ ...acceptance, technicalCondition: e.target.value })} className="w-full h-11 border rounded px-3 mt-1" /></label>
+                  <label className="block text-sm">Kết luận *<textarea value={acceptance.acceptanceNote || ''} onChange={e => setAcceptance({ ...acceptance, acceptanceNote: e.target.value })} className="w-full min-h-16 border rounded p-3 mt-1" /></label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="text-sm">Ngày nghiệm thu *<input type="date" value={acceptance.acceptanceDate || ''} onChange={e => setAcceptance({ ...acceptance, acceptanceDate: e.target.value })} className="w-full h-11 border rounded px-3 mt-1" /></label>
+                    <label className="text-sm">Biên bản đã ký *<input type="file" accept=".pdf,image/*" onChange={async e => {
+                      const file = e.target.files?.[0]; if (!file) return;
+                      setUploading(true);
+                      try { const attachment = await upload(file); setAcceptance(current => ({ ...current, attachment })); toast.success('Đã tải biên bản'); }
+                      catch (error) { showError(error, 'Lỗi tải file'); } finally { setUploading(false); }
+                    }} className="w-full mt-1" />{acceptance.attachment && <span className="text-xs text-emerald-700">File đã tải</span>}</label>
+                  </div>
+                </fieldset>
+                <label className="flex gap-2 items-start border rounded p-3 text-sm"><input type="checkbox" checked={requiresRepair} onChange={e => setRequiresRepair(e.target.checked)} className="mt-1" />Lập thêm phiếu sửa chữa hoặc thay thế linh kiện.</label>
+              </>}
+              {testResult && createRepair && (
+                <fieldset className="border rounded p-4 space-y-3">
+                  <legend className="px-1 text-sm font-semibold">Đề nghị sửa chữa BM.HCTH.05.04</legend>
+                  <label className="block text-sm">Loại đề nghị<select value={repairRequestType} onChange={e => setRepairRequestType(e.target.value as typeof repairRequestType)} className="w-full h-11 border rounded px-3 mt-1"><option>Sửa chữa</option><option>Thay thế linh kiện</option></select></label>
+                  <label className="block text-sm">Mô tả hư hỏng *<textarea value={repairIssue} onChange={e => setRepairIssue(e.target.value)} className="w-full min-h-20 border rounded p-3 mt-1" /></label>
+                </fieldset>
+              )}
+            </div>
+            <div className="p-4 border-t flex justify-end gap-2">
+              <button onClick={() => setCompletion(null)} disabled={completeMutation.isPending || uploading} className="px-4 min-h-11 border rounded text-sm disabled:opacity-50">Hủy</button>
+              <button onClick={submitCompletion} disabled={completeMutation.isPending || uploading} className="px-4 min-h-11 bg-emerald-700 text-white rounded text-sm disabled:opacity-50">
+                {completeMutation.isPending || uploading ? 'Đang xử lý...' : handoff ? 'Dừng bảo dưỡng và lập phiếu sửa chữa' : 'Ghi kết quả nghiệm thu'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-      <div className="hidden"><div ref={printRef} className="p-10 text-black bg-white" style={{ fontFamily: "'Times New Roman', Times, serif" }}><div className="flex justify-between border-b-2 border-black pb-4 mb-8"><div className="text-center font-bold"><p>CÔNG TY CỔ PHẦN CẢNG NGHỆ TĨNH</p><p>BM.HCTH.05.07</p></div><div className="text-center font-bold"><p>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p><p>Độc lập - Tự do - Hạnh phúc</p></div></div><h1 className="text-xl font-bold text-center uppercase mb-6">Kế hoạch bảo dưỡng máy móc thiết bị</h1><p><strong>Kỳ/Năm:</strong> {selectedPlan?.period} / {selectedPlan?.planYear}</p><p><strong>Dự toán:</strong> {fmtMoney(selectedPlan?.estimatedBudget)}</p><p className="mb-4"><strong>Nguồn kinh phí:</strong> {selectedPlan?.budgetSource}</p><table className="w-full border-collapse border border-black"><thead><tr><th className="border border-black p-2">TT</th><th className="border border-black p-2">Thiết bị</th><th className="border border-black p-2">Mã/Đơn vị</th><th className="border border-black p-2">Nội dung</th><th className="border border-black p-2">Khuyến nghị NSX</th><th className="border border-black p-2">Thời gian</th></tr></thead><tbody>{(selectedPlan?.items || []).map((item, index) => <tr key={item._id || index}><td className="border border-black p-2 text-center">{index + 1}</td><td className="border border-black p-2">{item.equipmentName}</td><td className="border border-black p-2">{item.equipmentCode}<br />{item.department}</td><td className="border border-black p-2">{item.content}</td><td className="border border-black p-2">{item.manufacturerRecommendation}</td><td className="border border-black p-2">{fmtDate(item.scheduledDate)}</td></tr>)}</tbody></table><div className="grid grid-cols-3 gap-8 mt-12 text-center font-bold"><div><p>TỔNG GIÁM ĐỐC</p><p className="font-normal italic text-sm">(Phê duyệt)</p></div><div><p>PHÒNG HCTH</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div><div><p>NGƯỜI LẬP</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div></div></div></div>
+      <div className="hidden"><div ref={printRef} className="p-10 text-black bg-white" style={{ fontFamily: "'Times New Roman', Times, serif" }}><div className="flex justify-between border-b-2 border-black pb-4 mb-8"><div className="text-center font-bold"><p>CÔNG TY CỔ PHẦN CẢNG NGHỆ TĨNH</p><p>BM.HCTH.05.07</p></div><div className="text-center font-bold"><p>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p><p>Độc lập - Tự do - Hạnh phúc</p></div></div><h1 className="text-xl font-bold text-center uppercase mb-6">Kế hoạch bảo dưỡng máy móc thiết bị</h1><p><strong>Kỳ/Năm:</strong> {selectedPlan?.period} / {selectedPlan?.planYear}</p><p><strong>Dự toán:</strong> {fmtMoney(selectedPlan?.estimatedBudget)}</p><p className="mb-4"><strong>Nguồn kinh phí:</strong> {selectedPlan?.budgetSource}</p><table className="w-full border-collapse border border-black"><thead><tr><th className="border border-black p-2">TT</th><th className="border border-black p-2">Thiết bị</th><th className="border border-black p-2">Mã/Đơn vị</th><th className="border border-black p-2">Nội dung</th><th className="border border-black p-2">Khuyến nghị NSX</th><th className="border border-black p-2">Thời gian</th></tr></thead><tbody>{(selectedPlan?.items || []).map((item, index) => <tr key={item._id || index}><td className="border border-black p-2 text-center">{index + 1}</td><td className="border border-black p-2">{item.equipmentName}</td><td className="border border-black p-2">{item.equipmentCode}<br />{item.department}</td><td className="border border-black p-2">{item.content}</td><td className="border border-black p-2">{item.manufacturerRecommendation}</td><td className="border border-black p-2">{fmtDate(item.scheduledDate)}</td></tr>)}</tbody></table><div className="grid grid-cols-2 gap-8 mt-12 pb-20 text-center font-bold break-inside-avoid"><div><p>TRƯỞNG PHÒNG/ĐƠN VỊ</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div><div><p>NGƯỜI LẬP</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div></div></div></div>
     </div>
   );
 }

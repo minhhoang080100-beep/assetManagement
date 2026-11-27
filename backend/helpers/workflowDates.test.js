@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  assertBusinessDayOrder,
+  getIctYear,
   isWithinCompletionSla,
   parseNonFutureWorkflowDate,
   parseWarrantyDate,
 } from './workflowDates.js';
+
+test('paper dates follow the Vietnam calendar across midnight, including a three-day notice', () => {
+  const approval = new Date('2026-11-25T16:59:59Z');
+  assert.doesNotThrow(() => assertBusinessDayOrder('2026-11-25', approval, 'order'));
+  assert.throws(() => assertBusinessDayOrder('2026-11-24', approval, 'order'), /order/);
+  assert.doesNotThrow(() => assertBusinessDayOrder('2026-11-28', approval, 'notice', 3));
+  assert.throws(() => assertBusinessDayOrder('2026-11-28', new Date('2026-11-25T17:00:00Z'), 'notice', 3), /notice/);
+  assert.throws(() => parseNonFutureWorkflowDate('2026-02-30', 'Ngày'), /không hợp lệ/);
+  assert.equal(getIctYear(new Date('2025-12-31T17:00:00Z')), 2026);
+});
 
 test('completion dates may equal now but may not be in the future', () => {
   const now = new Date('2026-10-14T10:00:00.000Z');

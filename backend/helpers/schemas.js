@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { VALID_EQUIPMENT_TYPES } from './constants.js';
+import { MAINTENANCE_CLOSED_WITH_REPAIR } from './maintenanceStatus.js';
 import { BCRYPT_MAX_PASSWORD_BYTES, isBcryptSafePassword } from './passwordPolicy.js';
 
 const nonEmptyString = z.string().trim().min(1);
@@ -45,7 +46,7 @@ const operationalEquipmentStatusSchema = z.enum(['Tốt', 'Kém phẩm chất'])
 export const repairStatusSchema = z.enum(['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Từ chối', 'Đang sửa chữa', 'Đã hoàn thành']);
 export const procurementStatusSchema = z.enum(['Chờ duyệt', 'Đã lập kế hoạch', 'TGĐ phê duyệt', 'Từ chối', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho']);
 export const procurementPlanStatusSchema = z.enum(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối']);
-export const maintenancePlanStatusSchema = z.enum(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối', 'Đã thực hiện']);
+export const maintenancePlanStatusSchema = z.enum(['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối', 'Đã thực hiện', MAINTENANCE_CLOSED_WITH_REPAIR]);
 export const procurementTypeSchema = z.enum(['Định kỳ', 'Đột xuất']);
 export const userRoleSchema = z.enum(['ADMIN', 'HCTH', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR']);
 const targetYearSchema = z.coerce.number().int().min(2020).max(2100).optional();
@@ -169,12 +170,8 @@ export const createProcurementSchema = z.object({
 export const updateProcurementSchema = z.object({
   status: procurementStatusSchema,
   hcthOpinion: optionalString,
-  quotations: z.array(quotationSchema).max(10).optional(),
-  selectedSupplier: optionalString,
-  contractNumber: optionalString,
-  contractAttachment: optionalString,
   rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),
-}).superRefine((data, ctx) => {
+}).strict().superRefine((data, ctx) => {
   if (data.status === 'Từ chối' && !data.rejectionReason) {
     ctx.addIssue({
       code: 'custom',
@@ -183,6 +180,19 @@ export const updateProcurementSchema = z.object({
     });
   }
 });
+
+export const procurementCommercialSchema = z.object({
+  expectedRevision: z.number().int().nonnegative(),
+  selectedSupplier: nonEmptyString.max(300),
+  quotations: z.array(quotationSchema).max(10).optional(),
+  contractNumber: nonEmptyString.max(300).optional(),
+  contractAttachment: nonEmptyString.max(2000).optional(),
+}).strict();
+
+export const procurementContractDecisionSchema = z.discriminatedUnion('decision', [
+  z.object({ decision: z.literal('APPROVE'), expectedRevision: z.number().int().positive() }).strict(),
+  z.object({ decision: z.literal('RETURN'), expectedRevision: z.number().int().positive(), reason: nonEmptyString.max(3000) }).strict(),
+]);
 
 export const reviseRejectedProcurementSchema = createProcurementSchema.pick({
   title: true,
@@ -345,11 +355,19 @@ export const maintenanceItemCompletionSchema = z.object({
   performedBy: nonEmptyString.max(200),
   completedDate: dateOrDateTime,
   note: optionalString,
-  acceptance: acceptanceSchema,
+  acceptance: acceptanceSchema.extend({ testResult: z.literal('Đạt') }).optional(),
+  inspection: z.object({
+    testResult: z.enum(['Không đạt', 'Chưa thể chạy thử']),
+    testedBy: nonEmptyString.max(200),
+  }).optional(),
   requiresRepair: z.boolean().optional().default(false),
-  repairIssue: optionalString,
+  repairIssue: z.string().trim().max(3000).optional(),
+  repairRequestType: z.enum(['Sửa chữa', 'Thay thế linh kiện']).optional(),
 }).superRefine((data, ctx) => {
-  if (data.requiresRepair && !data.repairIssue) {
+  if (Boolean(data.acceptance) === Boolean(data.inspection)) {
+    ctx.addIssue({ code: 'custom', path: ['inspection'], message: 'Chọn một kết quả: nghiệm thu đạt hoặc dừng bảo dưỡng và chuyển sửa chữa.' });
+  }
+  if ((data.inspection || data.requiresRepair) && !data.repairIssue) {
     ctx.addIssue({ code: 'custom', path: ['repairIssue'], message: 'Cần mô tả hư hỏng để lập BM.HCTH.05.04.' });
   }
 });

@@ -62,6 +62,11 @@ export function isActiveHcth(user) {
   return isActive(user) && user.role === 'HCTH';
 }
 
+export function removesActiveDirector(user, changes = {}) {
+  const next = nextOperationalUser(user, changes);
+  return isActive(user) && user.role === 'DIRECTOR' && (!isActive(next) || next.role !== 'DIRECTOR');
+}
+
 export function canApproveWorkflowScope(user, scope, at = new Date()) {
   return canUserApproveScope(user, scope, at);
 }

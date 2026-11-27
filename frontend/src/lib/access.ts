@@ -8,6 +8,12 @@ export function isHcthRole(role?: UserRole | string): boolean {
   return role === 'HCTH';
 }
 
+export function isAccountingCustodian(user: Pick<AuthUser, 'role' | 'department'>): boolean {
+  return ['USER', 'MANAGER'].includes(user.role) && [
+    'Văn phòng Cảng - Phòng Tài chính kế toán', 'Cửa Lò - Phòng Kế toán tổng hợp', 'Bến Thủy - Phòng Kế toán nghiệp vụ',
+  ].includes(user.department);
+}
+
 export function canApproveScope(user: Pick<AuthUser, 'role' | 'approvalDelegation'>, scope: ApprovalScope): boolean {
   if (user.role === 'DIRECTOR') return true;
   if (user.role !== 'DEPUTY_DIRECTOR') return false;

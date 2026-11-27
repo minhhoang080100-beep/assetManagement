@@ -56,6 +56,10 @@ function healthySnapshot() {
           scopes: ['PROCUREMENT', 'REPAIR', 'MAINTENANCE', 'DISPOSAL'],
         },
       },
+      {
+        _id: 'u4', username: 'director', role: 'DIRECTOR', department: 'Ban TGĐ', isActive: true,
+        password: loginHashes[3], passwordVersion: 1, mustChangePassword: false,
+      },
     ],
     equipment: [{
       _id: 'e1', code: 'TS-001', name: 'Máy tính', department: 'Phòng A', status: 'Tốt',
@@ -138,6 +142,9 @@ test('active equipment workflows require one matching reservation and reject cro
   assert.equal(check.status, 'FAIL');
   assert.equal(check.severity, 'BLOCKER');
   assert.match(check.samples[0].reason, /2 workflow active/);
+  snapshot.maintenancePlans[0].items[0].status = 'Đã chuyển sửa chữa';
+  const afterHandoff = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  assert.equal(afterHandoff.checks.find((item) => item.id === check.id).status, 'PASS');
 });
 
 test('repairing equipment status and repairing request require each other and an exact reservation', () => {
@@ -313,7 +320,7 @@ test('rejected repair and disposal records require reasons and trace fields', ()
   }
 });
 
-test('contract audit checks both documents starting at appraisal for requests of 20 million or more', () => {
+test('contract audit requires documents after commercial submission and signoff for executed contracts', () => {
   const snapshot = healthySnapshot();
   const reviewed = {
     status: 'Đã lập kế hoạch', estimatedCost: 20_000_000, requiresContract: false,
@@ -322,9 +329,14 @@ test('contract audit checks both documents starting at appraisal for requests of
   snapshot.procurements = [
     { ...reviewed, _id: 'planned', contractNumber: '' },
     { ...reviewed, _id: 'approved', status: 'TGĐ phê duyệt', contractAttachment: '   ' },
+    { ...reviewed, _id: 'submitted', status: 'TGĐ phê duyệt', commercialSubmittedAt: new Date(), contractAttachment: '   ' },
     { ...reviewed, _id: 'implementing', status: 'Đang thực hiện', contractNumber: null },
     { ...reviewed, _id: 'completed', status: 'Hoàn tất', contractNumber: null },
     { ...reviewed, _id: 'imported', status: 'Đã nhập kho', estimatedCost: 30_000_000, contractNumber: null },
+    { ...reviewed, _id: 'high-winning-offer', status: 'Đang thực hiện', estimatedCost: 15_000_000, selectedSupplier: 'A',
+      quotations: [{ supplier: 'a', price: 20_000_000 }], contractNumber: null },
+    { ...reviewed, _id: 'other-expensive-offer', status: 'Đang thực hiện', estimatedCost: 15_000_000, selectedSupplier: 'B',
+      quotations: [{ supplier: 'A', price: 20_000_000 }, { supplier: 'B', price: 19_999_999 }], contractNumber: null },
     { ...reviewed, _id: 'valid' },
     { ...reviewed, _id: 'below', estimatedCost: 19_999_999, contractAttachment: null },
     { ...reviewed, _id: 'archived', archivedAt: new Date(), contractAttachment: null },
@@ -335,17 +347,20 @@ test('contract audit checks both documents starting at appraisal for requests of
   const check = report.checks.find((row) => row.id === 'REVIEWED_PROCUREMENT_MISSING_CONTRACT');
   assert.equal(check.severity, 'BLOCKER');
   assert.deepEqual(check.samples.map((row) => row.procurementId), [
-    'planned', 'approved', 'implementing', 'completed', 'imported',
+    'submitted', 'implementing', 'completed', 'imported', 'high-winning-offer',
   ]);
+  assert.equal(report.checks.find((row) => row.id === 'EXECUTED_PROCUREMENT_MISSING_CONTRACT_APPROVAL').count, 4);
   assert.doesNotMatch(JSON.stringify(report), /HD-TEST|contract-test\.pdf/);
   assert.equal(report.checks.find((row) => row.id === 'REJECTED_PROCUREMENT_MISSING_REASON').count, 1);
 });
 
 test('workflow approver audit requires current coverage for every approval scope', () => {
   const snapshot = healthySnapshot();
+  const director = snapshot.users.pop();
   const now = new Date('2026-06-01T00:00:00.000Z');
 
   let report = analyzeDataAudit(snapshot, { now });
+  assert.equal(report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_CONTRACT_DIRECTOR').status, 'FAIL');
   assert.equal(
     report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_APPROVER').status,
     'PASS',
@@ -364,11 +379,9 @@ test('workflow approver audit requires current coverage for every approval scope
     assert.equal(report.checks.find((item) => item.id === id).status, 'FAIL');
   }
 
-  snapshot.users.push({
-    _id: 'u4', username: 'director', role: 'DIRECTOR', department: 'Ban TGĐ', isActive: true,
-    password: loginHashes[3], passwordVersion: 1, mustChangePassword: false,
-  });
+  snapshot.users.push(director);
   report = analyzeDataAudit(snapshot, { now });
+  assert.equal(report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_CONTRACT_DIRECTOR').status, 'PASS');
   assert.equal(
     report.checks.find((item) => item.id === 'ACTIVE_PROCUREMENT_APPROVER').status,
     'PASS',

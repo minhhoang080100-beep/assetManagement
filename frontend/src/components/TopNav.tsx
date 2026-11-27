@@ -3,10 +3,11 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { Package, Wrench, CalendarCheck, Home, Bell, LogOut, ChevronDown, User, History, ClipboardList, Clock, ClipboardCheck, Users, Menu, X, AlertTriangle } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
-import { canApproveScope, getRoleName, isApproverRole, isHcthRole } from '../lib/access';
+import { canApproveScope, getRoleName, isAccountingCustodian, isApproverRole, isHcthRole } from '../lib/access';
 import { countOverdue } from '../lib/sla';
+import { getCommercialStage } from '../lib/procurementCommercial';
 import { getAnnualProcurementDeadlines, isAnnualProcurement } from '../lib/procurementTimeline';
-import type { AuthUser, MaintenancePlan, NotificationItem, Procurement, ProcurementPlan, Repair } from '../lib/types';
+import type { AuthUser, MaintenancePlan, NotificationItem, Procurement, ProcurementNotice, ProcurementPlan, Repair } from '../lib/types';
 
 interface TopNavProps {
   user: AuthUser;
@@ -23,13 +24,14 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
   const notificationQuery = useQuery({
     queryKey: ['notifications', user.role],
     queryFn: async () => {
-        const [repairs, procs, plans, procurementPlans] = await Promise.all([
+        const [repairs, procs, plans, procurementPlans, notices] = await Promise.all([
           api.get<Repair[]>('/api/repairs'),
           api.get<Procurement[]>('/api/procurements'),
           api.get<MaintenancePlan[]>('/api/maintenance-plans'),
           isApproverRole(user.role) || isHcth
             ? api.get<ProcurementPlan[]>('/api/procurement-plans')
             : Promise.resolve([] as ProcurementPlan[]),
+          isHcth ? api.get<ProcurementNotice[]>('/api/procurement-notices') : Promise.resolve([]),
         ]);
         
         const notifs: NotificationItem[] = [];
@@ -41,13 +43,16 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
         
         if (isHcth) {
           const now = Date.now();
+          const notice = notices.find(item => item.targetYear === currentYear && item.status === 'Đã ban hành');
+          const requestDeadline = notice ? new Date(notice.requestExtension?.deadline || notice.requestDeadline) : annualDeadlines.requestDeadline;
+          const planDeadline = notice ? new Date(notice.planExtension?.deadline || notice.planDeadline) : annualDeadlines.planDeadline;
           const annualPending = annualRequests.filter(p => p.status === 'Chờ duyệt').length;
-          if (annualPending > 0 && now > annualDeadlines.requestDeadline.getTime()) {
-            notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${annualPending} đề nghị mua sắm định kỳ đã qua hạn 30/01 cần HCTH xử lý.`, link: '/procurement' });
+          if (annualPending > 0 && now > requestDeadline.getTime()) {
+            notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Đã hết hạn nhận đề nghị năm. Còn ${annualPending} phiếu chờ HCTH rà soát.`, link: '/procurement' });
           }
-          const annualPlanApproved = annualPlans.some(p => p.status === 'TGĐ phê duyệt');
-          if (annualRequests.length > 0 && !annualPlanApproved && now > annualDeadlines.planDeadline.getTime()) {
-            notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `Kế hoạch mua sắm năm ${currentYear} chưa được duyệt sau hạn 01/03.`, link: '/procurement' });
+          const planSubmitted = annualPlans.some(p => ['Chờ duyệt', 'TGĐ phê duyệt'].includes(p.status));
+          if (annualRequests.length > 0 && !planSubmitted && now > planDeadline.getTime()) {
+            notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `Đã hết hạn trình kế hoạch mua sắm năm ${currentYear}.`, link: '/procurement' });
           }
 
           const rCount = repairs.filter(r => r.status === 'Chờ duyệt').length;
@@ -56,8 +61,10 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           const pCount = procs.filter(p => p.status === 'Chờ duyệt').length;
           if (pCount > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${pCount} đề nghị cần lập kế hoạch mua sắm.`, link: '/procurement' });
           
-          const pCount2 = procs.filter(p => p.status === 'TGĐ phê duyệt').length;
-          if (pCount2 > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${pCount2} kế hoạch đã duyệt, cần tiến hành mua sắm.`, link: '/procurement' });
+          const awaitingDocuments = procs.filter(p => ['collect', 'returned'].includes(getCommercialStage(p) ?? '')).length;
+          if (awaitingDocuments > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${awaitingDocuments} phiếu cần hoàn thiện báo giá hoặc hợp đồng.`, link: '/procurement' });
+          const ready = procs.filter(p => p.status === 'TGĐ phê duyệt' && getCommercialStage(p) === 'ready').length;
+          if (ready > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${ready} phiếu đủ hồ sơ để tiến hành mua sắm.`, link: '/procurement' });
         } else if (isApproverRole(user.role)) {
           const canApproveRepair = canApproveScope(user, 'REPAIR');
           const canApproveProcurement = canApproveScope(user, 'PROCUREMENT');
@@ -65,7 +72,8 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           const overdueRepairs = canApproveRepair ? countOverdue(repairs, 'Đã tiếp nhận') : 0;
           if (overdueRepairs > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueRepairs} phiếu sửa chữa quá hạn phê duyệt theo KPI 02 ngày.`, link: '/maintenance' });
 
-          const overdueProcs = canApproveProcurement ? countOverdue(procs, 'Đã lập kế hoạch') : 0;
+          const directRequests = procs.filter(p => !p.procurementPlanId && !isAnnualProcurement(p.procurementType));
+          const overdueProcs = canApproveProcurement ? countOverdue(directRequests, 'Đã lập kế hoạch') : 0;
           if (overdueProcs > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueProcs} đề nghị mua sắm quá hạn phê duyệt theo KPI 03 ngày.`, link: '/procurement' });
 
           const overdueProcPlans = canApproveProcurement ? countOverdue(procurementPlans, 'Chờ duyệt') : 0;
@@ -77,8 +85,10 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           const rCount = canApproveRepair ? repairs.filter(r => r.status === 'Đã tiếp nhận').length : 0;
           if (rCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${rCount} phiếu sửa chữa đang chờ phê duyệt.`, link: '/maintenance' });
           
-          const pCount = canApproveProcurement ? procs.filter(p => p.status === 'Đã lập kế hoạch').length : 0;
+          const pCount = canApproveProcurement ? directRequests.filter(p => p.status === 'Đã lập kế hoạch').length : 0;
           if (pCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${pCount} đề nghị mua sắm đang chờ phê duyệt.`, link: '/procurement' });
+          const contracts = user.role === 'DIRECTOR' ? procs.filter(p => getCommercialStage(p) === 'pending').length : 0;
+          if (contracts > 0) notifs.push({ id: idCounter++, title: 'Duyệt hợp đồng', desc: `Có ${contracts} hợp đồng mua sắm chờ Tổng giám đốc duyệt.`, link: '/procurement' });
 
           const planCount = canApproveProcurement ? procurementPlans.filter(p => p.status === 'Chờ duyệt').length : 0;
           if (planCount > 0) notifs.push({ id: idCounter++, title: 'Phê duyệt', desc: `Có ${planCount} kế hoạch mua sắm BM.05.02 đang chờ phê duyệt.`, link: '/procurement' });
@@ -102,7 +112,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
     { to: '/maintenance', label: 'Sửa chữa', icon: Wrench, end: false },
     { to: '/procurement', label: 'Mua sắm', icon: CalendarCheck, end: false },
     { to: '/maintenance-plan', label: 'Bảo dưỡng', icon: ClipboardList, end: false },
-    ...((isHcth || isApproverRole(user.role))
+    ...((isHcth || isApproverRole(user.role) || isAccountingCustodian(user))
       ? [{ to: '/inventory', label: 'Kiểm kê', icon: ClipboardCheck, end: false }]
       : []),
     ...(user.role === 'ADMIN'

@@ -5,9 +5,10 @@ import { getAnnualProcurementDeadlines } from './procurementTimeline.js';
 
 test('annual SOP deadlines are canonical Vietnam end-of-day instants', () => {
   const deadlines = getAnnualProcurementDeadlines(2027);
-  assert.equal(deadlines.noticeDeadline.toISOString(), '2027-01-15T16:59:59.999Z');
-  assert.equal(deadlines.requestDeadline.toISOString(), '2027-01-30T16:59:59.999Z');
-  assert.equal(deadlines.planDeadline.toISOString(), '2027-03-01T16:59:59.999Z');
+  assert.equal(deadlines.noticeDeadline.toISOString(), '2027-01-14T16:59:59.999Z');
+  assert.equal(deadlines.requestDeadline.toISOString(), '2027-01-29T16:59:59.999Z');
+  assert.equal(deadlines.planDeadline.toISOString(), '2027-02-28T16:59:59.999Z');
+  assert.equal(getAnnualProcurementDeadlines(2028).planDeadline.toISOString(), '2028-02-29T16:59:59.999Z');
 });
 
 test('uses the standard request and plan deadlines when no extension exists', () => {

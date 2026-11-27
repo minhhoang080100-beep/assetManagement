@@ -24,6 +24,10 @@ function procurementReferences(document, attachmentPath, upload) {
     && isLegacyOrDepartmentUpload(upload, document.department)) return true;
   return isLegacyOrHcthUpload(upload) && (
     document.contractAttachment === attachmentPath
+      || document.contractReturns?.some((entry) => entry.contractAttachment === attachmentPath
+        || entry.quotations?.some((quote) => quote.attachment === attachmentPath))
+      || document.legacyCommercial?.contractAttachment === attachmentPath
+      || document.legacyCommercial?.quotations?.some((quote) => quote.attachment === attachmentPath)
       || document.handover?.handoverAttachment === attachmentPath
       || document.handover?.attachment === attachmentPath
       || (document.quotations || []).some((quotation) => quotation.attachment === attachmentPath)
@@ -137,11 +141,15 @@ export async function canAccessStoredAttachment(user, filename) {
       $or: [
         { attachment: attachmentPath },
         { contractAttachment: attachmentPath },
+        { 'contractReturns.contractAttachment': attachmentPath },
+        { 'contractReturns.quotations.attachment': attachmentPath },
+        { 'legacyCommercial.contractAttachment': attachmentPath },
+        { 'legacyCommercial.quotations.attachment': attachmentPath },
         { 'quotations.attachment': attachmentPath },
         { 'handover.handoverAttachment': attachmentPath },
         { 'handover.attachment': attachmentPath },
       ],
-    }).select('department attachment contractAttachment quotations.attachment handover.handoverAttachment handover.attachment archivedAt').lean().exec(),
+    }).select('department attachment contractAttachment contractReturns.contractAttachment contractReturns.quotations.attachment legacyCommercial.contractAttachment legacyCommercial.quotations.attachment quotations.attachment handover.handoverAttachment handover.attachment archivedAt').lean().exec(),
     ProcurementNotice.find({
       ...noticeScope,
       $or: [

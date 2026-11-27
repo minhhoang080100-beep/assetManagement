@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { inventoryCustodySchema } from './inventoryCustodySchema.js';
 
 const disposalRequestSchema = new mongoose.Schema({
   equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment', index: true },
@@ -19,6 +20,8 @@ const disposalRequestSchema = new mongoose.Schema({
   rejectedDate: { type: Date },
   completedBy: { type: String, trim: true },
   completedDate: { type: Date },
+  retentionUntil: Date,
+  custody: inventoryCustodySchema,
   note: { type: String, trim: true },
 }, { timestamps: true });
 

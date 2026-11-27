@@ -124,6 +124,8 @@ async function collectSnapshot(connection, databaseName, maxTimeMS, disposalRevi
     }, {
       _id: 1, title: 1, department: 1, status: 1, rejectionReason: 1, rejectedBy: 1, rejectedDate: 1,
       archivedAt: 1, estimatedCost: 1, contractNumber: 1, contractAttachment: 1,
+      commercialSubmittedAt: 1, contractApprovedAt: 1, contractApprovedBy: 1,
+      selectedSupplier: 1, 'quotations.supplier': 1, 'quotations.price': 1,
     }, maxTimeMS, session);
     const procurementNotices = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.procurementNotices, {}, {
       _id: 1, targetYear: 1,

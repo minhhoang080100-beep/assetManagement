@@ -1,8 +1,5 @@
-const ICT_OFFSET_MS = 7 * 60 * 60 * 1000;
-
-export function getIctYear(value = new Date()) {
-  return new Date(value.getTime() + ICT_OFFSET_MS).getUTCFullYear();
-}
+import { getIctYear } from './workflowDates.js';
+export { getIctYear } from './workflowDates.js';
 
 export function getMaintenancePlanningDeadline(planYear) {
   return new Date(Date.UTC(Number(planYear), 2, 31, 16, 59, 59, 999));

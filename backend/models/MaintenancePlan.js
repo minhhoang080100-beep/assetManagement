@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { CLOSED_MAINTENANCE_ITEMS, MAINTENANCE_CLOSED_WITH_REPAIR } from '../helpers/maintenanceStatus.js';
 
 const maintenanceItemSchema = new mongoose.Schema({
   // Route validation requires equipmentId on new/edited plans. Optional in the
@@ -10,11 +11,15 @@ const maintenanceItemSchema = new mongoose.Schema({
   content: { type: String, required: true, trim: true },
   scheduledDate: { type: Date },
   manufacturerRecommendation: { type: String, trim: true },
-  status: { type: String, enum: ['Chưa thực hiện', 'Đã thực hiện'], default: 'Chưa thực hiện' },
+  status: { type: String, enum: ['Chưa thực hiện', ...CLOSED_MAINTENANCE_ITEMS], default: 'Chưa thực hiện' },
   result: { type: String, trim: true },
   performedBy: { type: String, trim: true },
   completedDate: { type: Date },
   note: { type: String, trim: true },
+  inspection: {
+    testResult: { type: String, enum: ['Không đạt', 'Chưa thể chạy thử'] },
+    testedBy: { type: String, trim: true },
+  },
   acceptance: {
     testedBy: { type: String, trim: true },
     receiverName: { type: String, trim: true },
@@ -26,6 +31,9 @@ const maintenanceItemSchema = new mongoose.Schema({
   },
   requiresRepair: { type: Boolean, default: false },
   repairRequestId: { type: mongoose.Schema.Types.ObjectId, ref: 'RepairRequest' },
+  repairRequestCode: { type: String, trim: true },
+  repairIssue: { type: String, trim: true },
+  repairRequestType: { type: String, enum: ['Sửa chữa', 'Thay thế linh kiện'] },
   historyUpdatedAt: { type: Date },
   historyUpdatedWithinSla: { type: Boolean },
 });
@@ -47,7 +55,7 @@ const maintenancePlanSchema = new mongoose.Schema({
   createdBy: { type: String, trim: true },
   items: [maintenanceItemSchema],
   dueDate: { type: Date },
-  status: { type: String, enum: ['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối', 'Đã thực hiện'], default: 'Đang lập' },
+  status: { type: String, enum: ['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt', 'Từ chối', 'Đã thực hiện', MAINTENANCE_CLOSED_WITH_REPAIR], default: 'Đang lập' },
   approvedBy: { type: String, trim: true },
   approvedDate: { type: Date },
   rejectionReason: { type: String, trim: true },

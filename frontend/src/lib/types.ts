@@ -36,6 +36,7 @@ export interface UploadResponse {
 
 export interface EquipmentHistoryEvent {
   _id?: string;
+  sourceId?: string;
   date: string;
   type: 'Bảo dưỡng' | 'Sửa chữa' | 'Thay thế linh kiện' | 'Nghiệm thu mới' | 'Nhập kho' | 'Kiểm kê' | 'Thanh lý';
   description: string;
@@ -47,6 +48,8 @@ export interface Equipment {
   code: string;
   name: string;
   specs?: string;
+  custodianName?: string;
+  accessories?: string;
   department: string;
   status: 'Tốt' | 'Đang sửa chữa' | 'Kém phẩm chất' | 'Thanh lý' | null;
   condition?: number | null;
@@ -157,6 +160,20 @@ export interface Procurement {
   selectedSupplier?: string;
   contractNumber?: string;
   contractAttachment?: string;
+  commercialRevision?: number;
+  commercialSubmittedAt?: string;
+  commercialSubmittedBy?: string;
+  commercialRecordedDuringExecution?: boolean;
+  executionStartedAt?: string;
+  contractApprovedBy?: string;
+  contractApprovedAt?: string;
+  contractRetentionUntil?: string;
+  legacyCommercial?: { selectedSupplier?: string; contractNumber?: string; contractAttachment?: string; quotations?: Quotation[]; preservedAt?: string };
+  contractReturns?: Array<{
+    revision: number; selectedSupplier: string; contractNumber: string; contractAttachment: string;
+    quotations?: Quotation[];
+    submittedBy: string; submittedAt: string; returnedBy: string; returnedAt: string; reason: string;
+  }>;
   requiresContract?: boolean;
   dueDate?: string;
   approvedBy?: string;
@@ -258,15 +275,19 @@ export interface MaintenanceItem {
   department?: string;
   content: string;
   scheduledDate?: string;
-  status?: 'Chưa thực hiện' | 'Đã thực hiện';
+  status?: 'Chưa thực hiện' | 'Đã thực hiện' | 'Đã chuyển sửa chữa';
   result?: string;
   performedBy?: string;
   note?: string;
   manufacturerRecommendation?: string;
   completedDate?: string;
+  inspection?: { testResult: 'Không đạt' | 'Chưa thể chạy thử'; testedBy: string };
   acceptance?: RepairAcceptance;
   requiresRepair?: boolean;
+  repairRequestId?: string;
+  repairRequestCode?: string;
   repairIssue?: string;
+  repairRequestType?: 'Sửa chữa' | 'Thay thế linh kiện';
 }
 
 export interface MaintenancePlan {
@@ -300,7 +321,7 @@ export interface MaintenancePlan {
   approvedBy?: string;
   approvedDate?: string;
   dueDate?: string;
-  status: 'Đang lập' | 'Chờ duyệt' | 'TGĐ phê duyệt' | 'Từ chối' | 'Đã thực hiện';
+  status: 'Đang lập' | 'Chờ duyệt' | 'TGĐ phê duyệt' | 'Từ chối' | 'Đã thực hiện' | 'Kết thúc có chuyển sửa chữa';
   createdAt: string;
 }
 
@@ -314,7 +335,24 @@ export interface AuditLog {
   createdAt: string;
 }
 
-export interface InventoryAudit {
+export interface InventoryArchive {
+  _id: string;
+  completedDate?: string;
+  retentionUntil?: string;
+  accountingDestinations?: string[];
+  custody?: {
+    signedReference: string;
+    hcthLocation: string;
+    accountingDepartment: string;
+    sentBy: string;
+    sentAt: string;
+    receivedBy?: string;
+    receivedAt?: string;
+    accountingLocation?: string;
+  };
+}
+
+export interface InventoryAudit extends InventoryArchive {
   _id: string;
   title: string;
   period: string;
@@ -361,7 +399,7 @@ export interface InventoryExtra {
   checkedAt: string;
 }
 
-export interface DisposalRequest {
+export interface DisposalRequest extends InventoryArchive {
   _id: string;
   equipmentId?: string;
   equipmentCode: string;

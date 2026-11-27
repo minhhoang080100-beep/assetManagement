@@ -9,10 +9,11 @@ export function normalizeProcurementYear(value?: number | string): number {
 
 export function getAnnualProcurementDeadlines(yearValue?: number | string) {
   const year = normalizeProcurementYear(yearValue);
+  // “Trước ngày” ends at 23:59:59.999 ICT on the preceding day.
   return {
-    noticeDeadline: new Date(Date.UTC(year, 0, 15, 16, 59, 59, 999)),
-    requestDeadline: new Date(Date.UTC(year, 0, 30, 16, 59, 59, 999)),
-    planDeadline: new Date(Date.UTC(year, 2, 1, 16, 59, 59, 999)),
+    noticeDeadline: new Date(Date.UTC(year, 0, 14, 16, 59, 59, 999)),
+    requestDeadline: new Date(Date.UTC(year, 0, 29, 16, 59, 59, 999)),
+    planDeadline: new Date(Date.UTC(year, 2, 0, 16, 59, 59, 999)),
   };
 }
 

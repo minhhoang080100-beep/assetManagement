@@ -27,7 +27,7 @@ interface UserFormState {
 
 const roleOptions: UserRole[] = ['USER', 'HCTH', 'DIRECTOR', 'DEPUTY_DIRECTOR', 'MANAGER', 'ADMIN'];
 const approvalScopes: Array<{ value: ApprovalScope; label: string }> = [
-  { value: 'PROCUREMENT', label: 'Mua sắm' },
+  { value: 'PROCUREMENT', label: 'Duyệt nhu cầu và kế hoạch mua sắm' },
   { value: 'REPAIR', label: 'Sửa chữa' },
   { value: 'MAINTENANCE', label: 'Bảo dưỡng' },
   { value: 'DISPOSAL', label: 'Thanh lý tài sản' },
@@ -444,7 +444,7 @@ export default function UserManagementPage() {
                         ))}
                       </div>
                     </div>
-                    <p className="text-xs text-amber-800">Phó Tổng Giám đốc chỉ thấy nút phê duyệt khi ủy quyền đang hiệu lực và đúng phạm vi.</p>
+                    <p className="text-xs text-amber-800">Phó Tổng giám đốc phê duyệt trong phạm vi và thời hạn ủy quyền. Riêng hợp đồng mua sắm từ 20 triệu đồng phải do Tổng giám đốc duyệt.</p>
                   </fieldset>
                 )}
               </div>

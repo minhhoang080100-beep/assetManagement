@@ -7,6 +7,8 @@ interface Repair {
   equipmentCode: string;
   equipmentName: string;
   issue: string;
+  requesterName?: string;
+  requestType?: 'Sửa chữa' | 'Thay thế linh kiện';
   requestedDate?: string;
   hcthAssessment?: string;
   hcthAssessmentNote?: string;
@@ -58,10 +60,13 @@ export default function RepairPrintTemplate({ selectedRepair, printRef }: Repair
             </p>
           </div>
         </div>
-        <h1 className="text-xl font-bold text-center mb-8 uppercase">Phiếu Yêu Cầu Sửa Chữa Thiết Bị</h1>
+        <h1 className="text-xl font-bold text-center uppercase">Phiếu đề nghị sửa chữa thiết bị</h1>
+        <p className="text-center mb-6">BM.HCTH.05.04</p>
         <div className="space-y-3 mb-8 leading-relaxed">
-          <p><span className="font-bold">Kính gửi:</span> Phòng Hành chính Tổng hợp</p>
+          <p><span className="font-bold">Kính gửi:</span> Tổng Giám đốc Công ty và Phòng Hành chính Tổng hợp</p>
           <p><span className="font-bold">Đơn vị yêu cầu:</span> {selectedRepair.department || '.................................'}</p>
+          <p><span className="font-bold">Người đề nghị:</span> {selectedRepair.requesterName || '.................................'}</p>
+          <p><span className="font-bold">Đề nghị của đơn vị:</span> {selectedRepair.requestType || '☐ Sửa chữa   ☐ Thay thế linh kiện'}</p>
           <p>
             <span className="font-bold">Mã thiết bị:</span> {selectedRepair.equipmentCode || '.............................'}
             <span className="font-bold ml-8">Tên thiết bị:</span> {selectedRepair.equipmentName || '.................................'}
@@ -70,15 +75,10 @@ export default function RepairPrintTemplate({ selectedRepair, printRef }: Repair
           <p><span className="font-bold">Phòng HCTH thẩm định tình trạng:</span> {selectedRepair.hcthAssessment || '☐ Đúng thực tế  ☐ Khác'} {selectedRepair.hcthAssessmentNote || ''}</p>
           <p><span className="font-bold">Đề xuất hướng giải quyết:</span> {selectedRepair.hcthProposal || '...............................................................................'}</p>
         </div>
-        <div className="grid grid-cols-2 gap-8 mt-16 text-center font-bold">
-          <div>
-            <p>NGƯỜI YÊU CẦU</p>
-            <p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p>
-          </div>
-          <div>
-            <p>PHÒNG HCTH</p>
-            <p className="font-normal italic text-sm">(Xác nhận)</p>
-          </div>
+        <div className="grid grid-cols-4 gap-2 mt-12 pb-20 text-center font-bold break-inside-avoid">
+          {['TỔNG GIÁM ĐỐC', 'PHÒNG HCTH', 'TRƯỞNG PHÒNG/ĐƠN VỊ', 'NGƯỜI ĐỀ NGHỊ'].map((role) => (
+            <div key={role}><p>{role}</p><p className="font-normal italic text-sm">(Ký, ghi rõ họ tên)</p></div>
+          ))}
         </div>
         {selectedRepair.acceptance && (
           <div className="mt-10 border-t-2 border-black pt-6 break-before-page">

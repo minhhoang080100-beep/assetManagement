@@ -11,6 +11,7 @@ import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 
 interface OutletCtx {
   user: AuthUser;
@@ -57,16 +58,7 @@ export default function EquipmentList() {
     queryKey: ['equipments'],
     queryFn: () => api.get<Equipment[]>('/api/equipments')
   });
-  const { data: allEquipments = [], isLoading } = equipmentQuery;
-
-  const equipments = React.useMemo(() => {
-    if (user.role === 'ADMIN' || isHcthRole(user.role)) return allEquipments;
-    const deptKeywords = user.department.toLowerCase().split(/[\s\-–]+/).filter((w: string) => w.length > 2);
-    return allEquipments.filter((eq: Equipment) => {
-      const eqDept = (eq.department || '').toLowerCase();
-      return deptKeywords.some((kw: string) => eqDept.includes(kw));
-    });
-  }, [allEquipments, user]);
+  const { data: equipments = [], isLoading } = equipmentQuery;
 
   // --- Departments list (dynamic) ---
   const departments = Array.from(new Set(equipments.map((e) => e.department).filter(Boolean))).sort();
@@ -223,14 +215,15 @@ export default function EquipmentList() {
                 {isLoading ? 'Đang tải...' : `${searched.length} thiết bị`}
                 {searchTerm && ` (lọc từ ${equipments.length})`}
               </p>
-              {user.role !== 'ADMIN' && !isHcthRole(user.role) && (
+              {user.role !== 'ADMIN' && !isHcthRole(user.role) && equipments.every(eq => eq.department === user.department) && (
                 <span className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
                   <Shield className="w-3 h-3" /> {user.department}
                 </span>
               )}
             </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <EquipmentFormPrintAction kind="list" rows={deptFilter === 'all' ? equipments : equipments.filter(item => item.department === deptFilter)} />
           {isHcthRole(user.role) && (
             <div className="relative">
               <input

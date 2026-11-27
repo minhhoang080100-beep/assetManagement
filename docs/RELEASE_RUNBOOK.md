@@ -195,7 +195,18 @@ PTGĐ phải có số văn bản, ngày hiệu lực, ngày hết hạn và ph�
 
 Người phụ trách dự án xác nhận ngày 23/11 rằng gói mua sắm **từ 20.000.000
 đồng trở lên bắt buộc có số và tệp hợp đồng**. Dưới ngưỡng này cần tối thiểu
-ba báo giá. UAT kiểm tra riêng số tiền đúng ngưỡng và ghi kết quả vào biên bản.
+ba báo giá của ba nhà cung cấp. Nếu dự toán ban đầu dưới ngưỡng nhưng tổng báo
+giá của nhà cung cấp được chọn cho phiếu đạt 20 triệu đồng, phải trình hợp đồng.
+HCTH ghi nhận lựa chọn nhà cung cấp sau khi
+lãnh đạo duyệt kế hoạch hoặc đề nghị đột xuất. Với hợp đồng từ ngưỡng trên,
+TGĐ duyệt hợp đồng trước khi HCTH bắt đầu mua sắm. Phiếu đề nghị lưu 5 năm,
+hợp đồng lưu 10 năm. Với phiếu cũ đang xử lý, dùng chứng từ thực tế để bổ sung
+và ghi nhận thời điểm xác nhận hiện tại. UAT kiểm tra riêng số tiền đúng ngưỡng.
+
+Với thông báo năm lập mới, hạn ban hành là hết ngày 14/01, hạn nhận đề nghị là
+hết ngày 29/01 và hạn trình kế hoạch là hết ngày cuối tháng 2, theo giờ Việt Nam.
+Hệ thống tiếp tục sử dụng các mốc đã ghi trên thông báo đã ban hành hoặc văn bản
+gia hạn chính thức của kỳ đó.
 
 ## Migration unique index
 

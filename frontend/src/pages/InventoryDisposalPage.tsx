@@ -7,6 +7,7 @@ import api, { ApiError } from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
+import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
 import { getErrorMessage } from '../lib/errors';
 import QueryErrorState from '../components/QueryErrorState';
 
@@ -245,6 +246,7 @@ export default function InventoryDisposalPage() {
                 </div>
                 <span className="text-xs rounded-full bg-slate-100 px-2 py-1 h-fit">{item.status}</span>
               </div>
+              {item.status === 'Đã thanh lý' && <InventoryCustodyPanel record={item} kind="disposals" />}
               <div className="flex gap-2">
                 {canApprove && item.status === 'Chờ duyệt' && (
                   <>

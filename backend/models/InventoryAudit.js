@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { inventoryCustodySchema } from './inventoryCustodySchema.js';
 
 const inventoryItemSchema = new mongoose.Schema({
   equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment' },
@@ -40,6 +41,8 @@ const inventoryAuditSchema = new mongoose.Schema({
   status: { type: String, enum: ['Đang kiểm kê', 'Hoàn tất'], default: 'Đang kiểm kê' },
   completedDate: { type: Date },
   completedBy: String,
+  retentionUntil: Date,
+  custody: inventoryCustodySchema,
   revision: { type: Number, min: 0, default: 0 },
   completionToken: { type: String, select: false },
 }, { timestamps: true });

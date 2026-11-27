@@ -5,6 +5,7 @@ import DisposalRequest from '../models/DisposalRequest.js';
 import Equipment from '../models/Equipment.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
+import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
@@ -14,6 +15,9 @@ import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers
 import { departmentScopedQuery, forbid, isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow, requireWorkflowApprover } from '../helpers/workflowApproval.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
+import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustody.js';
+import { registerCustodyRoutes } from './inventoryCustody.js';
+import { addRetentionYears } from '../helpers/procurementNotice.js';
 import {
   EQUIPMENT_WORKFLOW_TYPES,
   disposalEquipmentLockId,
@@ -26,6 +30,8 @@ import {
 } from '../helpers/equipmentWorkflowReservation.js';
 
 const router = Router();
+registerCustodyRoutes(router, '/audits', InventoryAudit, 'Hoàn tất', 5, 'Biên bản kiểm kê');
+registerCustodyRoutes(router, '/disposals', DisposalRequest, 'Đã thanh lý', 10, 'Hồ sơ thanh lý');
 const requireDisposalApprover = requireWorkflowApprover('DISPOSAL');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
 
@@ -50,7 +56,7 @@ async function findActiveEquipmentWorkflow(equipment, session) {
     status: { $in: ['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt'] },
     items: {
       $elemMatch: {
-        status: { $ne: 'Đã thực hiện' },
+        status: { $nin: CLOSED_MAINTENANCE_ITEMS },
         ...equipmentReferenceFilter(equipment),
       },
     },
@@ -67,8 +73,8 @@ router.get('/audits', authMiddleware, async (req, res, next) => {
       if (!scope.department) return res.json([]);
       scope.items = { $not: { $elemMatch: { department: { $ne: scope.department } } } };
     }
-    const audits = await InventoryAudit.find(scope).sort({ createdAt: -1 }).lean();
-    res.json(audits);
+    const audits = await InventoryAudit.find(custodyReadScope(req.user, scope, 'Hoàn tất')).sort({ createdAt: -1 }).lean();
+    res.json(audits.map(row => archivedRecordView(row, req.user, 'Hoàn tất', 5)));
   } catch (error) {
     next(error);
   }
@@ -90,7 +96,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
     const existing = await InventoryAudit.findById(identity.id).lean();
     if (existing) {
       if (existing.creationKey !== identity.digest) throw workflowError(409, 'Định danh trùng với hồ sơ khác; cần đối chiếu trước khi lập.');
-      return res.json({ ...existing, creationOutcome: 'existing' });
+      return res.json({ ...archivedRecordView(existing, req.user, 'Hoàn tất', 5), creationOutcome: 'existing' });
     }
     if (recountOf) {
       const previous = await InventoryAudit.findById(recountOf).select('department period status creationScope items.equipmentCode items.department').lean();
@@ -151,7 +157,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
       if (error.code !== 11000) throw error;
       const winner = await InventoryAudit.findById(identity.id).lean();
       if (winner?.creationKey !== identity.digest) throw error;
-      return res.json({ ...winner, creationOutcome: 'existing' });
+      return res.json({ ...archivedRecordView(winner, req.user, 'Hoàn tất', 5), creationOutcome: 'existing' });
     }
     res.status(201).json({ ...audit.toObject(), creationOutcome: 'created' });
   } catch (error) {
@@ -322,6 +328,7 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
       const equipmentByCode = new Map(equipments.map((equipment) => [equipment.code, equipment]));
       const operations = [];
       const completedFields = { status: 'Hoàn tất', completedDate: new Date(), completedBy: req.user.username };
+      completedFields.retentionUntil = addRetentionYears(completedFields.completedDate, 5);
       for (const [index, item] of audit.items.entries()) {
         const equipment = equipmentByCode.get(item.equipmentCode);
         const exception = equipment?.history?.some((event) => event.sourceId === sourceId)
@@ -381,7 +388,7 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
         details: `Cập nhật kiểm kê: ${result.status}`,
       });
     });
-    res.json(result);
+    res.json(archivedRecordView(result.toObject(), req.user, 'Hoàn tất', 5));
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
@@ -390,8 +397,9 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
 
 router.get('/disposals', authMiddleware, async (req, res, next) => {
   try {
-    const disposals = await DisposalRequest.find(departmentScopedQuery(req.user)).sort({ createdAt: -1 });
-    res.json(disposals);
+    const scope = custodyReadScope(req.user, departmentScopedQuery(req.user), 'Đã thanh lý');
+    const disposals = await DisposalRequest.find(scope).sort({ createdAt: -1 }).lean();
+    res.json(disposals.map(row => archivedRecordView(row, req.user, 'Đã thanh lý', 10)));
   } catch (error) {
     next(error);
   }
@@ -548,6 +556,7 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
       if (req.body.status === 'Đã thanh lý') {
         disposal.completedBy = req.user.username;
         disposal.completedDate = new Date();
+        disposal.retentionUntil = addRetentionYears(disposal.completedDate, 10);
         const alreadyApplied = equipment.status === 'Thanh lý'
           && equipment.history.some((event) => event.sourceId === sourceId);
         if (!alreadyApplied) {

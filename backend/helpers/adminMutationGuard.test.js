@@ -10,6 +10,7 @@ import {
   canApproveWorkflowScope,
   canApproveProcurement,
   removedWorkflowApprovalScopes,
+  removesActiveDirector,
   removesActiveHcth,
   removesActiveAdmin,
   removesProcurementApprover,
@@ -67,6 +68,11 @@ test('critical HCTH and workflow approver removals are detected with delegation 
   assert.equal(removesActiveHcth(hcth, { fullName: 'HCTH mới' }), false);
   assert.equal(canApproveProcurement(director, now), true);
   assert.equal(canApproveProcurement(deputy, now), true);
+  assert.equal(removesActiveDirector(director, { role: deputy.role, approvalDelegation: deputy.approvalDelegation }), true);
+  assert.equal(removesActiveDirector(director, { isActive: false }), true);
+  assert.equal(removesActiveDirector(director, { fullName: 'Tên mới' }), false);
+  assert.equal(removesActiveDirector({ ...director, isActive: false }, { isActive: true }), false);
+  assert.equal(removesActiveDirector(deputy, { role: 'DIRECTOR' }), false);
   assert.equal(removesProcurementApprover(director, { role: 'USER' }, now), true);
   assert.equal(removesProcurementApprover(deputy, {
     approvalDelegation: { ...deputy.approvalDelegation, scopes: ['REPAIR'] },

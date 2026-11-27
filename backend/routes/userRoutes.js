@@ -12,6 +12,7 @@ import {
   activeWorkflowApproverFilter,
   removedWorkflowApprovalScopes,
   removesActiveAdmin,
+  removesActiveDirector,
   removesActiveHcth,
   withAdminMutationGuard,
 } from '../helpers/adminMutationGuard.js';
@@ -59,8 +60,9 @@ function withAuditedUserMutation(work, { guardOperationalRoles = false } = {}) {
 async function assertOperationalRoleInvariants(user, changes, session, at = new Date()) {
   const removesAdmin = removesActiveAdmin(user, changes);
   const removesHcth = removesActiveHcth(user, changes);
+  const removesDirector = removesActiveDirector(user, changes);
   const removedApprovalScopes = removedWorkflowApprovalScopes(user, changes, at);
-  if ((removesAdmin || removesHcth || removedApprovalScopes.length > 0) && !session) {
+  if ((removesAdmin || removesHcth || removesDirector || removedApprovalScopes.length > 0) && !session) {
     throw httpError(503, 'Thao tác thay đổi vai trò vận hành bắt buộc phải chạy trong transaction.');
   }
 
@@ -76,6 +78,11 @@ async function assertOperationalRoleInvariants(user, changes, session, at = new 
     if (activeHcthCount <= 1) {
       throw httpError(400, 'Phải giữ lại ít nhất một tài khoản HCTH đang hoạt động.');
     }
+  }
+
+  if (removesDirector) {
+    const directors = await User.countDocuments({ role: 'DIRECTOR', isActive: { $ne: false } }).session(session);
+    if (directors <= 1) throw httpError(400, 'Phải giữ lại ít nhất một Tổng giám đốc đang hoạt động để duyệt hợp đồng mua sắm.');
   }
 
   const scopeLabels = {

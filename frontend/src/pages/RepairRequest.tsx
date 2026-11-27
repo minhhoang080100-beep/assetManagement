@@ -12,7 +12,7 @@ import RepairPrintTemplate from '../components/templates/RepairPrintTemplate';
 import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, Equipment, Repair, RepairAcceptance, UploadResponse } from '../lib/types';
 import { getErrorMessage, getErrorStatus } from '../lib/errors';
-import { formatVietnamDateInput } from '../lib/storedDate';
+import { formatStoredDate, formatVietnamDateInput } from '../lib/storedDate';
 import QueryErrorState from '../components/QueryErrorState';
 import AttachmentLink from '../components/AttachmentLink';
 
@@ -74,6 +74,7 @@ export default function RepairRequest() {
   const [completionSolution, setCompletionSolution] = useState('');
   const [completionCost, setCompletionCost] = useState(0);
   const [completionPerformedBy, setCompletionPerformedBy] = useState('');
+  const [completedDate, setCompletedDate] = useState(() => formatVietnamDateInput());
   const [completionAcceptance, setCompletionAcceptance] = useState<Partial<RepairAcceptance>>({ testResult: 'Đạt', acceptanceDate: formatVietnamDateInput() });
   const [completionErrors, setCompletionErrors] = useState<string[]>([]);
   const [acceptanceUploading, setAcceptanceUploading] = useState(false);
@@ -162,6 +163,7 @@ export default function RepairRequest() {
     if (newStatus === 'Đã hoàn thành') {
       // Open completion modal instead of directly updating
       setCompletionRepair(repair);
+      setCompletedDate(formatVietnamDateInput());
       setCompletionSolution('');
       setCompletionCost(0);
       setCompletionPerformedBy('');
@@ -235,6 +237,13 @@ export default function RepairRequest() {
     const errors: string[] = [];
     if (!completionSolution.trim()) errors.push('Nhập nội dung đã xử lý.');
     if (!completionPerformedBy.trim()) errors.push('Nhập người/đơn vị thực hiện.');
+    if (!completedDate) errors.push('Chọn ngày hoàn tất sửa chữa.');
+    if (completedDate > formatVietnamDateInput() || (completionAcceptance.acceptanceDate || '') > formatVietnamDateInput()) {
+      errors.push('Ngày hoàn tất và ngày nghiệm thu không được ở tương lai.');
+    }
+    if (completionAcceptance.acceptanceDate && completionAcceptance.acceptanceDate < completedDate) {
+      errors.push('Ngày nghiệm thu không được trước ngày hoàn tất sửa chữa.');
+    }
     if (!completionAcceptance.testedBy?.trim()) errors.push('Nhập người kiểm tra chạy thử.');
     if (!completionAcceptance.receiverName?.trim()) errors.push('Nhập người nhận thiết bị.');
     if (!completionAcceptance.technicalCondition?.trim()) errors.push('Ghi tình trạng kỹ thuật sau sửa chữa.');
@@ -250,14 +259,14 @@ export default function RepairRequest() {
         solution: completionSolution,
         cost: completionCost,
         performedBy: completionPerformedBy,
-        completedDate: new Date().toISOString(),
+        completedDate,
         acceptance: {
           testedBy: completionAcceptance.testedBy!,
           receiverName: completionAcceptance.receiverName!,
           technicalCondition: completionAcceptance.technicalCondition!,
           testResult: 'Đạt',
           acceptanceNote: completionAcceptance.acceptanceNote!,
-          acceptanceDate: new Date(completionAcceptance.acceptanceDate!).toISOString(),
+          acceptanceDate: completionAcceptance.acceptanceDate!,
           attachment: completionAcceptance.attachment!,
         },
       }
@@ -273,10 +282,7 @@ export default function RepairRequest() {
     });
   };
 
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return '';
-    return new Date(dateStr).toLocaleDateString('vi-VN');
-  };
+  const formatDate = (dateStr: string) => formatStoredDate(dateStr, '');
 
   const filtered = repairs.filter((item) => {
     const matchSearch = (item.reqCode || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -673,6 +679,10 @@ export default function RepairRequest() {
                       <label className="text-sm font-medium">Người/Đơn vị thực hiện *</label>
                      <input type="text" value={completionPerformedBy} onChange={e => setCompletionPerformedBy(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="Phòng HCTH" />
                    </div>
+                   <div className="space-y-1">
+                     <label htmlFor="repair-completed-date" className="text-sm font-medium">Ngày hoàn tất sửa chữa *</label>
+                     <input id="repair-completed-date" type="date" max={formatVietnamDateInput()} value={completedDate} onChange={e => setCompletedDate(e.target.value)} className="w-full border rounded px-3 py-2 text-sm" />
+                   </div>
                    <fieldset className="col-span-2 rounded-md border p-4 space-y-3">
                     <legend className="px-1 text-sm font-semibold">Nghiệm thu, bàn giao BM.05.03</legend>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -682,7 +692,7 @@ export default function RepairRequest() {
                     <div className="space-y-1"><label htmlFor="repair-condition" className="text-sm font-medium">Tình trạng kỹ thuật sau sửa chữa *</label><input id="repair-condition" value={completionAcceptance.technicalCondition || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, technicalCondition: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
                     <div className="space-y-1"><label htmlFor="repair-acceptance-note" className="text-sm font-medium">Kết luận nghiệm thu *</label><textarea id="repair-acceptance-note" value={completionAcceptance.acceptanceNote || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceNote: e.target.value })} className="w-full min-h-16 border rounded px-3 py-2 text-sm" /></div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1"><label htmlFor="repair-acceptance-date" className="text-sm font-medium">Ngày nghiệm thu *</label><input id="repair-acceptance-date" type="date" value={completionAcceptance.acceptanceDate?.slice(0, 10) || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
+                      <div className="space-y-1"><label htmlFor="repair-acceptance-date" className="text-sm font-medium">Ngày nghiệm thu *</label><input id="repair-acceptance-date" type="date" min={completedDate} max={formatVietnamDateInput()} value={completionAcceptance.acceptanceDate?.slice(0, 10) || ''} onChange={e => setCompletionAcceptance({ ...completionAcceptance, acceptanceDate: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" /></div>
                       <div className="space-y-1"><label htmlFor="repair-acceptance-file" className="text-sm font-medium">Biên bản đã ký *</label><input id="repair-acceptance-file" type="file" accept=".pdf,image/*" onChange={async e => { const file = e.target.files?.[0]; if (!file) return; setAcceptanceUploading(true); const data = new FormData(); data.append('file', file); try { const result = await api.upload<UploadResponse>('/api/upload', data); setCompletionAcceptance((current) => ({ ...current, attachment: result.url })); toast.success('Đã tải biên bản nghiệm thu'); } catch (error) { toast.error(getErrorMessage(error, 'Lỗi tải biên bản')); } finally { setAcceptanceUploading(false); } }} className="w-full text-sm" />{completionAcceptance.attachment && <p className="text-xs text-emerald-700">File đã tải lên</p>}</div>
                     </div>
                     <p className="text-xs text-muted-foreground">Kết quả chạy thử: <strong className="text-emerald-700">Đạt</strong>. Nếu chưa đạt, chưa được hoàn thành phiếu.</p>

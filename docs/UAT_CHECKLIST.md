@@ -25,39 +25,50 @@
 
 ## Mua sắm
 
+Trong lần thử cục bộ ngày 27/11/2026 trên Chromium, HCTH đã gửi một hợp đồng
+20.000.000 đồng kèm PDF. Tài khoản TGĐ mở hồ sơ và duyệt, hệ thống ghi người duyệt.
+
 - [ ] HCTH ban hành thông báo nhu cầu năm và hệ thống kiểm soát mốc 15/01.
 - [ ] Đơn vị lập đề nghị định kỳ và hệ thống kiểm soát mốc 30/01.
 - [ ] HCTH tổng hợp kế hoạch và kiểm soát mốc 01/03.
 - [ ] Đề nghị đột xuất không bị buộc vào kỳ mua sắm năm.
-- [ ] Giá trị dưới 20 triệu yêu cầu tối thiểu ba báo giá.
-- [ ] Giá trị trên 20 triệu yêu cầu thông tin và file hợp đồng.
-- [ ] Tại đúng 20.000.000 đồng, thử thiếu số hợp đồng và thiếu tệp hợp đồng trong hai lượt riêng. Cả hai lượt phải bị chặn. Bổ sung đủ số và tệp hợp lệ rồi trình lại thành công.
-- [ ] Thử phiếu cũ đã lập kế hoạch nhưng thiếu chứng từ. Kiểm tra cả phê duyệt phiếu đột xuất và phê duyệt kế hoạch tổng hợp. HCTH bổ sung chứng từ khi hồ sơ ở bước cho phép rồi kiểm tra lại thông tin thẩm định ban đầu.
+- [ ] Thử trình một kế hoạch năm và một phiếu đột xuất mới chỉ có kết quả thẩm định. Lãnh đạo duyệt nhu cầu trước khi HCTH ghi nhà cung cấp.
+- [ ] Với phiếu dưới 20 triệu đồng, HCTH ghi ít nhất ba báo giá, mỗi báo giá có nhà cung cấp và tệp riêng. Nhà cung cấp được chọn phải thuộc danh sách này.
+- [ ] Dùng phiếu có dự toán dưới ngưỡng và một báo giá tổng đúng 20 triệu đồng. Chọn nhà cung cấp đó để kiểm tra bước trình hợp đồng, rồi thử trên phiếu khác với một nhà cung cấp có tổng giá dưới ngưỡng.
+- [ ] Với phiếu đúng 20.000.000 đồng và phiếu trên ngưỡng, lần lượt bỏ số hợp đồng, bỏ tệp rồi thử trình. Bổ sung đủ hồ sơ và kiểm tra chỉ TGĐ có thể duyệt hợp đồng. Thử tiến hành mua sắm khi hợp đồng đang chờ duyệt hoặc đã bị trả lại.
+- [ ] Sau khi TGĐ trả hợp đồng, sửa rồi trình lại. Mở lại tệp và lý do trả lần trước. Thử duyệt phiên bản cũ ở cửa sổ thứ hai.
+- [ ] Với hồ sơ cũ đang thực hiện, HCTH đối chiếu chứng từ trước khi hoàn tất hay nhập kho. Kiểm tra phần mềm ghi thời điểm xác nhận thực tế khi bổ sung.
 - [ ] TGĐ/PTGĐ duyệt hoặc từ chối có lý do; đơn vị chỉnh sửa và trình lại được.
 - [ ] Lý do, người và thời điểm từ chối kế hoạch được giữ trong lịch sử dù hồ sơ đã chỉnh sửa/trình lại.
 - [ ] Nghiệm thu, bàn giao lưu đủ người giao/nhận, tình trạng, bảo hành và file.
+- [ ] Thử ngày bàn giao trước ngày duyệt hoặc trước ngày bắt đầu thực hiện. Xác nhận hệ thống báo lỗi và chưa tạo thiết bị.
 - [ ] Nhập kho tạo đúng số lượng tài sản, mã duy nhất và không thể nhập lặp.
 - [ ] Biểu mẫu in sử dụng ngày lưu trong hồ sơ, không tự đổi theo ngày in lại.
+- [ ] Từ danh mục thiết bị, in BM.HCTH.05.05 của một đơn vị có nhiều trang và đối chiếu tổng số mã. Từ một tài sản vừa sửa hoặc bảo dưỡng, in BM.HCTH.05.06 rồi so nội dung và kết quả với phiếu gốc.
 
 ## Sửa chữa
 
 - [ ] Đơn vị chỉ chọn được tài sản thuộc phạm vi và tạo BM.HCTH.05.04.
 - [ ] HCTH tiếp nhận/thẩm định; TGĐ/PTGĐ phê duyệt; HCTH tổ chức sửa chữa.
 - [ ] Hoàn thành bắt buộc có kết quả chạy thử đạt, nghiệm thu, bàn giao và file.
+- [ ] Nhập ngày hoàn tất theo biên bản. Thử nghiệm thu trước ngày hoàn tất, sau đó sửa thành cùng ngày và kiểm tra bản lưu.
 - [ ] Lịch sử tài sản chỉ được cập nhật qua workflow, không có đường tắt ghi sửa chữa tay.
 - [ ] Hai yêu cầu đồng thời không thể tạo hai phiếu sửa chữa đang hoạt động cho cùng một tài sản.
 - [ ] Khi request lỗi, nội dung đang nhập trong modal không bị mất.
 
 ## Bảo dưỡng
 
+Trong cùng lần thử, HCTH đã dừng một lượt bảo dưỡng có kết quả không đạt và
+mở được phiếu sửa chữa liên kết. Phiếu bảo dưỡng ghi kết quả kiểm tra thực tế.
+
 - [ ] HCTH lập kế hoạch Quý I với dự toán, nguồn kinh phí và lịch từng tài sản.
 - [ ] Không thể thêm trùng một tài sản trong cùng kế hoạch.
 - [ ] Phê duyệt/từ chối đồng thời không ghi đè trạng thái.
 - [ ] Không thể trình/duyệt nếu tài sản đã đổi mã, đổi đơn vị, thanh lý, mồ côi hoặc đang bị workflow khác giữ.
 - [ ] Dấu vết từ chối kế hoạch bảo dưỡng vẫn còn trong lịch sử sau khi điều chỉnh.
-- [ ] Có bằng chứng thông báo đơn vị trước ít nhất ba ngày.
-- [ ] Hoàn thành từng dòng bắt buộc nghiệm thu đạt.
-- [ ] Phát hiện sửa chữa phát sinh tạo đúng phiếu sửa chữa liên kết.
+- [ ] Thông báo sau khi duyệt kế hoạch. So cả ngày dự kiến và ngày thực hiện với thời hạn báo trước ít nhất ba ngày theo lịch Việt Nam.
+- [ ] Khi chạy thử đạt, ghi ngày hoàn tất và nghiệm thu bằng BM.05.03. Thử nhập ngày nghiệm thu trước ngày hoàn tất.
+- [ ] Khi phát hiện hỏng lớn hoặc cần thay linh kiện giá trị cao, chọn kết quả kiểm tra, dừng bảo dưỡng và mở phiếu BM.05.04 liên kết. Gửi lại và kiểm tra chỉ có một phiếu sửa chữa, có thể tiếp nhận trong khi các thiết bị khác vẫn tiếp tục bảo dưỡng.
 
 ## Kiểm kê và thanh lý
 
@@ -70,6 +81,10 @@ thời cho đúng một lần thành công. Một lượt thử riêng trên Chr
 Các ô dưới đây dành cho đợt nghiệm thu của đơn vị trên môi trường được chọn.
 
 Ngày 27/11/2026 đã thử với hai tài khoản HCTH cùng lập một biên bản và cùng yêu cầu kiểm kê lại sau khi chốt. Mỗi lần tạo đúng một hồ sơ và một sự kiện nhật ký trên replica set thử nghiệm. Bài thử 853 lượt ghi thực địa đã đạt. Trên Chromium, đã nhập và xuất danh mục thử, đọc lại file để đối chiếu ô trống, 0%, giá 0 đồng và đơn giá 12.400.000 đồng.
+
+Đã diễn tập việc giao nhận một biên bản kiểm kê trên Chromium bằng tài khoản
+HCTH và tài khoản Kế toán riêng. Đã đối chiếu đủ 52 mã của hai đơn vị trên bản in
+thử BM.HCTH.05.05 và kiểm tra bản in lý lịch BM.HCTH.05.06.
 
 - [ ] HCTH đối chiếu danh sách tài sản đang có trạng thái Thanh lý với chứng từ giấy, ghi căn cứ cho từng mã trước khi quyết định phạm vi kiểm kê.
 - [ ] Trong danh mục thử nghiệm, xuất rồi nhập lại Excel với mã mới. Kiểm tra ô phẩm chất trống, phẩm chất 0%, năm trống và đơn giá có số tiền. Thử một dòng thiếu mã và xác nhận toàn bộ file được giữ lại để sửa.
@@ -85,6 +100,8 @@ Ngày 27/11/2026 đã thử với hai tài khoản HCTH cùng lập một biên 
 - [ ] Đề xuất thanh lý không tự chuyển tài sản sang trạng thái Thanh lý.
 - [ ] Một tài sản không có hai hồ sơ thanh lý đang hoạt động.
 - [ ] Chỉ HCTH hoàn tất thanh lý sau khi TGĐ/PTGĐ phê duyệt.
+- [ ] Với biên bản kiểm kê đã chốt và hồ sơ thanh lý đã hoàn tất, HCTH ghi số biên bản giấy có ký, vị trí lưu và đơn vị Kế toán nhận. Đăng nhập bằng tài khoản riêng của đơn vị nhận để xác nhận bản giấy và ghi vị trí lưu ở Kế toán.
+- [ ] Đối chiếu thời hạn lưu của biên bản kiểm kê (5 năm), hồ sơ thanh lý (10 năm) và kết quả khi gửi lại thao tác giao hoặc nhận.
 - [ ] Sửa chữa, bảo dưỡng, đổi đơn vị và thanh lý đồng thời trên cùng tài sản chỉ có một workflow giành được reservation; các request còn lại nhận 409 và không ghi dở dang.
 
 ## File đính kèm và vận hành

@@ -10,6 +10,7 @@ import {
 } from '../helpers/schemas.js';
 import { isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { getAnnualProcurementDeadlines } from '../helpers/procurementTimeline.js';
+import { parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
 import { addRetentionYears, getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
 import { concurrentWriteMessage, snapshotVersionFilter } from '../helpers/optimisticWrite.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
@@ -156,14 +157,12 @@ router.put('/:id/issue', authMiddleware, requireHcth, validateBody(issueProcurem
       return res.status(400).json({ message: 'Thông báo đã được ban hành trước đó.' });
     }
     const now = new Date();
-    const documentIssueDate = new Date(req.body.issueDate);
-    if (documentIssueDate.getTime() > now.getTime() + 5 * 60 * 1000) {
-      return res.status(400).json({ message: 'Ngày ban hành không được ở tương lai.' });
-    }
-    const isLate = isPastDeadline(now, notice.noticeDeadline)
-      || isPastDeadline(documentIssueDate, notice.noticeDeadline);
+    const documentIssueDate = parseNonFutureWorkflowDate(req.body.issueDate, 'Ngày ban hành', now);
+    const deadlines = getAnnualProcurementDeadlines(notice.targetYear);
+    const isLate = isPastDeadline(now, deadlines.noticeDeadline)
+      || isPastDeadline(documentIssueDate, deadlines.noticeDeadline);
     if (isLate && !String(req.body.lateReason || '').trim()) {
-      return res.status(400).json({ message: 'Ban hành sau 15/01 phải ghi rõ lý do chậm.' });
+      return res.status(400).json({ message: 'Ban hành từ ngày 15/01 trở đi phải ghi rõ lý do chậm.' });
     }
 
     const issued = await withTransactionalAudit(async ({ session, audit }) => {
@@ -177,6 +176,7 @@ router.put('/:id/issue', authMiddleware, requireHcth, validateBody(issueProcurem
         {
           $set: {
             status: 'Đã ban hành',
+            ...deadlines,
             documentIssueDate,
             issuedAt: now,
             issuedBy: req.user.username,

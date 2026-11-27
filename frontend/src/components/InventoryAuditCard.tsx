@@ -5,6 +5,7 @@ import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
 import type { InventoryAudit, InventoryItem, InventoryPresence, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
+import InventoryCustodyPanel from './InventoryCustodyPanel';
 import { countButton, countInput, saveButton, InventoryObservationForm, InventoryExtraForm } from './InventoryCountForms';
 
 type Editor = { revision: number } & (
@@ -89,6 +90,7 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
       : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
     {open && <>
       <InventoryReportActions audit={audit} />
+      {audit.status === 'Hoàn tất' && <InventoryCustodyPanel record={audit} kind="audits" />}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-sm">Tìm tài sản trong biên bản
           <input type="search" placeholder="Mã hoặc tên tài sản" value={search} disabled={Boolean(editor)}

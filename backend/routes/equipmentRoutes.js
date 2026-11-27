@@ -2,6 +2,7 @@ import { Router } from 'express';
 import Equipment from '../models/Equipment.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
+import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -187,7 +188,7 @@ router.put('/:code', authMiddleware, requireHcth, validateBody(updateEquipmentSc
           status: { $in: ['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt'] },
           items: {
             $elemMatch: {
-              status: { $ne: 'Đã thực hiện' },
+              status: { $nin: CLOSED_MAINTENANCE_ITEMS },
               ...equipmentReferenceFilter(current),
             },
           },

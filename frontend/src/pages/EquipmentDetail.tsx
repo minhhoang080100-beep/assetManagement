@@ -9,6 +9,7 @@ import QRPrintTemplate from '../components/templates/QRPrintTemplate';
 import QueryErrorState from '../components/QueryErrorState';
 import type { Equipment, Repair } from '../lib/types';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 
 export default function EquipmentDetail() {
   const { id } = useParams<{ id: string }>();
@@ -92,6 +93,7 @@ export default function EquipmentDetail() {
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
+            <EquipmentFormPrintAction key={equipment.code} kind="card" equipment={equipment} repairs={allRepairs} />
             <NavLink to="/maintenance-plan" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Mở quy trình kế hoạch và nghiệm thu bảo dưỡng">
                <ClipboardList className="mr-2 h-4 w-4" /> Quy trình Bảo dưỡng
             </NavLink>

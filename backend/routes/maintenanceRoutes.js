@@ -16,8 +16,9 @@ import { isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
-import { isWithinCompletionSla, parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
+import { assertBusinessDayOrder, isWithinCompletionSla, parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
 import { requiresLateMaintenanceReason } from '../helpers/maintenanceTimeline.js';
+import { CLOSED_MAINTENANCE_ITEMS, MAINTENANCE_CLOSED_WITH_REPAIR, MAINTENANCE_REPAIR_HANDOFF } from '../helpers/maintenanceStatus.js';
 import { concurrentWriteMessage, snapshotVersionFilter } from '../helpers/optimisticWrite.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import {
@@ -87,7 +88,7 @@ async function assertNoCompetingMaintenanceWorkflow(plan, item, session) {
     status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
     items: {
       $elemMatch: {
-        status: { $ne: 'Đã thực hiện' },
+        status: { $nin: CLOSED_MAINTENANCE_ITEMS },
         ...equipmentReferenceFilter({ _id: item.equipmentId, code: item.equipmentCode }),
       },
     },
@@ -100,7 +101,7 @@ async function validateMaintenanceItems(plan, session, { claim = false } = {}) {
     if (!item.equipmentId) {
       throw Object.assign(new Error('Dòng kế hoạch cũ chưa liên kết tài sản; cần điều chỉnh trước khi trình/duyệt.'), { statusCode: 409 });
     }
-    if (item.status === 'Đã thực hiện') continue;
+    if (CLOSED_MAINTENANCE_ITEMS.includes(item.status)) continue;
     await assertNoCompetingMaintenanceWorkflow(plan, item, session);
     const owner = maintenanceReservationOwner(plan, item);
     const equipment = claim
@@ -428,13 +429,13 @@ router.post('/:id/notice', authMiddleware, requireHcth, validateBody(maintenance
     if (plan.status !== 'TGĐ phê duyệt') {
       return res.status(400).json({ message: 'Chỉ được thông báo sau khi kế hoạch được phê duyệt.' });
     }
-    const noticeDate = new Date(req.body.noticeDate);
-    if (noticeDate.getTime() > Date.now()) {
-      return res.status(400).json({ message: 'Ngày thông báo không được ở tương lai.' });
+    if (plan.items.some((item) => CLOSED_MAINTENANCE_ITEMS.includes(item.status))) {
+      return res.status(409).json({ message: 'Đã ghi kết quả bảo dưỡng, không thể thay thông báo của kế hoạch.' });
     }
-    const earliestSchedule = Math.min(...plan.items.map((item) => new Date(item.scheduledDate).getTime()));
-    if (noticeDate.getTime() > earliestSchedule - THREE_DAYS_MS) {
-      return res.status(400).json({ message: 'Phải thông báo cho đơn vị sử dụng trước lịch bảo dưỡng ít nhất 03 ngày.' });
+    const noticeDate = parseNonFutureWorkflowDate(req.body.noticeDate, 'Ngày thông báo');
+    assertBusinessDayOrder(noticeDate, plan.approvedDate ?? plan.createdAt, 'Ngày thông báo không được trước ngày phê duyệt kế hoạch.');
+    for (const item of plan.items) {
+      assertBusinessDayOrder(item.scheduledDate, noticeDate, 'Phải thông báo cho đơn vị sử dụng trước lịch bảo dưỡng ít nhất 03 ngày.', 3);
     }
     await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
       requireHcthUpload: true,
@@ -452,6 +453,7 @@ router.post('/:id/notice', authMiddleware, requireHcth, validateBody(maintenance
           _id: plan._id,
           archivedAt: null,
           status: 'TGĐ phê duyệt',
+          'items.status': { $nin: CLOSED_MAINTENANCE_ITEMS },
           ...snapshotVersionFilter(plan),
         },
         { $set: { notification } },
@@ -478,38 +480,57 @@ router.post('/:id/notice', authMiddleware, requireHcth, validateBody(maintenance
 router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maintenanceItemCompletionSchema), async (req, res, next) => {
   try {
     let result;
-    let repairCreated;
-    let repairCode;
 
     await withTransactionalAudit(async ({ session, audit }) => {
       const plan = await MaintenancePlan.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!plan) throw Object.assign(new Error('Không tìm thấy kế hoạch'), { statusCode: 404 });
-      if (plan.status !== 'TGĐ phê duyệt') {
-        throw Object.assign(new Error('Kế hoạch chưa được phê duyệt hoặc đã hoàn tất.'), { statusCode: 400 });
-      }
-      if (!plan.notification?.noticeDate || !plan.notification?.attachment) {
-        throw Object.assign(new Error('Chưa có bằng chứng thông báo trước 03 ngày.'), { statusCode: 400 });
-      }
       const item = plan.items.id(req.params.itemId);
       if (!item) throw Object.assign(new Error('Không tìm thấy thiết bị trong kế hoạch.'), { statusCode: 404 });
       if (!item.equipmentId) {
         throw Object.assign(new Error('Dòng kế hoạch cũ chưa liên kết tài sản; cần điều chỉnh kế hoạch trước.'), { statusCode: 409 });
       }
-      if (item.status === 'Đã thực hiện') {
+      const { acceptance, inspection } = req.body;
+      const requiresRepair = Boolean(inspection || req.body.requiresRepair);
+      const repairRequestType = req.body.repairRequestType || (inspection ? 'Sửa chữa' : 'Thay thế linh kiện');
+      const itemOutcome = inspection ? MAINTENANCE_REPAIR_HANDOFF : 'Đã thực hiện';
+      const historyUpdatedAt = new Date();
+      const completedDate = parseNonFutureWorkflowDate(req.body.completedDate,
+        inspection ? 'Ngày dừng bảo dưỡng' : 'Ngày hoàn tất bảo dưỡng', historyUpdatedAt);
+      const acceptanceDate = acceptance && parseNonFutureWorkflowDate(acceptance.acceptanceDate,
+        'Ngày nghiệm thu bảo dưỡng', historyUpdatedAt);
+      if (CLOSED_MAINTENANCE_ITEMS.includes(item.status)) {
+        const acceptanceChanged = acceptance && (
+          item.acceptance?.acceptanceDate?.getTime() !== acceptanceDate.getTime()
+          || ['testedBy', 'receiverName', 'technicalCondition', 'testResult', 'acceptanceNote', 'attachment']
+            .some(key => item.acceptance?.[key] !== acceptance[key])
+        );
+        if (item.status !== itemOutcome || Boolean(item.requiresRepair) !== requiresRepair
+          || item.inspection?.testResult !== inspection?.testResult
+          || (item.repairIssue && item.repairIssue !== req.body.repairIssue)
+          || (item.repairRequestType && item.repairRequestType !== repairRequestType)
+          || item.result !== req.body.result || item.performedBy !== req.body.performedBy
+          || item.completedDate?.getTime() !== completedDate.getTime() || (item.note || '') !== (req.body.note || '')
+          || acceptanceChanged
+          || (item.inspection?.testedBy && item.inspection.testedBy !== inspection?.testedBy)) {
+          throw Object.assign(new Error('Hạng mục đã có kết quả xử lý khác. Vui lòng tải lại kế hoạch.'), { statusCode: 409 });
+        }
         result = plan;
         await audit({
           action: 'CẬP NHẬT',
           entity: 'Kế hoạch bảo dưỡng',
           entityId: plan._id.toString(),
           user: req.user.username,
-          details: `Yêu cầu hoàn tất lặp lại cho thiết bị đã nghiệm thu: ${item.equipmentCode}`,
+          details: `Gửi lại kết quả đã ghi nhận: ${item.equipmentCode} (${item.status})`,
         });
         return;
       }
-      if (req.body.acceptance.testResult !== 'Đạt') {
-        throw Object.assign(new Error('Chỉ được hoàn thành khi kiểm tra vận hành đạt yêu cầu.'), { statusCode: 400 });
+      if (plan.status !== 'TGĐ phê duyệt') {
+        throw Object.assign(new Error('Kế hoạch chưa được phê duyệt hoặc đã hoàn tất.'), { statusCode: 400 });
       }
-      await assertOwnedAttachmentPaths(req.user, [req.body.acceptance.attachment], {
+      if (!plan.notification?.noticeDate || !plan.notification?.attachment) {
+        throw Object.assign(new Error('Chưa có bằng chứng thông báo trước 03 ngày.'), { statusCode: 400 });
+      }
+      await assertOwnedAttachmentPaths(req.user, [acceptance?.attachment], {
         session,
         requireHcthUpload: true,
       });
@@ -527,33 +548,27 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
         throw Object.assign(new Error('Thiết bị liên kết không còn hợp lệ hoặc đã đổi đơn vị.'), { statusCode: 409 });
       }
 
-      const historyUpdatedAt = new Date();
-      const completedDate = parseNonFutureWorkflowDate(
-        req.body.completedDate,
-        'Ngày hoàn tất bảo dưỡng',
-        historyUpdatedAt,
-      );
-      const acceptanceDate = parseNonFutureWorkflowDate(
-        req.body.acceptance.acceptanceDate,
-        'Ngày nghiệm thu bảo dưỡng',
-        historyUpdatedAt,
-      );
-      item.status = 'Đã thực hiện';
+      assertBusinessDayOrder(completedDate, plan.approvedDate ?? plan.createdAt, 'Ngày thực hiện không được trước ngày phê duyệt kế hoạch.');
+      assertBusinessDayOrder(completedDate, plan.notification.noticeDate, 'Ngày thực hiện bảo dưỡng phải sau ngày thông báo ít nhất 03 ngày.', 3);
+      if (acceptance) {
+        assertBusinessDayOrder(acceptanceDate, completedDate, 'Ngày nghiệm thu bảo dưỡng không được trước ngày hoàn tất bảo dưỡng.');
+        item.acceptance = { ...acceptance, acceptanceDate };
+      } else {
+        item.inspection = inspection;
+      }
+      item.status = itemOutcome;
       item.result = req.body.result;
       item.performedBy = req.body.performedBy;
       item.completedDate = completedDate;
       item.note = req.body.note;
-      item.acceptance = {
-        ...req.body.acceptance,
-        acceptanceDate,
-      };
-      item.requiresRepair = req.body.requiresRepair;
+      item.requiresRepair = requiresRepair;
       item.historyUpdatedAt = historyUpdatedAt;
       item.historyUpdatedWithinSla = isWithinCompletionSla(completedDate, historyUpdatedAt, TWO_DAYS_MS);
 
-      if (req.body.requiresRepair) {
+      let repairCreated;
+      if (requiresRepair) {
         const year = String(new Date().getFullYear()).slice(-2);
-        repairCode = await generateSequentialCode({
+        const repairCode = await generateSequentialCode({
           key: 'repair',
           prefix: `SC-${year}`,
           model: RepairRequest,
@@ -567,16 +582,19 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
           equipmentName: equipment.name,
           department: equipment.department,
           issue: req.body.repairIssue,
-          requestType: 'Thay thế linh kiện',
+          requestType: repairRequestType,
           requestedDate: new Date(),
           requestedBy: req.user.username,
-          requesterName: req.user.username,
+          requesterName: req.user.fullName || req.user.username,
           originMaintenancePlanId: plan._id,
           originMaintenanceItemId: item._id,
           retentionUntil: addYears(new Date(), 2),
           status: 'Chờ duyệt',
         });
         item.repairRequestId = repairCreated._id;
+        item.repairRequestCode = repairCode;
+        item.repairRequestType = repairRequestType;
+        item.repairIssue = req.body.repairIssue;
       }
       const equipmentUpdate = {
         $push: {
@@ -584,12 +602,16 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
             date: completedDate,
             type: 'Bảo dưỡng',
             sourceId: `maintenance:${plan._id}:${item._id}`,
-            description: `${item.content}. Kết quả: ${item.result}. Nghiệm thu: ${item.acceptance.acceptanceNote}. KH: ${plan.title}`,
+            description: [item.content, item.result, inspection
+              ? `Kiểm tra: ${inspection.testResult}. Dừng bảo dưỡng, chuyển sửa chữa.`
+              : `Nghiệm thu: ${acceptance.acceptanceNote}.`,
+            repairCreated && `Phiếu ${repairCreated.reqCode}`, `KH: ${plan.title}`].filter(Boolean).join(' '),
           },
         },
         ...(repairCreated
           ? {
             $set: {
+              ...(inspection ? { status: 'Kém phẩm chất' } : {}),
               workflowReservation: reservationValue({
                 type: EQUIPMENT_WORKFLOW_TYPES.REPAIR,
                 workflowId: repairCreated._id,
@@ -610,8 +632,9 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
       );
       if (!updatedEquipment) throw workflowConflictError();
       if (repairCreated) await repairCreated.save({ session });
-      if (plan.items.every((candidate) => candidate.status === 'Đã thực hiện')) {
-        plan.status = 'Đã thực hiện';
+      if (plan.items.every((candidate) => CLOSED_MAINTENANCE_ITEMS.includes(candidate.status))) {
+        plan.status = plan.items.some((candidate) => candidate.status === MAINTENANCE_REPAIR_HANDOFF)
+          ? MAINTENANCE_CLOSED_WITH_REPAIR : 'Đã thực hiện';
       }
       await plan.save({ session });
       result = plan;
@@ -620,7 +643,7 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
         entity: 'Kế hoạch bảo dưỡng',
         entityId: result._id.toString(),
         user: req.user.username,
-        details: `Hoàn thành nghiệm thu một thiết bị trong kế hoạch: ${result.title}`,
+        details: `${item.status}: ${item.equipmentCode}. Kế hoạch: ${result.title}`,
       });
       if (repairCreated) {
         await audit({
@@ -643,7 +666,7 @@ router.delete('/:id', authMiddleware, requireHcth, async (req, res, next) => {
   try {
     const plan = await MaintenancePlan.findOne({ _id: req.params.id, archivedAt: null });
     if (!plan) return res.status(404).json({ message: 'Không tìm thấy kế hoạch' });
-    if (!['Đang lập', 'Từ chối', 'Đã thực hiện'].includes(plan.status)) {
+    if (!['Đang lập', 'Từ chối', 'Đã thực hiện', MAINTENANCE_CLOSED_WITH_REPAIR].includes(plan.status)) {
       return res.status(400).json({ message: 'Không được lưu trữ kế hoạch đang chờ duyệt hoặc đang thực hiện.' });
     }
     const archived = await withTransactionalAudit(async ({ session, audit }) => {
