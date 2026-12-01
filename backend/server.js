@@ -45,16 +45,6 @@ app.set('trust proxy', runtimeConfig.trustProxy);
 // ==========================================
 // Middleware
 // ==========================================
-if (runtimeConfig.releaseMaintenanceMode) {
-  app.use((req, res, next) => {
-    if ((req.method === 'GET' || req.method === 'HEAD') &&
-        (req.path === '/health/live' || req.path === '/health/ready')) return next();
-    return res.set('Cache-Control', 'no-store').status(503).json({
-      code: 'RELEASE_MAINTENANCE',
-      message: 'Hệ thống đang bảo trì. Vui lòng quay lại sau.',
-    });
-  });
-}
 app.use(cors({
   origin(origin, callback) {
     if (!origin || (!runtimeConfig.production && runtimeConfig.corsOrigins.length === 0)
@@ -78,6 +68,16 @@ app.use((req, res, next) => {
   }
   next();
 });
+if (runtimeConfig.releaseMaintenanceMode) {
+  app.use((req, res, next) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        (req.path === '/health/live' || req.path === '/health/ready')) return next();
+    return res.set('Cache-Control', 'no-store').status(503).json({
+      code: 'RELEASE_MAINTENANCE',
+      message: 'Hệ thống đang bảo trì. Vui lòng quay lại sau.',
+    });
+  });
+}
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', privateApiCache);
 app.use(
