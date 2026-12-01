@@ -114,6 +114,11 @@ export function buildRuntimeConfig(env = process.env) {
   const autoCreate = parseBoolean(env.MONGOOSE_AUTO_CREATE, !production, 'MONGOOSE_AUTO_CREATE');
   const hcthLegacyCompat = parseBoolean(env.HCTH_LEGACY_ADMIN_COMPAT, false, 'HCTH_LEGACY_ADMIN_COMPAT');
   const deputyLegacyCompat = parseBoolean(env.DEPUTY_APPROVAL_LEGACY_COMPAT, false, 'DEPUTY_APPROVAL_LEGACY_COMPAT');
+  const releaseMaintenanceMode = parseBoolean(env.RELEASE_MAINTENANCE_MODE, false, 'RELEASE_MAINTENANCE_MODE');
+  const releaseAdminPilot = parseBoolean(env.RELEASE_ADMIN_PILOT, false, 'RELEASE_ADMIN_PILOT');
+  if (releaseAdminPilot && !releaseMaintenanceMode) {
+    throw new Error('RELEASE_ADMIN_PILOT yêu cầu RELEASE_MAINTENANCE_MODE=true.');
+  }
   const backendInstanceCount = parsePositiveInteger(
     env.BACKEND_INSTANCE_COUNT,
     1,
@@ -185,7 +190,8 @@ export function buildRuntimeConfig(env = process.env) {
     uploadStorage,
     auditStorage,
     auditSpoolDir,
-    releaseMaintenanceMode: parseBoolean(env.RELEASE_MAINTENANCE_MODE, false, 'RELEASE_MAINTENANCE_MODE'),
+    releaseMaintenanceMode,
+    releaseAdminPilot,
     trustProxy: parseTrustProxy(env.TRUST_PROXY, production),
     autoIndex,
     autoCreate,

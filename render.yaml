@@ -18,6 +18,8 @@ services:
         value: production
       - key: RELEASE_MAINTENANCE_MODE
         value: "true"
+      - key: RELEASE_ADMIN_PILOT
+        value: "true"
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET

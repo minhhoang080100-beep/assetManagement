@@ -82,6 +82,16 @@ truy cập, đổi giá trị thành `false` trong nguồn cấu hình thực t�
 hoặc Environment của dịch vụ), rồi triển khai lại. Xác nhận
 `/health/ready` trả 200 và đăng nhập đúng vai trò trước khi thông báo mở sử dụng.
 
+Để quản trị viên kiểm thử ngay trên trang chính thức trong thời gian bảo trì,
+đặt đồng thời `RELEASE_MAINTENANCE_MODE=true` và `RELEASE_ADMIN_PILOT=true`.
+Trang sẽ hiện biểu mẫu đăng nhập. Chỉ tài khoản đang hoạt động `system_admin`
+với vai trò `ADMIN` được đăng nhập, đổi mật khẩu tạm và sử dụng các chức năng
+thuộc quyền của mình. Các thao tác lưu sẽ ghi vào cơ sở dữ liệu mà dịch vụ đang dùng.
+Sau khi triển khai, kiểm tra `/health/ready` trả `adminPilot: true`, rồi mở
+trang Vercel để kiểm tra biểu mẫu. Để trở lại bảo trì toàn bộ, đặt
+`RELEASE_ADMIN_PILOT=false`, giữ `RELEASE_MAINTENANCE_MODE=true` và triển khai lại.
+Khi mở cho mọi người dùng, đặt cả hai cờ thành `false` trong cùng lần triển khai.
+
 Nếu dùng ổ bền vững cho cả chứng từ và nhật ký, đặt các biến sau.
 
 ```text

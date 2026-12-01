@@ -23,6 +23,15 @@ test('release maintenance mode is opt-in and rejects invalid values', () => {
   assert.throws(() => buildRuntimeConfig({ ...productionEnv, RELEASE_MAINTENANCE_MODE: 'unknown' }), /RELEASE_MAINTENANCE_MODE/);
 });
 
+test('the admin pilot must be explicitly enabled within maintenance', () => {
+  assert.equal(buildRuntimeConfig(productionEnv).releaseAdminPilot, false);
+  const maintenance = { ...productionEnv, RELEASE_MAINTENANCE_MODE: 'true' };
+  assert.equal(buildRuntimeConfig(maintenance).releaseAdminPilot, false);
+  assert.equal(buildRuntimeConfig({ ...maintenance, RELEASE_ADMIN_PILOT: 'true' }).releaseAdminPilot, true);
+  assert.throws(() => buildRuntimeConfig({ ...productionEnv, RELEASE_ADMIN_PILOT: 'true' }), /RELEASE_/);
+  assert.throws(() => buildRuntimeConfig({ ...maintenance, RELEASE_ADMIN_PILOT: 'unknown' }), /RELEASE_ADMIN_PILOT/);
+});
+
 test('production config is fail-closed for secrets, CORS and durable uploads', () => {
   for (const key of ['MONGODB_URI', 'JWT_SECRET', 'CORS_ORIGIN', 'UPLOAD_STORAGE', 'UPLOAD_DIR', 'AUDIT_SPOOL_DIR']) {
     const env = { ...productionEnv };

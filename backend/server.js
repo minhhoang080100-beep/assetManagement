@@ -35,10 +35,14 @@ import {
 } from './helpers/transactionalAudit.js';
 
 const runtimeConfig = buildRuntimeConfig(process.env);
-const maintenanceStatus = runtimeConfig.releaseMaintenanceMode ? { maintenance: true } : {};
+const fullMaintenance = runtimeConfig.releaseMaintenanceMode && !runtimeConfig.releaseAdminPilot;
+const maintenanceStatus = runtimeConfig.releaseAdminPilot
+  ? { adminPilot: true }
+  : (fullMaintenance ? { maintenance: true } : {});
 let auditOutboxTimer;
 
 const app = express();
+app.locals.releaseAdminPilot = runtimeConfig.releaseAdminPilot;
 app.disable('x-powered-by');
 app.set('trust proxy', runtimeConfig.trustProxy);
 
@@ -68,7 +72,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-if (runtimeConfig.releaseMaintenanceMode) {
+if (fullMaintenance) {
   app.use((req, res, next) => {
     if ((req.method === 'GET' || req.method === 'HEAD') &&
         (req.path === '/health/live' || req.path === '/health/ready')) return next();

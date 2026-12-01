@@ -1,6 +1,13 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { getAttachmentAccessToken } from '../helpers/attachmentSession.js';
+import { RELEASE_SYSTEM_ADMIN_USERNAME } from '../helpers/releaseAccounts.js';
+
+export function canAccessReleasePilot(req, user) {
+  return !req.app?.locals?.releaseAdminPilot || (
+    user?.username === RELEASE_SYSTEM_ADMIN_USERNAME && user.role === 'ADMIN' && user.isActive === true
+  );
+}
 
 export function normalizePasswordVersion(user) {
   const version = Number(user?.passwordVersion ?? 0);
@@ -20,6 +27,9 @@ const authenticateToken = async (token, req, res, next, { allowPasswordChangeReq
       .lean();
     if (!currentUser || currentUser.isActive === false) {
       return res.status(401).json({ message: 'Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.' });
+    }
+    if (!canAccessReleasePilot(req, currentUser)) {
+      return res.status(401).json({ message: 'Tài khoản chưa được mở quyền kiểm thử.' });
     }
     if (!hasCurrentPasswordVersion(decoded, currentUser)) {
       return res.status(401).json({

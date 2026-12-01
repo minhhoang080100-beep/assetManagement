@@ -2,7 +2,7 @@ import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import User from '../models/User.js';
-import { authMiddleware, normalizePasswordVersion, passwordChangeAuthMiddleware } from '../middleware/auth.js';
+import { authMiddleware, canAccessReleasePilot, normalizePasswordVersion, passwordChangeAuthMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { loginRateLimit } from '../middleware/rateLimit.js';
 import { changePasswordSchema, loginSchema } from '../helpers/schemas.js';
@@ -43,7 +43,7 @@ router.post('/login', loginRateLimit, validateBody(loginSchema), async (req, res
     const { username, password } = req.body;
     const user = await User.findOne({ username: username.toLowerCase() });
     const isMatch = await bcrypt.compare(password, user?.password || INVALID_LOGIN_PASSWORD_HASH);
-    if (!user || user.isActive === false || !isMatch) {
+    if (!user || user.isActive === false || !isMatch || !canAccessReleasePilot(req, user)) {
       return rejectInvalidLogin(res);
     }
 
