@@ -17,9 +17,9 @@ services:
       - key: NODE_ENV
         value: production
       - key: RELEASE_MAINTENANCE_MODE
-        value: "true"
+        value: "false"
       - key: RELEASE_ADMIN_PILOT
-        value: "true"
+        value: "false"
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET
