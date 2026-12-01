@@ -17,6 +17,12 @@ const productionEnv = {
   AUDIT_SPOOL_DIR: durableAuditSpoolDir,
 };
 
+test('release maintenance mode is opt-in and rejects invalid values', () => {
+  assert.equal(buildRuntimeConfig(productionEnv).releaseMaintenanceMode, false);
+  assert.equal(buildRuntimeConfig({ ...productionEnv, RELEASE_MAINTENANCE_MODE: 'true' }).releaseMaintenanceMode, true);
+  assert.throws(() => buildRuntimeConfig({ ...productionEnv, RELEASE_MAINTENANCE_MODE: 'unknown' }), /RELEASE_MAINTENANCE_MODE/);
+});
+
 test('production config is fail-closed for secrets, CORS and durable uploads', () => {
   for (const key of ['MONGODB_URI', 'JWT_SECRET', 'CORS_ORIGIN', 'UPLOAD_STORAGE', 'UPLOAD_DIR', 'AUDIT_SPOOL_DIR']) {
     const env = { ...productionEnv };

@@ -71,6 +71,15 @@ các thao tác ghi, chờ backend cũ đồng bộ hết sự kiện trên ổ v
 trạng thái ngủ. Lần truy cập kế tiếp có thể mất khoảng một phút để khởi động.
 [Giới hạn của Render Free](https://render.com/docs/free)
 
+Bản ứng viên dùng `RELEASE_MAINTENANCE_MODE=true`. Chỉ `GET` và `HEAD` tới
+`/health/live` và `/health/ready` được mở. `/health/ready` vẫn kiểm tra
+MongoDB và nhật ký thực tế, đồng thời trả `maintenance: true`. Các yêu cầu
+đăng nhập, xem chứng từ và nghiệp vụ đều nhận HTTP 503. Giữ cờ này trong
+lần triển khai đầu. Khi đã xác nhận tài khoản, phân quyền và điều kiện mở
+truy cập, đổi giá trị thành `false` trong nguồn cấu hình thực tế (Blueprint
+hoặc Environment của dịch vụ), rồi triển khai lại. Xác nhận
+`/health/ready` trả 200 và đăng nhập đúng vai trò trước khi chuyển frontend.
+
 Nếu dùng ổ bền vững cho cả chứng từ và nhật ký, đặt các biến sau.
 
 ```text

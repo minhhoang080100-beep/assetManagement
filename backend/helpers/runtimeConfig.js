@@ -185,6 +185,7 @@ export function buildRuntimeConfig(env = process.env) {
     uploadStorage,
     auditStorage,
     auditSpoolDir,
+    releaseMaintenanceMode: parseBoolean(env.RELEASE_MAINTENANCE_MODE, false, 'RELEASE_MAINTENANCE_MODE'),
     trustProxy: parseTrustProxy(env.TRUST_PROXY, production),
     autoIndex,
     autoCreate,

@@ -35,6 +35,7 @@ import {
 } from './helpers/transactionalAudit.js';
 
 const runtimeConfig = buildRuntimeConfig(process.env);
+const maintenanceStatus = runtimeConfig.releaseMaintenanceMode ? { maintenance: true } : {};
 let auditOutboxTimer;
 
 const app = express();
@@ -44,6 +45,16 @@ app.set('trust proxy', runtimeConfig.trustProxy);
 // ==========================================
 // Middleware
 // ==========================================
+if (runtimeConfig.releaseMaintenanceMode) {
+  app.use((req, res, next) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        (req.path === '/health/live' || req.path === '/health/ready')) return next();
+    return res.set('Cache-Control', 'no-store').status(503).json({
+      code: 'RELEASE_MAINTENANCE',
+      message: 'Hệ thống đang bảo trì. Vui lòng quay lại sau.',
+    });
+  });
+}
 app.use(cors({
   origin(origin, callback) {
     if (!origin || (!runtimeConfig.production && runtimeConfig.corsOrigins.length === 0)
@@ -86,7 +97,7 @@ app.get('/health/live', (req, res) => {
 
 app.get('/health/ready', async (req, res) => {
   if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
-    return res.status(503).json({ status: 'not-ready', database: 'disconnected' });
+    return res.status(503).json({ status: 'not-ready', database: 'disconnected', ...maintenanceStatus });
   }
   try {
     await mongoose.connection.db.admin().command({ ping: 1 }, { maxTimeMS: 1500 });
@@ -100,11 +111,12 @@ app.get('/health/ready', async (req, res) => {
         audit: auditState.audit.initialized ? 'degraded' : 'not-initialized',
         pendingAuditEvents: auditState.audit.pendingCount,
         pendingAuditOutbox: auditState.pendingOutbox,
+        ...maintenanceStatus,
       });
     }
-    return res.json({ status: 'ready', database: 'connected', audit: 'ready' });
+    return res.json({ status: 'ready', database: 'connected', audit: 'ready', ...maintenanceStatus });
   } catch {
-    return res.status(503).json({ status: 'not-ready', database: 'unavailable' });
+    return res.status(503).json({ status: 'not-ready', database: 'unavailable', ...maintenanceStatus });
   }
 });
 
