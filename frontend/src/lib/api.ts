@@ -16,7 +16,7 @@ if (import.meta.env.PROD && !configuredBaseUrl) {
 if (configuredBaseUrl && !/^https?:\/\//i.test(configuredBaseUrl)) {
   throw new Error('VITE_API_URL phải là URL http hoặc https hợp lệ.');
 }
-const BASE_URL = configuredBaseUrl || 'http://localhost:5000';
+const BASE_URL = import.meta.env.DEV ? '' : configuredBaseUrl;
 
 export class ApiError extends Error {
   status: number;
@@ -28,6 +28,10 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+export function isReleaseMaintenance(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.code === 'RELEASE_MAINTENANCE';
 }
 
 function getHeaders(hasBody: boolean = false): HeadersInit {
@@ -65,6 +69,17 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 }
 
 const api = {
+  checkLoginAvailability: async (): Promise<void> => {
+    const res = await fetch(`${BASE_URL}/health/ready`, { cache: 'no-store' });
+    const health = await res.json().catch(() => ({}));
+    if (health.maintenance === true) {
+      throw new ApiError('Hệ thống đang bảo trì. Vui lòng quay lại sau.', 503, 'RELEASE_MAINTENANCE');
+    }
+    if (!res.ok || health.status !== 'ready') {
+      throw new ApiError('Máy chủ chưa sẵn sàng. Vui lòng thử lại sau.', res.status);
+    }
+  },
+
   get: <T = unknown>(endpoint: string) =>
     request<T>(endpoint, {
       method: 'GET',
@@ -128,7 +143,7 @@ const api = {
     const data = await res.json();
     assertPageSession();
     if (!res.ok) {
-      throw new Error(data.message || 'Đăng nhập thất bại');
+      throw new ApiError(data.message || 'Đăng nhập thất bại', res.status, data.code);
     }
     return data;
   },
@@ -152,7 +167,7 @@ const api = {
     const data = await res.json().catch(() => ({ message: 'Không thể đổi mật khẩu.' }));
     assertPageSession();
     if (!res.ok) {
-      throw new Error(data.message || `HTTP ${res.status}`);
+      throw new ApiError(data.message || `HTTP ${res.status}`, res.status, data.code);
     }
     return data;
   },
@@ -180,7 +195,8 @@ const api = {
     });
     if (!res.ok) {
       handleUnauthorized(res);
-      throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      throw new ApiError(data.message || `HTTP ${res.status}`, res.status, data.code);
     }
   },
 

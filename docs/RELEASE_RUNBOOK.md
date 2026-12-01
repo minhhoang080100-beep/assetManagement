@@ -73,12 +73,14 @@ trạng thái ngủ. Lần truy cập kế tiếp có thể mất khoảng một
 
 Bản ứng viên dùng `RELEASE_MAINTENANCE_MODE=true`. Chỉ `GET` và `HEAD` tới
 `/health/live` và `/health/ready` được mở. `/health/ready` vẫn kiểm tra
-MongoDB và nhật ký thực tế, đồng thời trả `maintenance: true`. Các yêu cầu
-đăng nhập, xem chứng từ và nghiệp vụ đều nhận HTTP 503. Giữ cờ này trong
-lần triển khai đầu. Khi đã xác nhận tài khoản, phân quyền và điều kiện mở
+MongoDB và nhật ký thực tế, đồng thời trả `maintenance: true`. Frontend hiển thị
+thông báo bảo trì trước khi hỏi mật khẩu. Trình duyệt từ origin được phép nhận
+phản hồi CORS cho `OPTIONS`; đăng nhập, xem chứng từ và nghiệp vụ đều nhận HTTP 503. Giữ cờ này trong
+lần triển khai đầu. Có thể trỏ frontend tới backend ứng viên ở bước này và
+kiểm tra thông báo bảo trì trên trang người dùng. Khi đã xác nhận tài khoản, phân quyền và điều kiện mở
 truy cập, đổi giá trị thành `false` trong nguồn cấu hình thực tế (Blueprint
 hoặc Environment của dịch vụ), rồi triển khai lại. Xác nhận
-`/health/ready` trả 200 và đăng nhập đúng vai trò trước khi chuyển frontend.
+`/health/ready` trả 200 và đăng nhập đúng vai trò trước khi thông báo mở sử dụng.
 
 Nếu dùng ổ bền vững cho cả chứng từ và nhật ký, đặt các biến sau.
 

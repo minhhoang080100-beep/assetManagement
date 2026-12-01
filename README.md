@@ -32,6 +32,11 @@ cp .env.example .env
 npm run dev
 ```
 
+Khi chạy `npm run dev`, Vite chuyển tiếp các yêu cầu API, chứng từ và kiểm tra
+trạng thái đến `VITE_API_URL` trong `frontend/.env`. Có thể đặt biến này thành
+địa chỉ backend Render để kiểm tra từ máy. Khi build production, giao diện gọi
+trực tiếp địa chỉ HTTPS đã cấu hình cho bản build đó.
+
 ## Biến môi trường backend
 
 Tạo `backend/.env` từ `backend/.env.example` và cấu hình:

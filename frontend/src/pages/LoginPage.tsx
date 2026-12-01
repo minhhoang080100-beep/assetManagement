@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Ship, LogIn, Eye, EyeOff } from 'lucide-react';
-import api from '../lib/api';
+import api, { isReleaseMaintenance } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
 
 interface LoginPageProps {
   onLogin: (token: string) => void;
+  onMaintenance: (error: unknown) => void;
 }
 
-export default function LoginPage({ onLogin }: LoginPageProps) {
+export default function LoginPage({ onLogin, onMaintenance }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -34,6 +35,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
       }
       onLogin(data.token);
     } catch (err: unknown) {
+      if (isReleaseMaintenance(err)) { onMaintenance(err); return; }
       setError(getErrorMessage(err, 'Không thể kết nối tới máy chủ. Vui lòng thử lại.'));
       setLoading(false);
     }
@@ -66,6 +68,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
       setConfirmPassword('');
       setSuccess('Đã đổi mật khẩu. Vui lòng đăng nhập lại bằng mật khẩu mới.');
     } catch (err: unknown) {
+      if (isReleaseMaintenance(err)) { onMaintenance(err); return; }
       setError(getErrorMessage(err, 'Không thể đổi mật khẩu. Vui lòng thử lại.'));
     } finally {
       setLoading(false);

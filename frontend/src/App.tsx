@@ -4,7 +4,7 @@ import { Toaster } from 'react-hot-toast';
 import Layout from './components/Layout';
 import LoginPage from './pages/LoginPage';
 import type { AuthUser } from './lib/types';
-import api from './lib/api';
+import api, { isReleaseMaintenance } from './lib/api';
 import { pageToken, replaceSession, sessionChanged } from './lib/pageSession';
 import { getErrorMessage } from './lib/errors';
 
@@ -30,12 +30,12 @@ const queryClient = new QueryClient({
   },
 });
 
-function PageFallback() {
+function PageFallback({ message = 'Đang tải chức năng...' }: { message?: string }) {
   return (
     <div className="flex min-h-64 items-center justify-center" role="status" aria-live="polite">
       <div className="text-center text-sm text-muted-foreground">
         <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-        Đang tải chức năng...
+        {message}
       </div>
     </div>
   );
@@ -45,10 +45,21 @@ function identityFingerprint(user: AuthUser | null): string {
   return user ? JSON.stringify([user.username, user.role, user.department, user.approvalDelegation]) : '';
 }
 
+function describeAccessError(error: unknown) {
+  if (isReleaseMaintenance(error)) {
+    return { title: 'Hệ thống đang bảo trì', message: 'Vui lòng quay lại sau để tiếp tục sử dụng phần mềm.', maintenance: true };
+  }
+  const title = pageToken ? 'Chưa thể xác minh phiên đăng nhập' : 'Chưa thể kết nối để đăng nhập';
+  const message = error instanceof TypeError
+    ? 'Vui lòng kiểm tra kết nối mạng và thử lại.'
+    : getErrorMessage(error, 'Máy chủ chưa sẵn sàng. Vui lòng thử lại sau.');
+  return { title, message, maintenance: false };
+}
+
 function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [isRestoringSession, setIsRestoringSession] = useState(Boolean(pageToken));
-  const [sessionError, setSessionError] = useState('');
+  const [isRestoringSession, setIsRestoringSession] = useState(true);
+  const [sessionError, setSessionError] = useState<ReturnType<typeof describeAccessError> | null>(null);
   const [sessionCheckVersion, setSessionCheckVersion] = useState(0);
   const identityFingerprintRef = useRef(identityFingerprint(user));
 
@@ -69,9 +80,8 @@ function App() {
 
   // Authorize the initial route against the current database identity.
   useEffect(() => {
-    if (!pageToken) return;
     let cancelled = false;
-    void api.get<AuthUser>('/api/auth/me')
+    const check = pageToken ? api.get<AuthUser>('/api/auth/me')
       .then(async (currentUser) => {
         if (cancelled || sessionChanged()) return;
         const currentFingerprint = identityFingerprint(currentUser);
@@ -79,10 +89,11 @@ function App() {
         identityFingerprintRef.current = currentFingerprint;
         setUser(currentUser);
         await api.refreshAttachmentSession();
-      })
+      }) : api.checkLoginAvailability();
+    void check
       .catch((error: unknown) => {
         if (cancelled || sessionChanged()) return;
-        setSessionError(getErrorMessage(error, 'Không thể xác minh phiên đăng nhập hiện tại.'));
+        setSessionError(describeAccessError(error));
       })
       .finally(() => {
         if (!cancelled && !sessionChanged()) setIsRestoringSession(false);
@@ -92,7 +103,7 @@ function App() {
 
   const activeUsername = user?.username;
   useEffect(() => {
-    if (!activeUsername || isRestoringSession) return undefined;
+    if (!activeUsername || isRestoringSession || sessionError) return undefined;
     let latestRequest = 0;
     const refreshIdentity = () => {
       const requestId = ++latestRequest;
@@ -104,7 +115,11 @@ function App() {
           identityFingerprintRef.current = currentFingerprint;
           setUser(currentUser);
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          if (requestId === latestRequest && !sessionChanged() && isReleaseMaintenance(error)) {
+            setSessionError(describeAccessError(error));
+          }
+        });
     };
     const timer = window.setInterval(refreshIdentity, 30_000);
     window.addEventListener('focus', refreshIdentity);
@@ -113,7 +128,7 @@ function App() {
       window.clearInterval(timer);
       window.removeEventListener('focus', refreshIdentity);
     };
-  }, [activeUsername, isRestoringSession]);
+  }, [activeUsername, isRestoringSession, sessionError]);
 
   const handleLogout = () => {
     if (sessionChanged()) {
@@ -124,21 +139,21 @@ function App() {
     replaceSession(null);
   };
 
-  if (isRestoringSession) return <PageFallback />;
+  if (isRestoringSession) return <PageFallback message="Đang kết nối máy chủ..." />;
 
-  if (sessionError && pageToken) {
+  if (sessionError) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
         <div role="alert" className="w-full max-w-md rounded-xl border border-amber-200 bg-white p-6 text-center shadow-sm">
-          <h1 className="text-lg font-semibold text-slate-900">Chưa thể xác minh phiên đăng nhập</h1>
-          <p className="mt-2 text-sm text-slate-600">{sessionError}</p>
+          <h1 className="text-lg font-semibold text-slate-900">{sessionError.title}</h1>
+          <p className="mt-2 text-sm text-slate-600">{sessionError.message}</p>
           <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
-            <button type="button" onClick={() => { setSessionError(''); setIsRestoringSession(true); setSessionCheckVersion((value) => value + 1); }} className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
-              Thử lại
+            <button type="button" onClick={() => { setSessionError(null); setIsRestoringSession(true); setSessionCheckVersion((value) => value + 1); }} className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+              {sessionError.maintenance ? 'Kiểm tra lại' : 'Thử lại'}
             </button>
-            <button type="button" onClick={handleLogout} className="min-h-11 rounded-md border px-4 py-2 text-sm font-medium">
+            {pageToken && !sessionError.maintenance && <button type="button" onClick={handleLogout} className="min-h-11 rounded-md border px-4 py-2 text-sm font-medium">
               Đăng xuất
-            </button>
+            </button>}
           </div>
         </div>
       </div>
@@ -150,7 +165,7 @@ function App() {
     return (
       <BrowserRouter>
         <Routes>
-          <Route path="*" element={<LoginPage onLogin={replaceSession} />} />
+          <Route path="*" element={<LoginPage onLogin={replaceSession} onMaintenance={(error) => setSessionError(describeAccessError(error))} />} />
         </Routes>
       </BrowserRouter>
     );

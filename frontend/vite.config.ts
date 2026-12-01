@@ -23,6 +23,25 @@ export default defineConfig(({ command, mode }) => {
 
   return {
     plugins: [react()],
+    server: {
+      proxy: {
+        '^/(api|uploads|health)(/|$)': {
+          target: env.VITE_API_URL || 'http://localhost:5000',
+          changeOrigin: true,
+          configure(proxy) {
+            proxy.on('proxyReq', (outgoing, incoming) => {
+              // A same-origin dev request reaches the backend through this proxy.
+              // Keep external browser origins intact so the backend still checks them.
+              const origin = incoming.headers.origin;
+              const host = incoming.headers.host;
+              if (origin === `http://${host}` || origin === `https://${host}`) {
+                outgoing.removeHeader('origin');
+              }
+            });
+          },
+        },
+      },
+    },
     build: {
       // Never package stale chunks from a previous local release.
       emptyOutDir: true,
