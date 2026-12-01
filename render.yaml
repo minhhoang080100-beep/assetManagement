@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: cang-nghe-tinh-qlts-api
+    runtime: node
+    repo: https://github.com/minhhoang080100-beep/assetManagement
+    branch: main
+    rootDir: backend
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health/ready
+    disk:
+      name: audit-spool
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24.x"
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: https://asset-management-mu-drab.vercel.app
+      - key: TRUST_PROXY
+        value: "1"
+      - key: UPLOAD_STORAGE
+        value: gridfs
+      - key: AUDIT_SPOOL_DIR
+        value: /var/data/audit-spool
+      - key: BACKEND_INSTANCE_COUNT
+        value: "1"
+      - key: MONGOOSE_AUTO_INDEX
+        value: "false"
+      - key: MONGOOSE_AUTO_CREATE
+        value: "false"
+      - key: HCTH_LEGACY_ADMIN_COMPAT
+        value: "false"
+      - key: DEPUTY_APPROVAL_LEGACY_COMPAT
+        value: "false"
