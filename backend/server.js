@@ -166,7 +166,7 @@ export const startServer = async ({ host = '0.0.0.0' } = {}) => {
       serverSelectionTimeoutMS: 10000,
     });
     assertProductionTransactionSupport(runtimeConfig.production, mongoose.connection);
-    await initializeAuditReliability({ spoolDir: runtimeConfig.auditSpoolDir });
+    await initializeAuditReliability({ storage: runtimeConfig.auditStorage, spoolDir: runtimeConfig.auditSpoolDir });
     try {
       await assertTransactionalAuditOutboxCollection(mongoose.connection.db);
     } catch (error) {

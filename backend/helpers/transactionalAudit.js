@@ -107,9 +107,8 @@ export function publishTransactionalAudit(
     }
     const event = serializeOutbox(document);
 
-    // recordPrepared first creates/fsyncs the spool file, then upserts AuditLog.
-    // Only after one of those durable copies exists may the transactional outbox
-    // row be removed.
+    // MongoDB mode requires an acknowledged AuditLog write; spool mode can also
+    // acknowledge the durable queued file. On error the outbox row remains.
     const result = await recordPrepared(event);
     await outboxModel.deleteOne({ _id: event.eventId });
     return Object.freeze({ published: true, missing: false, eventId: event.eventId, ...result });
@@ -198,7 +197,7 @@ export async function reconcileTransactionalAuditReadiness({
 /**
  * `work` receives `{ session, audit }` and must enqueue at least one audit
  * event. Business writes and outbox rows commit in the same transaction. After
- * commit, each row is converted to the existing fsync-backed spool/AuditLog.
+ * commit, each row is published with the configured audit storage strategy.
  */
 export async function withTransactionalAudit(
   work,

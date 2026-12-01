@@ -13,7 +13,7 @@
 - Frontend URL:
 - Backend build/start/health-check config:
 - Frontend build/publish config:
-- Persistent disk mount (không ghi secret):
+- Chế độ lưu nhật ký (`mongodb` hoặc `spool`) và đường dẫn ổ bền vững nếu có:
 - Thời gian bắt đầu/kết thúc:
 - Người thực hiện:
 - Người kiểm tra chéo:
@@ -39,9 +39,9 @@
 - [ ] `JWT_SECRET` đã xoay; không ghi giá trị vào biên bản.
 - [ ] Runtime không còn URI/marker migration hoặc biến seed.
 - [ ] Backend chạy một instance; health check dùng `/health/ready`.
-- [ ] Mount path persistent disk thực tế và dung lượng đã đối chiếu:
+- [ ] Nếu dùng persistent disk, đã đối chiếu đường dẫn và dung lượng thực tế.
 - [ ] GridFS hoặc persistent disk đã xác minh sau restart.
-- [ ] Audit spool nằm trên ổ bền vững, tách khỏi kho upload và có ACL phù hợp.
+- [ ] Đã xác minh sự kiện trong `auditoutboxes` được đồng bộ sang `auditlogs`. Nếu dùng `spool`, đã kiểm tra ổ bền vững, thư mục riêng và quyền truy cập.
 
 ## Xác minh trước khi mở hệ thống
 

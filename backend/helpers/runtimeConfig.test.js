@@ -52,6 +52,18 @@ test('production GridFS storage does not require a local upload directory', () =
   assert.equal(config.uploadStorage, 'gridfs');
 });
 
+test('MongoDB audit storage can run on a diskless instance while preserving disk-upload checks', () => {
+  const env = { ...productionEnv, AUDIT_STORAGE: 'mongodb', UPLOAD_STORAGE: 'gridfs' };
+  delete env.UPLOAD_DIR;
+  delete env.AUDIT_SPOOL_DIR;
+  const config = buildRuntimeConfig(env);
+  assert.equal(config.auditStorage, 'mongodb');
+  assert.equal(config.auditSpoolDir, '');
+  assert.throws(() => buildRuntimeConfig({ ...env, AUDIT_STORAGE: 'unknown' }), /AUDIT_STORAGE/);
+  assert.throws(() => buildRuntimeConfig({ ...env, UPLOAD_STORAGE: 'disk' }), /UPLOAD_DIR/);
+  assert.throws(() => buildRuntimeConfig({ ...env, UPLOAD_STORAGE: 'disk', UPLOAD_DIR: './uploads' }), /tuyệt đối/);
+});
+
 test('production durable paths are absolute, non-root and separated', () => {
   assert.throws(
     () => buildRuntimeConfig({ ...productionEnv, AUDIT_SPOOL_DIR: './.runtime/audit-spool' }),
@@ -95,6 +107,7 @@ test('production disables automatic collection and index creation by default', (
   assert.equal(config.autoCreate, false);
   assert.equal(config.backendInstanceCount, 1);
   assert.equal(config.auditSpoolDir, durableAuditSpoolDir);
+  assert.equal(config.auditStorage, 'spool');
   assert.equal(config.trustProxy, 1);
   assert.deepEqual(config.corsOrigins, ['https://assets.example.vn']);
 });

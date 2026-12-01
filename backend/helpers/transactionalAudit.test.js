@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { AuditReliabilityManager } from './auditReliability.js';
 import {
   assertTransactionalAuditOutboxCollection,
   buildTransactionalAuditEvent,
@@ -187,6 +188,38 @@ test('publication failure leaves committed outbox for retry drain', async () => 
   } finally {
     console.error = originalConsoleError;
   }
+});
+
+test('MongoDB publisher retains the outbox across write and acknowledgement failures until recovery', async () => {
+  const outboxModel = fakeOutboxModel();
+  const logs = new Map();
+  let failure = 'unavailable';
+  const persistEvent = async (event) => {
+    if (failure === 'unavailable') throw new Error('database unavailable');
+    if (!logs.has(event.eventId)) logs.set(event.eventId, event);
+    if (failure === 'lost acknowledgement') throw new Error(failure);
+  };
+  const beforeRestart = new AuditReliabilityManager({ persistEvent });
+  await beforeRestart.initialize({ storage: 'mongodb' });
+  await enqueueTransactionalAudit(activeSession(), input, { outboxModel, idFactory: () => EVENT_ID, clock: () => NOW });
+  const publishOptions = { outboxModel, recordPrepared: (event) => beforeRestart.recordPrepared(event) };
+
+  await assert.rejects(publishTransactionalAudit(EVENT_ID, publishOptions), /unavailable/);
+  assert.equal(outboxModel.rows.size, 1);
+  assert.equal(logs.size, 0);
+  failure = 'lost acknowledgement';
+  await assert.rejects(drainTransactionalAuditOutbox(publishOptions), /lost acknowledgement/);
+  assert.equal(outboxModel.rows.size, 1);
+  assert.equal(logs.size, 1);
+  await beforeRestart.shutdown();
+
+  failure = null;
+  const afterRestart = new AuditReliabilityManager({ persistEvent });
+  await afterRestart.initialize({ storage: 'mongodb' });
+  const result = await drainTransactionalAuditOutbox({ outboxModel, recordPrepared: (event) => afterRestart.recordPrepared(event) });
+  assert.deepEqual(result, { published: 1, remaining: 0 });
+  assert.deepEqual([...logs.values()], [{ eventId: EVENT_ID, ...input, createdAt: NOW.toISOString() }]);
+  await afterRestart.shutdown();
 });
 
 test('multiple outbox events drain oldest first', async () => {

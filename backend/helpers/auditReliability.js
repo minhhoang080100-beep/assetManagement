@@ -7,7 +7,7 @@ const SPOOL_FILE_PATTERN = /^audit-[0-9a-f-]{36}\.json(?:\.tmp)?$/i;
 const DIRECTORY_SYNC_UNSUPPORTED = new Set(['EBADF', 'EINVAL', 'EISDIR', 'ENOTSUP', 'EPERM']);
 
 async function persistAuditEvent(event) {
-  await AuditLog.updateOne(
+  const result = await AuditLog.updateOne(
     { eventId: event.eventId },
     { $setOnInsert: event },
     {
@@ -16,6 +16,7 @@ async function persistAuditEvent(event) {
       writeConcern: { w: 'majority', j: true, wtimeout: 5000 },
     },
   );
+  if (!result.acknowledged) throw new Error('MongoDB chưa xác nhận ghi AuditLog.');
 }
 
 function assertAuditEvent(event) {
@@ -35,6 +36,7 @@ export class AuditReliabilityManager {
     this.idFactory = idFactory;
     this.clock = clock;
     this.initialized = false;
+    this.storage = 'spool';
     this.spoolDir = '';
     this.pendingCount = 0;
     this.lastFailureAt = null;
@@ -85,8 +87,18 @@ export class AuditReliabilityManager {
     }
   }
 
-  async initialize({ spoolDir, replayIntervalMs = 5000 } = {}) {
+  async initialize({ storage = 'spool', spoolDir, replayIntervalMs = 5000 } = {}) {
     return this.enqueue(async () => {
+      if (!['spool', 'mongodb'].includes(storage)) throw new Error('AUDIT_STORAGE không hợp lệ.');
+      if (this.initialized && this.storage !== storage) {
+        throw new Error('Không thể đổi nơi lưu audit khi backend đang chạy.');
+      }
+      this.storage = storage;
+      if (storage === 'mongodb') {
+        // Committed outbox rows are replayed by the database drain, including after a restart.
+        this.initialized = true;
+        return this.status();
+      }
       const resolved = path.resolve(String(spoolDir || '').trim());
       if (!String(spoolDir || '').trim()) throw new Error('Thiếu thư mục audit spool.');
       if (this.initialized && this.spoolDir !== resolved) {
@@ -156,6 +168,7 @@ export class AuditReliabilityManager {
 
   async replayLocked() {
     if (!this.initialized) throw new Error('Audit spool chưa được khởi tạo.');
+    if (this.storage === 'mongodb') return this.status();
     const files = await this.listSpoolFiles();
     this.pendingCount = files.length;
     if (files.length === 0) {
@@ -192,8 +205,13 @@ export class AuditReliabilityManager {
 
   async recordPrepared(event) {
     return this.enqueue(async () => {
-      if (!this.initialized) throw new Error('Audit spool chưa được khởi tạo.');
+      if (!this.initialized) throw new Error('Bộ ghi audit chưa được khởi tạo.');
       assertAuditEvent(event);
+      if (this.storage === 'mongodb') {
+        // An error must propagate: the publisher can then retry the same durable outbox row.
+        await this.persistEvent(event);
+        return Object.freeze({ persisted: true, queued: false, eventId: event.eventId });
+      }
       const filePath = await this.writeAhead(event);
       this.pendingCount += 1;
 
@@ -242,9 +260,10 @@ let lazyInitialization;
 const ensureAuditReliabilityInitialized = async () => {
   if (!auditReliability.status().initialized) {
     if (String(process.env.NODE_ENV || 'development').toLowerCase() === 'production') {
-      throw new Error('Audit spool production chưa được khởi tạo.');
+      throw new Error('Bộ ghi audit production chưa được khởi tạo.');
     }
     lazyInitialization ||= auditReliability.initialize({
+      storage: String(process.env.AUDIT_STORAGE || 'spool').trim().toLowerCase(),
       spoolDir: process.env.AUDIT_SPOOL_DIR || './.runtime/audit-spool',
     });
     await lazyInitialization;

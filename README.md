@@ -40,7 +40,7 @@ Tạo `backend/.env` từ `backend/.env.example` và cấu hình:
 - `MONGODB_URI`
 - `JWT_SECRET`
 - `CORS_ORIGIN`
-- `AUDIT_SPOOL_DIR` (production: thư mục riêng trên persistent disk, không công khai)
+- `AUDIT_STORAGE` chọn cách lưu nhật ký. Render Free dùng `mongodb`. Chế độ mặc định `spool` cần `AUDIT_SPOOL_DIR` trên ổ bền vững khi chạy production.
 - `SEED_USER_PASSWORD`
 - `SEED_SYSTEM_ADMIN_PASSWORD` (khuyến nghị): mật khẩu riêng cho `ADMIN` hệ thống; nếu bỏ trống, seed tạm dùng `SEED_USER_PASSWORD`. Có thể đổi tên bằng `SEED_SYSTEM_ADMIN_USERNAME`.
 - `HCTH_LEGACY_ADMIN_COMPAT` (mặc định `false`): chỉ dùng tạm ở development; production từ chối khởi động nếu bật.
@@ -57,10 +57,12 @@ replica set có primary hoặc mongos. Khi chạy replica set cục bộ, dùng 
 có `replicaSet=<tên replica set>` để driver nhận diện topology. Trên
 MongoDB standalone, các luồng yêu cầu transaction như quản lý tài khoản sẽ dừng.
 
-Audit log dùng write-ahead spool: mỗi sự kiện được `fsync` xuống
-`AUDIT_SPOOL_DIR` trước khi ghi MongoDB. Nếu MongoDB tạm thời không nhận bản ghi,
-backend giữ sự kiện trên ổ bền vững, chuyển readiness sang degraded và tạm khóa
-các request ghi cho đến khi replay xong.
+Backend ghi thay đổi nghiệp vụ và sự kiện nhật ký trong cùng giao dịch MongoDB.
+Với `AUDIT_STORAGE=mongodb`, sự kiện ở trong `auditoutboxes` cho đến khi MongoDB
+xác nhận đã ghi vào `auditlogs`. Backend đồng bộ tiếp các sự kiện còn chờ khi
+khởi động lại. Với `AUDIT_STORAGE=spool`, backend còn ghi sự kiện xuống ổ bền vững
+trước khi cập nhật `auditlogs`. Khi còn sự kiện chưa đồng bộ, backend kiểm tra lại
+trước khi tiếp tục nhận yêu cầu ghi.
 
 ### An toàn khi nạp hoặc xóa dữ liệu
 

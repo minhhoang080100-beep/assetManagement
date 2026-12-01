@@ -103,7 +103,13 @@ export function buildRuntimeConfig(env = process.env) {
   const corsOrigins = parseCorsOrigins(env.CORS_ORIGIN);
   const uploadDir = String(env.UPLOAD_DIR || '').trim();
   const uploadStorage = String(env.UPLOAD_STORAGE || (production ? '' : 'disk')).trim().toLowerCase();
-  const auditSpoolDir = String(env.AUDIT_SPOOL_DIR || (production ? '' : './.runtime/audit-spool')).trim();
+  const auditStorage = String(env.AUDIT_STORAGE || 'spool').trim().toLowerCase();
+  if (!['spool', 'mongodb'].includes(auditStorage)) {
+    throw new Error('AUDIT_STORAGE phải là spool hoặc mongodb.');
+  }
+  const auditSpoolDir = auditStorage === 'spool'
+    ? String(env.AUDIT_SPOOL_DIR || (production ? '' : './.runtime/audit-spool')).trim()
+    : '';
   const autoIndex = parseBoolean(env.MONGOOSE_AUTO_INDEX, !production, 'MONGOOSE_AUTO_INDEX');
   const autoCreate = parseBoolean(env.MONGOOSE_AUTO_CREATE, !production, 'MONGOOSE_AUTO_CREATE');
   const hcthLegacyCompat = parseBoolean(env.HCTH_LEGACY_ADMIN_COMPAT, false, 'HCTH_LEGACY_ADMIN_COMPAT');
@@ -144,14 +150,14 @@ export function buildRuntimeConfig(env = process.env) {
     if (uploadStorage === 'disk' && !uploadDir) {
       throw new Error('UPLOAD_DIR bắt buộc trong production và phải trỏ tới ổ lưu trữ bền vững.');
     }
-    if (!auditSpoolDir) {
-      throw new Error('AUDIT_SPOOL_DIR bắt buộc trong production và phải trỏ tới ổ lưu trữ bền vững, không công khai.');
-    }
-    const resolvedAuditSpoolDir = assertAbsoluteNonRootPath(auditSpoolDir, 'AUDIT_SPOOL_DIR');
-    if (uploadStorage === 'disk') {
-      const resolvedUploadDir = assertAbsoluteNonRootPath(uploadDir, 'UPLOAD_DIR');
-      if (isPathInside(resolvedUploadDir, resolvedAuditSpoolDir)
-        || isPathInside(resolvedAuditSpoolDir, resolvedUploadDir)) {
+    const resolvedUploadDir = uploadStorage === 'disk' ? assertAbsoluteNonRootPath(uploadDir, 'UPLOAD_DIR') : '';
+    if (auditStorage === 'spool') {
+      if (!auditSpoolDir) {
+        throw new Error('AUDIT_SPOOL_DIR bắt buộc trong production khi AUDIT_STORAGE=spool.');
+      }
+      const resolvedAuditSpoolDir = assertAbsoluteNonRootPath(auditSpoolDir, 'AUDIT_SPOOL_DIR');
+      if (resolvedUploadDir && (isPathInside(resolvedUploadDir, resolvedAuditSpoolDir)
+        || isPathInside(resolvedAuditSpoolDir, resolvedUploadDir))) {
         throw new Error('UPLOAD_DIR và AUDIT_SPOOL_DIR production phải là hai thư mục tách biệt, không được lồng nhau.');
       }
     }
@@ -177,6 +183,7 @@ export function buildRuntimeConfig(env = process.env) {
     corsOrigins,
     uploadDir,
     uploadStorage,
+    auditStorage,
     auditSpoolDir,
     trustProxy: parseTrustProxy(env.TRUST_PROXY, production),
     autoIndex,

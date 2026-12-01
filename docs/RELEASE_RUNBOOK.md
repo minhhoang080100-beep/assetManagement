@@ -45,7 +45,7 @@ HCTH_LEGACY_ADMIN_COMPAT=false
 DEPUTY_APPROVAL_LEGACY_COMPAT=false
 BACKEND_INSTANCE_COUNT=1
 UPLOAD_STORAGE=gridfs
-AUDIT_SPOOL_DIR=/var/data/audit-spool
+AUDIT_STORAGE=mongodb
 ```
 
 Backend và frontend đều khai báo `engines` Node.js `24.x`, npm `11.x`.
@@ -60,15 +60,24 @@ Thiết lập triển khai trung lập nền tảng:
   `npm run build`; artifact trong repository là `frontend/dist` (publish directory
   là `dist` nếu nền tảng đã đặt working/root directory là `frontend`);
   đặt `VITE_API_URL` trong môi trường **build** và giữ SPA rewrite về `index.html`.
-- Ghi service/project ID, lệnh build/start, runtime quan sát được và disk
-  mount thực tế vào biên bản; repository không đoán tên service hay
-  nhúng secret vào manifest.
+- Ghi service/project ID, lệnh build/start, runtime và chế độ lưu nhật ký
+  thực tế vào biên bản. Nếu có ổ bền vững, ghi thêm đường dẫn mount.
 
-Nếu dùng Render Persistent Disk thay GridFS:
+Trên Render Free, dùng `UPLOAD_STORAGE=gridfs` và `AUDIT_STORAGE=mongodb` như
+trong `render.yaml`. File đính kèm, nhật ký và các sự kiện chờ đồng bộ đều
+nằm trong Atlas. Nếu chuyển từ một backend đang dùng `spool`, đóng băng
+các thao tác ghi, chờ backend cũ đồng bộ hết sự kiện trên ổ và xác nhận
+`/health/ready` báo `audit: ready` trước khi dừng nó. Sau 15 phút vắng truy cập, Render có thể đưa dịch vụ vào
+trạng thái ngủ. Lần truy cập kế tiếp có thể mất khoảng một phút để khởi động.
+[Giới hạn của Render Free](https://render.com/docs/free)
+
+Nếu dùng ổ bền vững cho cả chứng từ và nhật ký, đặt các biến sau.
 
 ```text
 UPLOAD_STORAGE=disk
 UPLOAD_DIR=/var/data/uploads
+AUDIT_STORAGE=spool
+AUDIT_SPOOL_DIR=/var/data/audit-spool
 ```
 
 Không lưu `SEED_USER_PASSWORD`, `SEED_SYSTEM_ADMIN_PASSWORD`, `AUDIT_MONGODB_URI`, `MIGRATION_MONGODB_URI` hoặc các marker xác nhận trong runtime production.
@@ -83,13 +92,14 @@ Việc seed mật khẩu dùng chung chỉ được phép trên database dev/tes
 
 Frontend production phải có `VITE_API_URL` là URL HTTPS của backend. Build production phải dừng nếu biến này bị thiếu.
 
-`AUDIT_SPOOL_DIR` phải nằm trên persistent disk, chỉ user chạy backend được
+Khi dùng `AUDIT_STORAGE=spool`, `AUDIT_SPOOL_DIR` phải nằm trên ổ bền vững, chỉ user chạy backend được
 đọc/ghi và không nằm trong thư mục phục vụ file. Production từ chối
 đường dẫn tương đối; nếu dùng `UPLOAD_STORAGE=disk`, `UPLOAD_DIR` và
 `AUDIT_SPOOL_DIR` phải là hai thư mục tuyệt đối tách biệt, không lồng
-nhau. Mọi business mutation phải ghi
-`auditoutboxes` trong cùng MongoDB transaction; sau commit, worker fsync sự kiện
-vào spool rồi upsert `auditlogs`. Render health check dùng `/health/ready`.
+nhau. Mỗi thao tác ghi nghiệp vụ lưu sự kiện vào `auditoutboxes` trong cùng
+giao dịch MongoDB. Ở chế độ `mongodb`, backend giữ sự kiện ở đó đến khi Atlas
+xác nhận đã ghi `auditlogs`. Ở chế độ `spool`, sự kiện được ghi bền vững
+xuống ổ trước khi chuyển sang `auditlogs`. Render health check dùng `/health/ready`.
 Readiness và middleware ghi trả 503 nếu MongoDB mất kết nối, outbox còn chờ hoặc
 audit spool chưa replay; liveness nội bộ dùng `/health/live`.
 
@@ -106,9 +116,9 @@ thay bằng rate-limit store dùng chung và có kiểm thử tương ứng.
 5. Chạy audit chỉ đọc trên bản khôi phục và mở thử các collection chính.
 6. Nếu dùng `UPLOAD_STORAGE=gridfs`, xác nhận `attachments.files`, `attachments.chunks` và sổ nguồn gốc `attachmentuploads` có trong backup.
 7. Nếu dùng disk, sao lưu riêng toàn bộ `UPLOAD_DIR` và thử mở ngẫu nhiên ít nhất một PDF, một ảnh.
-8. Sao lưu `AUDIT_SPOOL_DIR`; xác nhận collection `auditoutboxes` tồn tại nhưng
-   không còn bản ghi chờ. Trước go-live spool và outbox phải trống, đồng thời
-   `/health/ready` phải báo `audit: ready`.
+8. Kiểm tra bản sao lưu có cả `auditlogs` và `auditoutboxes`. Với chế độ
+   `spool`, sao lưu thêm `AUDIT_SPOOL_DIR`. Trước khi đưa vào sử dụng,
+   xác nhận đã đồng bộ hết sự kiện chờ và `/health/ready` báo `audit: ready`.
 
 Không chạy migration production nếu chưa hoàn tất bước khôi phục thử.
 
@@ -315,16 +325,16 @@ mở server, chờ `/health/ready`, tạo dữ liệu tạm và chỉ xóa đún
 
 1. Xác nhận tag/commit phát hành và lưu lại cấu hình hiện hành để rollback.
 2. Bật maintenance ở ingress và **scale backend cũ về 0/khóa toàn bộ writer**; xác nhận không còn request ghi hay index DDL đang chạy.
-3. Tạo backup cuối của database, kho file và audit spool trong cùng cửa sổ đóng băng; ghi mã backup.
+3. Trong cùng cửa sổ đóng băng, sao lưu database, kho file và thư mục nhật ký nếu đang dùng chế độ `spool`. Ghi mã backup.
 4. Kiểm tra hai người đối với hostname/project/database và `targetFingerprint` trong cả URI audit/migration; phải đúng production `asset-management` và khớp dry-run đã duyệt.
 5. Chạy migration tài khoản bằng manifest bí mật ngoài repository, đúng `sourceFingerprint`. Chạy tiếp migration collection audit outbox và tám unique index rồi xác nhận journal.
-6. Cấu hình runtime user chỉ `readWrite` trên `asset-management`, GridFS/persistent disk, audit spool, `NODE_ENV`, CORS, health check và **JWT_SECRET mới**; xóa URI/marker migration khỏi runtime.
+6. Cấu hình runtime user chỉ `readWrite` trên `asset-management`, kho file, `AUDIT_STORAGE`, `NODE_ENV`, CORS, health check và **JWT_SECRET mới**. Xóa URI/marker migration khỏi runtime.
 7. Deploy backend ứng viên và frontend ứng viên nhưng vẫn giữ ingress maintenance/chỉ cho nhóm triển khai truy cập; chờ `/health/ready` HTTP 200.
 8. Dùng bản ứng viên để đăng nhập `system_admin`, xác nhận `admin_hcth` là HCTH. Trong maintenance, allowlist lần lượt từng chủ tài khoản đã xác minh để nhận riêng mật khẩu tạm và đổi mật khẩu; gỡ khỏi allowlist ngay khi hoàn tất. Khóa tài khoản chưa có chủ sở hữu/chưa sẵn sàng và đóng lại allowlist người dùng trước audit cuối.
 9. Chạy smoke test và UAT chốt: đổi mật khẩu, phân quyền, danh mục tài sản, upload/đọc lại sau restart, một workflow và audit log.
 10. Khi writer vẫn đóng băng, chạy audit chỉ đọc cuối; không tiếp tục nếu còn bất kỳ blocker nào.
 11. Lưu biên bản, thu hồi user migration, rồi mới mở ingress cho người dùng.
-12. Theo dõi log, `/health/ready`, audit spool và lỗi đăng nhập trong ít nhất hai giờ đầu.
+12. Theo dõi log, `/health/ready`, các sự kiện nhật ký chờ đồng bộ và lỗi đăng nhập trong ít nhất hai giờ đầu.
 
 ## Rollback
 
@@ -333,7 +343,7 @@ Rollback ngay khi có mất dữ liệu, lỗi đăng nhập hàng loạt, file 
 1. Đóng ingress/scale writer về 0 và giữ hệ thống trong maintenance.
 2. Ưu tiên **forward-fix** trên bản ứng viên vì mã cũ không hiểu role `HCTH`, `passwordVersion` và luồng bắt đổi mật khẩu.
 3. Chỉ redeploy một tag đã được xác nhận tương thích với schema tài khoản sau migration; tuyệt đối không tự động quay về `origin/main`/bản cũ không hỗ trợ HCTH.
-4. Nếu phải quay về thời điểm trước migration tài khoản, khôi phục đồng bộ Atlas snapshot, kho file và trạng thái audit spool cùng mốc; giữ các sự kiện spool lệch mốc ở vùng cách ly, không replay tự động.
+4. Nếu phải quay về thời điểm trước migration tài khoản, khôi phục đồng bộ Atlas snapshot và kho file cùng mốc. Nếu dùng `spool`, khôi phục cả thư mục nhật ký cùng mốc. Giữ sự kiện spool lệch mốc ở vùng cách ly đến khi đối chiếu xong.
 5. Snapshot cũ làm quay lại mật khẩu dùng chung, vì vậy hệ thống **phải tiếp tục đóng**; chạy lại rotation tài khoản, xoay JWT và triển khai mã hỗ trợ HCTH trước khi mở.
 6. Không tự động drop unique index; chỉ thay đổi index theo biên bản được duyệt sau khi kiểm tra tương thích.
 7. Chạy audit chỉ đọc, smoke test và UAT tối thiểu trước khi mở lại; lập biên bản nguyên nhân, dữ liệu ảnh hưởng và quyết định tiếp theo.

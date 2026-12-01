@@ -3,19 +3,14 @@ services:
     name: cang-nghe-tinh-qlts-api
     runtime: node
     repo: https://github.com/minhhoang080100-beep/assetManagement
-    branch: main
+    branch: deploy/render-backend-prep
     rootDir: backend
     region: singapore
-    plan: 0.5c-512mb
-    numInstances: 1
+    plan: free
     autoDeployTrigger: "off"
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /health/ready
-    disk:
-      name: audit-spool
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "24.x"
@@ -31,8 +26,8 @@ services:
         value: "1"
       - key: UPLOAD_STORAGE
         value: gridfs
-      - key: AUDIT_SPOOL_DIR
-        value: /var/data/audit-spool
+      - key: AUDIT_STORAGE
+        value: mongodb
       - key: BACKEND_INSTANCE_COUNT
         value: "1"
       - key: MONGOOSE_AUTO_INDEX
