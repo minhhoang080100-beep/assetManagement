@@ -3,7 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { Package, Wrench, CalendarCheck, Home, Bell, LogOut, ChevronDown, User, History, ClipboardList, Clock, ClipboardCheck, Users, Menu, X, AlertTriangle } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
-import { canApproveScope, getRoleName, isAccountingCustodian, isApproverRole, isHcthRole } from '../lib/access';
+import { canApproveScope, getRoleName, isHcthRole } from '../lib/access';
 import { countOverdue } from '../lib/sla';
 import { getCommercialStage } from '../lib/procurementCommercial';
 import { getAnnualProcurementDeadlines, isAnnualProcurement } from '../lib/procurementTimeline';
@@ -20,15 +20,19 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const navigate = useNavigate();
   const isHcth = isHcthRole(user.role);
+  const canApproveRepair = canApproveScope(user, 'REPAIR');
+  const canApproveProcurement = canApproveScope(user, 'PROCUREMENT');
+  const canApproveMaintenance = canApproveScope(user, 'MAINTENANCE');
 
   const notificationQuery = useQuery({
-    queryKey: ['notifications', user.role],
+    queryKey: ['notifications', user.username, user.role, canApproveRepair, canApproveProcurement, canApproveMaintenance],
+    enabled: isHcth || canApproveRepair || canApproveProcurement || canApproveMaintenance,
     queryFn: async () => {
         const [repairs, procs, plans, procurementPlans, notices] = await Promise.all([
-          api.get<Repair[]>('/api/repairs'),
-          api.get<Procurement[]>('/api/procurements'),
-          api.get<MaintenancePlan[]>('/api/maintenance-plans'),
-          isApproverRole(user.role) || isHcth
+          isHcth || canApproveRepair ? api.get<Repair[]>('/api/repairs') : [],
+          isHcth || canApproveProcurement ? api.get<Procurement[]>('/api/procurements') : [],
+          canApproveMaintenance ? api.get<MaintenancePlan[]>('/api/maintenance-plans') : [],
+          canApproveProcurement || isHcth
             ? api.get<ProcurementPlan[]>('/api/procurement-plans')
             : Promise.resolve([] as ProcurementPlan[]),
           isHcth ? api.get<ProcurementNotice[]>('/api/procurement-notices') : Promise.resolve([]),
@@ -65,10 +69,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
           if (awaitingDocuments > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${awaitingDocuments} phiếu cần hoàn thiện báo giá hoặc hợp đồng.`, link: '/procurement' });
           const ready = procs.filter(p => p.status === 'TGĐ phê duyệt' && getCommercialStage(p) === 'ready').length;
           if (ready > 0) notifs.push({ id: idCounter++, title: 'Mua sắm', desc: `Có ${ready} phiếu đủ hồ sơ để tiến hành mua sắm.`, link: '/procurement' });
-        } else if (isApproverRole(user.role)) {
-          const canApproveRepair = canApproveScope(user, 'REPAIR');
-          const canApproveProcurement = canApproveScope(user, 'PROCUREMENT');
-          const canApproveMaintenance = canApproveScope(user, 'MAINTENANCE');
+        } else {
           const overdueRepairs = canApproveRepair ? countOverdue(repairs, 'Đã tiếp nhận') : 0;
           if (overdueRepairs > 0) notifs.push({ id: idCounter++, title: 'Quá hạn', desc: `${overdueRepairs} phiếu sửa chữa quá hạn phê duyệt theo KPI 02 ngày.`, link: '/maintenance' });
 
@@ -112,9 +113,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
     { to: '/maintenance', label: 'Sửa chữa', icon: Wrench, end: false },
     { to: '/procurement', label: 'Mua sắm', icon: CalendarCheck, end: false },
     { to: '/maintenance-plan', label: 'Bảo dưỡng', icon: ClipboardList, end: false },
-    ...((isHcth || isApproverRole(user.role) || isAccountingCustodian(user))
-      ? [{ to: '/inventory', label: 'Kiểm kê', icon: ClipboardCheck, end: false }]
-      : []),
+    { to: '/inventory', label: 'Kiểm kê', icon: ClipboardCheck, end: false },
     ...(user.role === 'ADMIN'
       ? [
           { to: '/users', label: 'Tài khoản', icon: Users, end: false },

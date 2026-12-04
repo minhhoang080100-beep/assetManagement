@@ -23,7 +23,7 @@ const authenticateToken = async (token, req, res, next, { allowPasswordChangeReq
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const currentUser = await User.findById(decoded.id)
-      .select('username fullName role department isActive mustChangePassword passwordVersion approvalDelegation')
+      .select('username fullName role department isNamedAccount inventoryIdentityVersion isActive mustChangePassword passwordVersion approvalDelegation')
       .lean();
     if (!currentUser || currentUser.isActive === false) {
       return res.status(401).json({ message: 'Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.' });
@@ -42,6 +42,8 @@ const authenticateToken = async (token, req, res, next, { allowPasswordChangeReq
       id: currentUser._id.toString(),
       username: currentUser.username,
       fullName: currentUser.fullName,
+      isNamedAccount: currentUser.isNamedAccount === true,
+      inventoryIdentityVersion: currentUser.inventoryIdentityVersion ?? 0,
       role: currentUser.role,
       department: currentUser.department,
       isActive: currentUser.isActive !== false,

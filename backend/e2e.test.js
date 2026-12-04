@@ -550,6 +550,7 @@ async function run() {
       token: adminToken,
       body: {
         username: `${runId}_managed`,
+        accessReason: 'Phân công ban đầu cho đơn vị kiểm thử',
         password: 'Temp!Pass2026',
         fullName: 'E2E Managed Account',
         role: 'USER',
@@ -598,7 +599,7 @@ async function run() {
   );
   const ownedLogin = await loginWithPassword(`${runId}_managed`, ownedPassword);
   assert.equal(ownedLogin.user.mustChangePassword, false, 'rotated password unlocks normal login');
-  expectStatus(
+  const editedManagedUser = expectStatus(
     await request('PUT', `/api/users/${managedUser._id}`, {
       token: adminToken,
       body: { fullName: 'E2E Managed Account Updated', role: 'USER', department: deptB, isActive: true },
@@ -606,11 +607,10 @@ async function run() {
     200,
     'ADMIN updates managed account',
   );
+  const resetManagedPassword = body => request('PUT', `/api/users/${managedUser._id}/password`, { token: adminToken, body });
+  expectStatus(await resetManagedPassword({ password: 'Reset!Pass2026' }), 400, 'password reset requires the administrator’s account snapshot');
   expectStatus(
-    await request('PUT', `/api/users/${managedUser._id}/password`, {
-      token: adminToken,
-      body: { password: 'Reset!Pass2026' },
-    }),
+    await resetManagedPassword({ password: 'Reset!Pass2026', expectedUpdatedAt: editedManagedUser.updatedAt }),
     200,
     'ADMIN resets managed account password',
   );
@@ -622,20 +622,59 @@ async function run() {
   const managedLogin = await loginWithPassword(`${runId}_managed`, 'Reset!Pass2026');
   assert.ok(managedLogin.token, 'managed account can login after password reset');
   assert.equal(managedLogin.user.mustChangePassword, true, 'administrator reset requires another password rotation');
+  expectStatus(await request('PUT', `/api/users/${managedUser._id}`, {
+    token: adminToken, body: { department: deptA },
+  }), 400, 'transferring access requires a reason');
+  expectStatus(await request('PUT', `/api/users/${managedUser._id}`, {
+    token: adminToken, body: { department: deptA, accessReason: 'Điều động thử', expectedUpdatedAt: '2020-01-01T00:00:00.000Z' },
+  }), 409, 'stale account form cannot overwrite a newer permission change');
+  const personalAccess = { isNamedAccount: true, accessReason: 'Giao kiểm đếm cho cá nhân' };
+  const editManaged = body => request('PUT', `/api/users/${managedUser._id}`, { token: adminToken, body });
+  expectStatus(await editManaged(personalAccess), 400, 'personal handover needs a new private password');
+  expectStatus(await editManaged({ ...personalAccess, namedAccountPassword: 'Reset!Pass2026' }), 400, 'shared password cannot become personal password');
+  const firstOwner = expectStatus(await editManaged({ ...personalAccess, namedAccountPassword: 'Personal!Test2026' }), 200, 'admin can hand an account to a named counter');
+  expectStatus(await request('GET', '/api/auth/me', { token: managedLogin.token }), 401, 'personal handover revokes the previous session');
+  await loginWithPassword(`${runId}_managed`, 'Reset!Pass2026', 401);
+  const personalLogin = await loginWithPassword(`${runId}_managed`, 'Personal!Test2026');
+  assert.equal(personalLogin.user.isNamedAccount, true);
+  assert.equal(personalLogin.user.mustChangePassword, true);
+  expectStatus(await editManaged({
+    fullName: 'E2E Second Named Owner', namedAccountPassword: 'Second!Test2026', accessReason: 'Bàn giao tài khoản cho người kế nhiệm',
+  }), 200, 'admin can transfer a named account to a new owner');
+  expectStatus(await resetManagedPassword({
+    password: 'Stale!Test2026', expectedUpdatedAt: firstOwner.updatedAt,
+  }), 409, 'password reset opened for the old owner cannot replace the new owner’s credential');
+  expectStatus(await resetManagedPassword({ password: 'Stale!Test2026', expectedUpdatedAt: null }), 409, 'missing legacy timestamp only matches an actual legacy account');
+  const secondOwner = await loginWithPassword(`${runId}_managed`, 'Second!Test2026');
+  assert.equal(secondOwner.user.fullName, 'E2E Second Named Owner');
   expectStatus(
     await request('PUT', `/api/users/${managedUser._id}`, {
       token: adminToken,
-      body: { fullName: 'E2E Managed Account Updated', role: 'USER', department: deptB, isActive: false },
+      body: { isActive: false, accessReason: 'Tạm ngừng phân công thử nghiệm' },
     }),
     200,
     'ADMIN locks managed account',
   );
-  await loginWithPassword(`${runId}_managed`, 'Reset!Pass2026', 401);
+  await loginWithPassword(`${runId}_managed`, 'Second!Test2026', 401);
+  const reactivated = expectStatus(await editManaged({ isActive: true, accessReason: 'Kết thúc tạm ngừng' }), 200, 'reactivate the same person');
+  assert.ok(reactivated.inventoryIdentityVersion > firstOwner.inventoryIdentityVersion, 'reactivation requires a new inventory assignment');
+  expectStatus(await request('GET', '/api/auth/me', { token: secondOwner.token }), 401, 'reactivation does not renew a previous session');
+  expectStatus(await editManaged({ role: 'HCTH', accessReason: 'Bổ nhiệm HCTH' }), 400, 'operational role requires a private password handover');
+  expectStatus(await editManaged({ role: 'HCTH', accessReason: 'Bổ nhiệm HCTH', namedAccountPassword: 'Officer!Test2026' }), 200, 'administrator completes private handover for HCTH');
+  await loginWithPassword(`${runId}_managed`, 'Second!Test2026', 401);
+  const officerLogin = await loginWithPassword(`${runId}_managed`, 'Officer!Test2026');
+  assert.equal(officerLogin.user.mustChangePassword, true);
+  assert.equal(officerLogin.user.role, 'HCTH');
   expectStatus(
-    await request('DELETE', `/api/users/${managedUser._id}`, { token: adminToken }),
+    await request('DELETE', `/api/users/${managedUser._id}`, { token: adminToken, body: { accessReason: 'Kết thúc kiểm thử' } }),
     200,
     'ADMIN deletes managed account',
   );
+  const accessAudit = await mongoose.connection.db.collection('auditlogs').findOne({
+    entityId: managedUser.username, details: /Tạm ngừng phân công thử nghiệm/,
+  });
+  assert.equal(accessAudit.user, `${runId}_admin`);
+  assert.match(accessAudit.details, /Hoạt động → Đã khóa/);
 
   expectStatus(await request('GET', '/api/equipments'), 401, 'equipment list requires auth');
   expectStatus(
@@ -1822,7 +1861,7 @@ async function run() {
       token: directorToken,
       body: { status: S.disposed },
     }),
-    400,
+    403,
     'DIRECTOR cannot complete disposal after approval',
   );
   expectStatus(
@@ -1861,26 +1900,27 @@ async function run() {
 
   const deputyAccount = await User.findOne({ username: `${runId}_deputy` }).lean();
   const directorAccount = await User.findOne({ username: `${runId}_director` }).lean();
-  const manageDirector = (id, body) => request('PUT', '/api/users/' + id, { token: adminToken, body });
+  const accessReason = 'Quyết định phân quyền kiểm thử';
+  const manageDirector = (id, body) => request('PUT', '/api/users/' + id, { token: adminToken, body: { ...body, accessReason } });
   for (const change of [{ isActive: false }, { role: 'USER' }, { role: 'DEPUTY_DIRECTOR', approvalDelegation: deputyAccount.approvalDelegation }]) {
     const denied = expectStatus(await manageDirector(directorAccount._id, change), 400, 'last director remains when a delegated deputy is available');
     assert.match(denied.message, /duyệt hợp đồng mua sắm/);
   }
-  expectStatus(await request('DELETE', '/api/users/' + directorAccount._id, { token: adminToken }), 400, 'last director cannot be deleted');
+  expectStatus(await request('DELETE', '/api/users/' + directorAccount._id, { token: adminToken, body: { accessReason } }), 400, 'last director cannot be deleted');
   // A pre-existing installation with no director can bootstrap one through the normal admin API.
   await User.updateOne({ _id: directorAccount._id }, { $set: { isActive: false } });
   const replacement = expectStatus(await request('POST', '/api/users', { token: adminToken, body: {
-    username: runId + '_director_new', role: 'DIRECTOR', fullName: 'TGĐ thay thế', department: deptA, password,
+    username: runId + '_director_new', role: 'DIRECTOR', fullName: 'TGĐ thay thế', department: deptA, password, accessReason,
   } }), 201, 'admin can create the first active director');
   expectStatus(await manageDirector(directorAccount._id, { isActive: true }), 200, 'admin can restore a director');
   const raced = await Promise.all([replacement._id, directorAccount._id].map(id => manageDirector(id, { isActive: false })));
   assert.deepEqual(raced.map(response => response.status).sort(), [200, 400], 'concurrent deactivation retains one active director');
   expectStatus(await manageDirector(directorAccount._id, { isActive: true }), 200, 'reactivate original director for remaining tests');
-  expectStatus(await request('DELETE', '/api/users/' + replacement._id, { token: adminToken }), 200, 'remove replacement after restoring original director');
+  expectStatus(await request('DELETE', '/api/users/' + replacement._id, { token: adminToken, body: { accessReason } }), 200, 'remove replacement after restoring original director');
   expectStatus(
     await request('PUT', `/api/users/${deputyAccount._id}`, {
       token: adminToken,
-      body: { approvalDelegation: { isActive: false, scopes: [] } },
+      body: { approvalDelegation: { isActive: false, scopes: [] }, accessReason },
     }),
     200,
     'ADMIN can disable deputy procurement delegation while an active director remains',
@@ -1895,16 +1935,16 @@ async function run() {
   );
 
   await assertLastAdminRace('demote', ({ adminA, adminB, tokenA, tokenB }) => [
-    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { role: 'USER' } }),
-    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { role: 'USER' } }),
+    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { role: 'USER', accessReason } }),
+    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { role: 'USER', accessReason } }),
   ]);
   await assertLastAdminRace('lock', ({ adminA, adminB, tokenA, tokenB }) => [
-    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { isActive: false } }),
-    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { isActive: false } }),
+    request('PUT', `/api/users/${adminB._id}`, { token: tokenA, body: { isActive: false, accessReason } }),
+    request('PUT', `/api/users/${adminA._id}`, { token: tokenB, body: { isActive: false, accessReason } }),
   ]);
   await assertLastAdminRace('delete', ({ adminA, adminB, tokenA, tokenB }) => [
-    request('DELETE', `/api/users/${adminB._id}`, { token: tokenA }),
-    request('DELETE', `/api/users/${adminA._id}`, { token: tokenB }),
+    request('DELETE', `/api/users/${adminB._id}`, { token: tokenA, body: { accessReason } }),
+    request('DELETE', `/api/users/${adminA._id}`, { token: tokenB, body: { accessReason } }),
   ]);
 }
 

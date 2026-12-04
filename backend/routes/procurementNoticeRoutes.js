@@ -8,7 +8,7 @@ import {
   extendProcurementNoticeSchema,
   issueProcurementNoticeSchema,
 } from '../helpers/schemas.js';
-import { isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
+import { canReadWorkflow, requireHcth } from '../helpers/accessControl.js';
 import { getAnnualProcurementDeadlines } from '../helpers/procurementTimeline.js';
 import { parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
 import { addRetentionYears, getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
@@ -26,7 +26,7 @@ const requestError = (statusCode, message) => Object.assign(new Error(message), 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
     const query = { archivedAt: null };
-    if (!isHcth(req.user) && !isApprover(req.user)) query.status = 'Đã ban hành';
+    if (!canReadWorkflow(req.user, 'PROCUREMENT')) query.status = 'Đã ban hành';
     const notices = await ProcurementNotice.find(query).sort({ targetYear: -1 });
     res.json(notices);
   } catch (error) {

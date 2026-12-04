@@ -42,7 +42,7 @@ function PageFallback({ message = 'Đang tải chức năng...' }: { message?: s
 }
 
 function identityFingerprint(user: AuthUser | null): string {
-  return user ? JSON.stringify([user.username, user.role, user.department, user.approvalDelegation]) : '';
+  return user ? JSON.stringify([user.username, user.fullName, user.role, user.department, user.isNamedAccount, user.approvalDelegation]) : '';
 }
 
 function describeAccessError(error: unknown) {

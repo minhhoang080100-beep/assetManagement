@@ -107,10 +107,11 @@ const api = {
       body: JSON.stringify(data),
     }),
 
-  delete: <T = unknown>(endpoint: string) =>
+  delete: <T = unknown>(endpoint: string, data?: unknown) =>
     request<T>(endpoint, {
       method: 'DELETE',
-      headers: getHeaders(),
+      headers: getHeaders(data !== undefined),
+      body: data === undefined ? undefined : JSON.stringify(data),
     }),
 
   /**

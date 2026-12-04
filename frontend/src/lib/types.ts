@@ -11,6 +11,7 @@ export interface ApprovalDelegation {
 export type ProcurementType = 'Định kỳ' | 'Đột xuất';
 
 export interface AuthUser {
+  isNamedAccount?: boolean;
   username: string;
   fullName: string;
   role: UserRole;
@@ -19,6 +20,7 @@ export interface AuthUser {
 }
 
 export interface UserAccount {
+  isNamedAccount?: boolean;
   _id: string;
   username: string;
   fullName: string;
@@ -61,8 +63,18 @@ export interface Equipment {
   updatedAt?: string;
 }
 
+export interface UnitConfirmation {
+  username: string;
+  fullName?: string;
+  department: string;
+  confirmedAt: string;
+  comment: string;
+  revision: number;
+}
+
 export interface Repair {
   _id: string;
+  departmentConfirmation?: UnitConfirmation;
   reqCode: string;
   equipmentCode: string;
   equipmentName: string;
@@ -141,6 +153,7 @@ export interface ProcurementItemAcceptance {
 
 export interface Procurement {
   _id: string;
+  departmentConfirmation?: UnitConfirmation;
   title: string;
   department: string;
   reason: string;
@@ -361,6 +374,8 @@ export interface InventoryAudit extends InventoryArchive {
   items: InventoryItem[];
   extras?: InventoryExtra[];
   inventoryVersion?: number;
+  canRecord?: boolean;
+  counters?: InventoryCounter[];
   creationScope?: 'department' | 'selection';
   recountOf?: string;
   status: 'Đang kiểm kê' | 'Hoàn tất';
@@ -369,6 +384,16 @@ export interface InventoryAudit extends InventoryArchive {
   completedBy?: string;
   createdAt: string;
 }
+
+export interface InventoryCounter {
+  userId: string;
+  identityVersion?: number;
+  username: string;
+  fullName: string;
+  department: string;
+}
+
+export type InventoryCounterCandidate = Pick<UserAccount, '_id' | 'username' | 'fullName' | 'department'> & { identityVersion: number };
 
 export type InventoryPresence = 'unchecked' | 'found' | 'missing';
 export type InventoryActualStatus = Exclude<Equipment['status'], 'Thanh lý' | null>;
@@ -386,6 +411,7 @@ export interface InventoryItem {
   note?: string;
   recommendation?: 'Không' | 'Sửa chữa' | 'Thanh lý';
   checkedBy?: string;
+  checkedByName?: string;
   checkedAt?: string;
   reconciliationNote?: string;
 }
@@ -396,6 +422,7 @@ export interface InventoryExtra {
   equipmentCode?: string;
   note: string;
   checkedBy: string;
+  checkedByName?: string;
   checkedAt: string;
 }
 

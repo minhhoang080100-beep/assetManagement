@@ -11,7 +11,8 @@ import {
   createEquipmentSchema,
   updateEquipmentSchema,
 } from '../helpers/schemas.js';
-import { canAccessDepartment, departmentScopedQuery, forbid, requireHcth } from '../helpers/accessControl.js';
+import { forbid, requireHcth } from '../helpers/accessControl.js';
+import { equipmentReadScope, visibleEquipment } from '../helpers/equipmentReadScope.js';
 import { getDepartmentPrefix } from '../helpers/constants.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
 import { findDuplicateEquipmentCodes, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
@@ -23,8 +24,9 @@ const router = Router();
 // GET /api/equipments
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    const equipments = await Equipment.find({ ...departmentScopedQuery(req.user), archivedAt: null }).sort({ createdAt: -1 });
-    res.json(equipments);
+    const scope = await equipmentReadScope(req.user);
+    const equipments = await Equipment.find({ ...scope, archivedAt: null }).sort({ createdAt: -1 });
+    res.json(equipments.map(equipment => visibleEquipment(req.user, equipment)));
   } catch (error) {
     next(error);
   }
@@ -33,10 +35,14 @@ router.get('/', authMiddleware, async (req, res, next) => {
 // GET /api/equipments/:code
 router.get('/:code', authMiddleware, async (req, res, next) => {
   try {
-    const equipment = await Equipment.findOne({ code: req.params.code, archivedAt: null });
-    if (!equipment) return res.status(404).json({ message: 'Equipment not found' });
-    if (!canAccessDepartment(req.user, equipment.department)) return forbid(res);
-    res.json(equipment);
+    const filter = { code: req.params.code, archivedAt: null };
+    const scope = await equipmentReadScope(req.user);
+    const equipment = await Equipment.findOne({ ...filter, ...scope });
+    if (!equipment) {
+      if (await Equipment.exists(filter)) return forbid(res);
+      return res.status(404).json({ message: 'Equipment not found' });
+    }
+    res.json(visibleEquipment(req.user, equipment));
   } catch (error) {
     next(error);
   }

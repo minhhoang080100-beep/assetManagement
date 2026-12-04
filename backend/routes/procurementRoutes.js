@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { registerDepartmentConfirmation } from './departmentConfirmation.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import Equipment from '../models/Equipment.js';
 import ProcurementNotice from '../models/ProcurementNotice.js';
@@ -23,6 +24,7 @@ import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import { CONTRACT_REQUIRED_MESSAGE, CONTRACT_THRESHOLD, missingProcurementContract, normalizeSupplier, requiresProcurementContract } from '../helpers/procurementContract.js';
 
 const router = Router();
+registerDepartmentConfirmation(router, ProcurementRequest, 'Phiếu mua sắm');
 
 const requestError = (statusCode, message) => Object.assign(new Error(message), {
   statusCode,
@@ -111,7 +113,7 @@ function validateItemAcceptances(procurement, itemAcceptances) {
 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    const query = { ...departmentScopedQuery(req.user), archivedAt: null };
+    const query = { ...departmentScopedQuery(req.user, 'PROCUREMENT'), archivedAt: null };
     const procurements = await ProcurementRequest.find(query).sort({ createdAt: -1 });
     res.json(procurements);
   } catch (error) {
@@ -311,7 +313,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementSchema), async 
   try {
     const existing = await ProcurementRequest.findOne({ _id: req.params.id, archivedAt: null });
     if (!existing) return res.status(404).json({ message: 'Không tìm thấy phiếu' });
-    if (!canAccessDepartment(req.user, existing.department)) return forbid(res);
+    if (!canAccessDepartment(req.user, existing.department, 'PROCUREMENT')) return forbid(res);
     if (!canTransition(req.user, existing.status, req.body.status)) {
       return forbid(res, `Không được chuyển trạng thái từ "${existing.status}" sang "${req.body.status}".`);
     }
@@ -422,6 +424,7 @@ router.patch('/:id/revise', authMiddleware, validateBody(reviseRejectedProcureme
           },
           $inc: { revisionCount: 1 },
           $unset: {
+            departmentConfirmation: 1,
             hcthOpinion: 1,
             quotations: 1,
             selectedSupplier: 1,

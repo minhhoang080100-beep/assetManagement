@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { registerDepartmentConfirmation } from './departmentConfirmation.js';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
@@ -23,6 +24,7 @@ import {
 } from '../helpers/equipmentWorkflowReservation.js';
 
 const router = Router();
+registerDepartmentConfirmation(router, RepairRequest, 'Phiếu sửa chữa');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
 
 async function assertNoCompetingEquipmentWorkflow(equipment, repairId, session) {
@@ -79,7 +81,7 @@ function addYears(dateValue, years) {
 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    const repairs = await RepairRequest.find({ ...departmentScopedQuery(req.user), archivedAt: null }).sort({ createdAt: -1 });
+    const repairs = await RepairRequest.find({ ...departmentScopedQuery(req.user, 'REPAIR'), archivedAt: null }).sort({ createdAt: -1 });
     res.json(repairs);
   } catch (error) {
     next(error);
@@ -158,7 +160,7 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
     await withTransactionalAudit(async ({ session, audit }) => {
       const repair = await RepairRequest.findOne({ _id: req.params.id, archivedAt: null }).session(session);
       if (!repair) throw Object.assign(new Error('Không tìm thấy phiếu'), { statusCode: 404 });
-      if (!canAccessDepartment(req.user, repair.department)) {
+      if (!canAccessDepartment(req.user, repair.department, 'REPAIR')) {
         throw Object.assign(new Error('Bạn không có quyền thực hiện thao tác này.'), { statusCode: 403 });
       }
       if (!canTransition(req.user, repair.status, req.body.status)) {

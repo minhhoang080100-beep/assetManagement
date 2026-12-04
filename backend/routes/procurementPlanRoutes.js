@@ -6,7 +6,7 @@ import ProcurementNotice from '../models/ProcurementNotice.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createProcurementPlanSchema, editProcurementPlanSchema, updateProcurementPlanSchema } from '../helpers/schemas.js';
-import { forbid, isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
+import { canReadWorkflow, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../helpers/procurementTimeline.js';
@@ -44,7 +44,7 @@ function addYears(dateValue, years) {
 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    if (!isHcth(req.user) && !isApprover(req.user)) return forbid(res);
+    if (!canReadWorkflow(req.user, 'PROCUREMENT')) return forbid(res);
     const plans = await ProcurementPlan.find({ archivedAt: null }).sort({ createdAt: -1 });
     res.json(plans);
   } catch (error) {
@@ -251,7 +251,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         throw Object.assign(new Error(`Không được chuyển trạng thái từ "${plan.status}" sang "${req.body.status}".`), { statusCode: 403 });
       }
 
-      if (isApprover(req.user)) {
+      if (['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status)) {
         if (!(await canApproveWorkflow(req.user, 'PROCUREMENT', { session }))) {
           throw Object.assign(new Error('Phó Tổng giám đốc chưa có ủy quyền mua sắm còn hiệu lực.'), { statusCode: 403 });
         }
@@ -292,7 +292,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         plan.approvedBy = undefined;
         plan.approvedDate = undefined;
       }
-      if (isApprover(req.user) && req.body.status === 'TGĐ phê duyệt') {
+      if (req.body.status === 'TGĐ phê duyệt') {
         const updated = await ProcurementRequest.updateMany(
           {
             _id: { $in: plan.sourceProcurements },
@@ -310,7 +310,7 @@ router.put('/:id', authMiddleware, validateBody(updateProcurementPlanSchema), as
         plan.approvedDate = new Date();
         clearCurrentRejection(plan);
       }
-      if (isApprover(req.user) && req.body.status === 'Từ chối') {
+      if (req.body.status === 'Từ chối') {
         recordRejectionTrace(plan, {
           reason: req.body.rejectionReason,
           rejectedBy: req.user.username,

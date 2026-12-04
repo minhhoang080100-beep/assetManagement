@@ -4,7 +4,7 @@ import { Search, Shield, UserPlus, Users, X } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import api from '../lib/api';
+import api, { ApiError } from '../lib/api';
 import { DEPARTMENTS } from '../lib/constants';
 import { getRoleName } from '../lib/access';
 import { getErrorMessage } from '../lib/errors';
@@ -22,6 +22,8 @@ interface UserFormState {
   department: string;
   password: string;
   isActive: boolean;
+  accessReason: string;
+  isNamedAccount: boolean;
   approvalDelegation?: ApprovalDelegation;
 }
 
@@ -39,6 +41,8 @@ const emptyForm: UserFormState = {
   department: '',
   password: '',
   isActive: true,
+  accessReason: '',
+  isNamedAccount: false,
   approvalDelegation: { isActive: false, reference: '', validFrom: '', validUntil: '', scopes: [] },
 };
 
@@ -65,7 +69,9 @@ function toVietnamDateInput(value?: string): string {
 function serializeDelegation(delegation?: ApprovalDelegation): ApprovalDelegation | undefined {
   if (!delegation) return undefined;
   return {
-    ...delegation,
+    isActive: delegation.isActive,
+    reference: delegation.reference?.trim() || undefined,
+    scopes: [...delegation.scopes].sort(),
     validFrom: toVietnamDateInput(delegation.validFrom) || undefined,
     validUntil: toVietnamDateInput(delegation.validUntil) || undefined,
   };
@@ -80,6 +86,8 @@ export default function UserManagementPage() {
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [resetUser, setResetUser] = useState<UserAccount | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [deletingUser, setDeletingUser] = useState<UserAccount | null>(null);
+  const [deletionReason, setDeletionReason] = useState('');
   const [form, setForm] = useState<UserFormState>(emptyForm);
 
   const departments = useMemo(
@@ -105,8 +113,8 @@ export default function UserManagementPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: Omit<UserFormState, 'username' | 'password'> }) =>
-      api.put<UserAccount, Omit<UserFormState, 'username' | 'password'>>(`/api/users/${id}`, data),
+    mutationFn: ({ id, data }: { id: string; data: Partial<Omit<UserFormState, 'username' | 'password'>> & { expectedUpdatedAt?: string; namedAccountPassword?: string } }) =>
+      api.put<UserAccount>(`/api/users/${id}`, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       setIsModalOpen(false);
@@ -117,20 +125,34 @@ export default function UserManagementPage() {
   });
 
   const resetMutation = useMutation({
-    mutationFn: ({ id, password }: { id: string; password: string }) =>
-      api.put<{ message: string }, { password: string }>(`/api/users/${id}/password`, { password }),
+    mutationFn: ({ account, password }: { account: UserAccount; password: string }) =>
+      api.put<{ message: string }>(`/api/users/${account._id}/password`, {
+        password, expectedUpdatedAt: account.updatedAt ?? null,
+      }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['users'] });
       setResetUser(null);
       setResetPassword('');
       toast.success('Đã đặt lại mật khẩu');
     },
-    onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi đặt lại mật khẩu')),
+    onError: (error: unknown) => {
+      if (error instanceof ApiError && error.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ['users'] });
+        setResetUser(null);
+        setResetPassword('');
+      }
+      toast.error(getErrorMessage(error, 'Lỗi đặt lại mật khẩu'));
+    },
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete<{ message: string }>(`/api/users/${id}`),
+    mutationFn: (account: UserAccount) => api.delete<{ message: string }>(`/api/users/${account._id}`, {
+      accessReason: deletionReason.trim(), expectedUpdatedAt: account.updatedAt,
+    }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
+      setDeletingUser(null);
+      setDeletionReason('');
       toast.success('Đã xóa tài khoản');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi xóa tài khoản')),
@@ -162,7 +184,7 @@ export default function UserManagementPage() {
     setIsModalOpen(true);
   };
 
-  const openEditModal = (account: UserAccount) => {
+  const openEditModal = (account: UserAccount, active = account.isActive !== false) => {
     setEditingUser(account);
     setForm({
       username: account.username,
@@ -170,7 +192,9 @@ export default function UserManagementPage() {
       role: account.role,
       department: account.department,
       password: '',
-      isActive: account.isActive !== false,
+      isActive: active,
+      isNamedAccount: account.isNamedAccount === true,
+      accessReason: '',
       approvalDelegation: account.approvalDelegation ? {
         ...account.approvalDelegation,
         validFrom: toVietnamDateInput(account.approvalDelegation.validFrom),
@@ -179,6 +203,18 @@ export default function UserManagementPage() {
     });
     setIsModalOpen(true);
   };
+
+  const delegationChanged = form.role === 'DEPUTY_DIRECTOR' && (
+    editingUser?.role !== form.role ||
+    JSON.stringify(serializeDelegation(form.approvalDelegation)) !== JSON.stringify(serializeDelegation(editingUser.approvalDelegation))
+  );
+  const personalRole = form.role === 'USER' || form.role === 'MANAGER';
+  const named = personalRole && form.isNamedAccount;
+  const handingOver = !!editingUser && (named
+    ? editingUser.isNamedAccount !== true || form.fullName.trim() !== editingUser.fullName
+    : !personalRole && (editingUser.role !== form.role || form.fullName.trim() !== editingUser.fullName));
+  const accessChanged = !editingUser || form.role !== editingUser.role || named !== (editingUser.isNamedAccount === true) || handingOver
+    || form.department.trim() !== editingUser.department || form.isActive !== (editingUser.isActive !== false) || delegationChanged;
 
   const submitForm = (event: FormEvent) => {
     event.preventDefault();
@@ -199,14 +235,26 @@ export default function UserManagementPage() {
     }
 
     if (editingUser) {
+      if (handingOver && !isStrongPassword(form.password)) {
+        toast.error('Mật khẩu bàn giao cần từ 12 ký tự, có chữ, số và ký tự đặc biệt.');
+        return;
+      }
+      const changes = {
+        ...(form.fullName.trim() !== editingUser.fullName && { fullName: form.fullName.trim() }),
+        ...(form.role !== editingUser.role && { role: form.role }),
+        ...(form.department.trim() !== editingUser.department && { department: form.department.trim() }),
+        ...(form.isActive !== (editingUser.isActive !== false) && { isActive: form.isActive }),
+        ...(named !== (editingUser.isNamedAccount === true) && { isNamedAccount: named }),
+        ...(handingOver && { namedAccountPassword: form.password }),
+        ...(delegationChanged && { approvalDelegation: serializeDelegation(form.approvalDelegation) }),
+      };
+      if (!Object.keys(changes).length) { setIsModalOpen(false); return; }
       updateMutation.mutate({
         id: editingUser._id,
         data: {
-          fullName: form.fullName,
-          role: form.role,
-          department: form.department,
-          isActive: form.isActive,
-          approvalDelegation: form.role === 'DEPUTY_DIRECTOR' ? serializeDelegation(form.approvalDelegation) : undefined,
+          ...changes,
+          expectedUpdatedAt: editingUser.updatedAt,
+          accessReason: accessChanged ? form.accessReason.trim() : undefined,
         },
       });
       return;
@@ -219,20 +267,8 @@ export default function UserManagementPage() {
     createMutation.mutate({
       ...form,
       username: form.username.trim().toLowerCase(),
+      isNamedAccount: named,
       approvalDelegation: form.role === 'DEPUTY_DIRECTOR' ? serializeDelegation(form.approvalDelegation) : undefined,
-    });
-  };
-
-  const toggleActive = (account: UserAccount) => {
-    updateMutation.mutate({
-      id: account._id,
-      data: {
-        fullName: account.fullName,
-        role: account.role,
-        department: account.department,
-        isActive: account.isActive === false,
-        approvalDelegation: account.approvalDelegation,
-      },
     });
   };
 
@@ -342,10 +378,10 @@ export default function UserManagementPage() {
                     <div className="flex justify-end gap-1.5 flex-wrap">
                        <button onClick={() => openEditModal(account)} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">Sửa</button>
                        <button onClick={() => { setResetUser(account); setResetPassword(''); }} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">Reset mật khẩu</button>
-                       <button onClick={() => toggleActive(account)} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{account.isActive === false ? 'Mở khóa' : 'Khóa'}</button>
+                       <button onClick={() => openEditModal(account, account.isActive === false)} disabled={anyMutationPending} className="min-h-11 text-xs rounded-md border px-3 py-2 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{account.isActive === false ? 'Mở khóa' : 'Khóa'}</button>
                       <button
                         onClick={() => {
-                          if (confirm(`Xóa tài khoản ${account.username}?`)) deleteMutation.mutate(account._id);
+                          setDeletingUser(account); setDeletionReason('');
                         }}
                          disabled={anyMutationPending}
                          className="min-h-11 text-xs rounded-md border border-red-200 text-red-700 px-3 py-2 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -409,6 +445,15 @@ export default function UserManagementPage() {
                     {departments.map((department) => <option key={department} value={department}>{department}</option>)}
                   </select>
                 </div>
+                {personalRole && <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={named} onChange={e => setForm({ ...form, isNamedAccount: e.target.checked })} />
+                  Xác nhận tài khoản do riêng người có họ tên trên sử dụng
+                </label>}
+                {handingOver && <div className="space-y-1">
+                  <label htmlFor="personal-password" className="text-sm font-medium">Mật khẩu tạm mới để bàn giao riêng *</label>
+                  <input id="personal-password" type="password" autoComplete="new-password" required value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} className="w-full rounded-md border px-3 py-2 text-sm" />
+                  <p className="text-xs text-slate-600">Hệ thống thu hồi phiên cũ và yêu cầu người nhận đổi mật khẩu lần đầu.</p>
+                </div>}
                 {form.role === 'DEPUTY_DIRECTOR' && (
                   <fieldset className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 space-y-3">
                     <legend className="px-1 text-sm font-semibold text-amber-900">Ủy quyền phê duyệt</legend>
@@ -447,6 +492,10 @@ export default function UserManagementPage() {
                     <p className="text-xs text-amber-800">Phó Tổng giám đốc phê duyệt trong phạm vi và thời hạn ủy quyền. Riêng hợp đồng mua sắm từ 20 triệu đồng phải do Tổng giám đốc duyệt.</p>
                   </fieldset>
                 )}
+                {accessChanged && <div className="space-y-1">
+                  <label htmlFor="access-reason" className="text-sm font-medium">Căn cứ phân quyền *</label>
+                  <textarea id="access-reason" required maxLength={500} value={form.accessReason} onChange={e => setForm({ ...form, accessReason: e.target.value })} placeholder="Số quyết định, văn bản phân công hoặc lý do thay đổi" className="w-full rounded-md border px-3 py-2 text-sm" />
+                </div>}
               </div>
               <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
                 <button type="button" onClick={() => setIsModalOpen(false)} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
@@ -459,6 +508,19 @@ export default function UserManagementPage() {
         </div>
       )}
 
+      {deletingUser && (
+        <div role="dialog" aria-modal="true" aria-labelledby="delete-account-title" className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4">
+          <form className="w-full max-w-md space-y-4 rounded-xl border bg-card p-6 shadow-lg" onSubmit={e => { e.preventDefault(); if (deletionReason.trim()) deleteMutation.mutate(deletingUser); }}>
+            <h2 id="delete-account-title" className="text-lg font-semibold">Xóa tài khoản {deletingUser.username}?</h2>
+            <label className="block text-sm font-medium" htmlFor="delete-reason">Căn cứ thu hồi quyền *</label>
+            <textarea id="delete-reason" required maxLength={500} value={deletionReason} onChange={e => setDeletionReason(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm" />
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={anyMutationPending} onClick={() => setDeletingUser(null)} className="min-h-11 rounded-md border px-4">Hủy</button>
+              <button type="submit" disabled={!deletionReason.trim() || anyMutationPending} className="min-h-11 rounded-md bg-red-700 px-4 text-white disabled:opacity-50">Xóa tài khoản</button>
+            </div>
+          </form>
+        </div>
+      )}
       {resetUser && (
         <div role="dialog" aria-modal="true" aria-labelledby="reset-password-title" className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card w-full max-w-md rounded-xl border shadow-lg overflow-hidden">
@@ -468,11 +530,12 @@ export default function UserManagementPage() {
             </div>
             <div className="p-6 space-y-3">
               <p className="text-sm text-muted-foreground">Tài khoản: <span className="font-medium text-foreground">{resetUser.username}</span></p>
+              <p className="text-sm">{resetUser.fullName} · {resetUser.department}</p>
               <label htmlFor="reset-password" className="block text-sm font-medium">Mật khẩu tạm thời</label><input id="reset-password" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-10 rounded-md border px-3 py-2 text-sm" /><p className="text-xs text-muted-foreground">Ít nhất 12 ký tự và không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt; không dùng mật khẩu mặc định chung.</p>
             </div>
             <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
               <button onClick={() => setResetUser(null)} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm border rounded-md disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
-              <button onClick={() => isStrongPassword(resetPassword) ? resetMutation.mutate({ id: resetUser._id, password: resetPassword }) : toast.error('Mật khẩu tạm thời cần ít nhất 12 ký tự, không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt.')} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
+              <button onClick={() => isStrongPassword(resetPassword) ? resetMutation.mutate({ account: resetUser, password: resetPassword }) : toast.error('Mật khẩu tạm thời cần ít nhất 12 ký tự, không quá 72 byte UTF-8, gồm chữ, số và ký tự đặc biệt.')} disabled={anyMutationPending} className="min-h-11 px-4 py-2 text-sm bg-blue-600 text-white rounded-md disabled:opacity-50">Đặt lại</button>
             </div>
           </div>
         </div>

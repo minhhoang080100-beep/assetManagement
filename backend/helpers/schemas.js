@@ -432,7 +432,13 @@ export const changePasswordSchema = z.object({
   newPassword: strongPasswordSchema,
 });
 
+const accessReasonSchema = nonEmptyString.max(500);
+const expectedUserUpdate = z.iso.datetime({ offset: true }).optional();
+export const deleteUserSchema = z.object({ accessReason: accessReasonSchema, expectedUpdatedAt: expectedUserUpdate });
+
 export const createUserSchema = z.object({
+  isNamedAccount: z.boolean().optional(),
+  accessReason: accessReasonSchema,
   username: nonEmptyString.max(100),
   password: strongPasswordSchema,
   fullName: nonEmptyString.max(200),
@@ -451,15 +457,20 @@ export const createUserSchema = z.object({
 });
 
 export const updateUserSchema = z.object({
+  isNamedAccount: z.boolean().optional(),
+  namedAccountPassword: strongPasswordSchema.optional(),
+  accessReason: accessReasonSchema.optional(),
+  expectedUpdatedAt: expectedUserUpdate,
   fullName: nonEmptyString.max(200).optional(),
   role: userRoleSchema.optional(),
   department: nonEmptyString.max(300).optional(),
   isActive: z.boolean().optional(),
   approvalDelegation: approvalDelegationSchema.optional(),
-}).refine((data) => Object.keys(data).length > 0, {
+}).refine((data) => Object.keys(data).some(key => key !== 'accessReason' && key !== 'expectedUpdatedAt'), {
   message: 'Cần ít nhất một thông tin cập nhật',
 });
 
 export const resetUserPasswordSchema = z.object({
   password: strongPasswordSchema,
+  expectedUpdatedAt: z.iso.datetime({ offset: true }).nullable(),
 });

@@ -3,7 +3,7 @@ import ProcurementNotice from '../models/ProcurementNotice.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import RepairRequest from '../models/RepairRequest.js';
 import AttachmentUpload from '../models/AttachmentUpload.js';
-import { isApprover, isHcth, isPrivileged } from './accessControl.js';
+import { canReadWorkflow, departmentScopedQuery, isPrivileged } from './accessControl.js';
 
 function sameDepartment(user, department) {
   return Boolean(user?.department)
@@ -69,45 +69,39 @@ export function canAccessAttachmentReferences(user, attachmentPath, references =
   // Repair/procurement list routes treat ADMIN as privileged. Notice and
   // maintenance list routes deliberately do not: ADMIN only sees its own
   // department there unless legacy HCTH compatibility is explicitly enabled.
-  const entityPrivileged = isPrivileged(user);
-  const workflowPrivileged = isHcth(user) || isApprover(user);
-
   const repairs = references.repairs || (references.repair ? [references.repair] : []);
   const procurements = references.procurements
     || (references.procurement ? [references.procurement] : []);
 
   if (repairs.some((repair) => (
     repairReferences(repair, attachmentPath, references.upload)
-      && (entityPrivileged || sameDepartment(user, repair.department))
+      && (isPrivileged(user, 'REPAIR') || sameDepartment(user, repair.department))
   ))) return true;
 
   if (procurements.some((procurement) => (
     procurementReferences(procurement, attachmentPath, references.upload)
-      && (entityPrivileged || sameDepartment(user, procurement.department))
+      && (isPrivileged(user, 'PROCUREMENT') || sameDepartment(user, procurement.department))
   ))) return true;
 
   if ((references.notices || []).some((notice) => (
     noticeReferences(notice, attachmentPath, references.upload)
-      && (workflowPrivileged || notice.status === 'Đã ban hành')
+      && (canReadWorkflow(user, 'PROCUREMENT') || notice.status === 'Đã ban hành')
   ))) return true;
 
   return (references.maintenancePlans || []).some((plan) => (
-    canAccessMaintenanceReference(user, plan, attachmentPath, workflowPrivileged, references.upload)
+    canAccessMaintenanceReference(user, plan, attachmentPath, canReadWorkflow(user, 'MAINTENANCE'), references.upload)
   ));
 }
 
 export async function canAccessStoredAttachment(user, filename) {
   const attachmentPath = `/uploads/${filename}`;
-  const entityPrivileged = isPrivileged(user);
-  const workflowPrivileged = isHcth(user) || isApprover(user);
   const department = String(user?.department || '').trim();
-  const entityScope = entityPrivileged ? {} : { department };
-  const noticeScope = workflowPrivileged ? {} : { status: 'Đã ban hành' };
+  const noticeScope = canReadWorkflow(user, 'PROCUREMENT') ? {} : { status: 'Đã ban hành' };
   const maintenanceReferences = [
     { 'notification.attachment': attachmentPath },
     { 'items.acceptance.attachment': attachmentPath },
   ];
-  const maintenanceScope = workflowPrivileged
+  const maintenanceScope = canReadWorkflow(user, 'MAINTENANCE')
     ? { $or: maintenanceReferences }
     : {
       $or: [
@@ -130,14 +124,14 @@ export async function canAccessStoredAttachment(user, filename) {
 
   const [repairs, procurements, notices, maintenancePlans, upload] = await Promise.all([
     RepairRequest.find({
-      ...entityScope,
+      ...departmentScopedQuery(user, 'REPAIR'),
       $or: [
         { attachment: attachmentPath },
         { 'acceptance.attachment': attachmentPath },
       ],
     }).select('department attachment acceptance.attachment archivedAt').lean().exec(),
     ProcurementRequest.find({
-      ...entityScope,
+      ...departmentScopedQuery(user, 'PROCUREMENT'),
       $or: [
         { attachment: attachmentPath },
         { contractAttachment: attachmentPath },

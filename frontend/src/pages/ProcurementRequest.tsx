@@ -11,13 +11,14 @@ import api from '../lib/api';
 import ProcurementPrintTemplate from '../components/templates/ProcurementPrintTemplate';
 import ProcurementPlanPrintTemplate from '../components/templates/ProcurementPlanPrintTemplate';
 import ProcurementHandoverPrintTemplate from '../components/templates/ProcurementHandoverPrintTemplate';
-import { canApproveScope, isApproverRole, isHcthRole } from '../lib/access';
+import { canApproveScope, isHcthRole } from '../lib/access';
 import type { AuthUser, Procurement, ProcurementHandover, ProcurementItem, ProcurementNotice, ProcurementPlan, Quotation, UploadResponse } from '../lib/types';
 import { writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../lib/procurementTimeline';
 import { formatStoredDate, formatVietnamDateInput } from '../lib/storedDate';
 import QueryErrorState from '../components/QueryErrorState';
+import DepartmentConfirmation from '../components/DepartmentConfirmation';
 import AttachmentLink from '../components/AttachmentLink';
 import { CONTRACT_THRESHOLD, getCommercialStage, prepareCommercialSubmission, requiresProcurementContract } from '../lib/procurementCommercial';
 
@@ -122,6 +123,7 @@ export default function ProcurementRequest() {
   const { user } = useOutletContext<OutletCtx>();
   const isHcth = isHcthRole(user.role);
   const canApprove = canApproveScope(user, 'PROCUREMENT');
+  const canReadPlans = isHcth || canApprove;
   const [isModalOpen, setIsModalOpen] = useState(false);
   const printRef = useRef(null);
   const planPrintRef = useRef(null);
@@ -235,9 +237,9 @@ export default function ProcurementRequest() {
   const planQuery = useQuery({
     queryKey: ['procurement-plans'],
     queryFn: () => api.get<ProcurementPlan[]>('/api/procurement-plans'),
-    enabled: isHcth || isApproverRole(user.role),
+    enabled: canReadPlans,
   });
-  const { data: procurementPlans = [] } = planQuery;
+  const procurementPlans = canReadPlans ? planQuery.data ?? [] : [];
 
   const addItemRow = () => {
     setFormItems([...formItems, { name: '', unit: 'Cái', quantity: 1, specs: '', estimatedPrice: 0 }]);
@@ -786,13 +788,13 @@ export default function ProcurementRequest() {
     );
   };
 
-  if (procurementQuery.isError || noticeQuery.isError || planQuery.isError) {
+  if (procurementQuery.isError || noticeQuery.isError || (canReadPlans && planQuery.isError)) {
     return (
       <QueryErrorState
         message="Không thể tải đủ phiếu, thông báo và kế hoạch mua sắm. Dữ liệu trống không được dùng thay cho lỗi tải."
         onRetry={() => {
           const retries: Promise<unknown>[] = [procurementQuery.refetch(), noticeQuery.refetch()];
-          if (isHcth || isApproverRole(user.role)) retries.push(planQuery.refetch());
+          if (canReadPlans) retries.push(planQuery.refetch());
           void Promise.all(retries);
         }}
         isRetrying={procurementQuery.isFetching || noticeQuery.isFetching || planQuery.isFetching}
@@ -889,6 +891,7 @@ export default function ProcurementRequest() {
                    <p className="text-sm"><span className="font-medium">Lý do:</span> {proc.reason}</p>
                    <p className="text-sm mt-2"><span className="font-medium">Dự toán:</span> {formatCurrency(proc.estimatedCost)} VNĐ</p>
                 </div>
+                <DepartmentConfirmation key={proc.revisionCount ?? 0} record={proc} user={user} resource="procurements" />
                  {proc.rejectionReason && (
                    <div role={proc.status === 'Từ chối' ? 'alert' : 'status'} className={`rounded-md border p-3 text-sm ${proc.status === 'Từ chối' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
                      <p className="font-semibold">{proc.status === 'Từ chối' ? 'Lý do từ chối' : 'Ý kiến từ chối gần nhất'}</p>

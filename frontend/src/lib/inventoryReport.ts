@@ -1,6 +1,11 @@
 import type { InventoryAudit } from './types';
 import { formatStoredDate } from './storedDate';
 
+export function inventoryRecorder(row: { checkedBy?: string; checkedByName?: string }): string {
+  if (row.checkedBy && row.checkedByName) return `${row.checkedByName} (${row.checkedBy})`;
+  return row.checkedBy || row.checkedByName || '';
+}
+
 export function inventoryReport(audit: InventoryAudit) {
   const closed = audit.status === 'Hoàn tất';
   const legacy = closed && audit.inventoryVersion !== 2
@@ -18,14 +23,14 @@ export function inventoryReport(audit: InventoryAudit) {
       condition: found || historical ? item.condition ?? null : null,
       recommendation: found || historical ? item.recommendation ?? '' : '',
       note: item.note ?? '', exception: item.reconciliationNote ?? '',
-      by: item.checkedBy ?? '', date: formatStoredDate(item.checkedAt, ''),
+      by: inventoryRecorder(item), date: formatStoredDate(item.checkedAt, ''),
     };
   });
   for (const extra of audit.extras ?? []) {
     rows.push({
       code: extra.equipmentCode ?? '', name: extra.equipmentName, department: audit.department ?? '',
       result: 'Ngoài sổ', book: '', bookCondition: null, actual: '', condition: null,
-      recommendation: '', note: extra.note, exception: '', by: extra.checkedBy ?? '',
+      recommendation: '', note: extra.note, exception: '', by: inventoryRecorder(extra),
       date: formatStoredDate(extra.checkedAt, ''),
     });
   }

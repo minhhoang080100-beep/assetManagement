@@ -53,27 +53,32 @@ test('legacy users start at password version zero but legacy JWTs are rejected',
 
 test('new and reset passwords follow the release password policy', () => {
   const strong = 'MatkhauRieng!2026';
+  const expectedUpdatedAt = '2026-12-04T09:00:00.000Z';
+  const validResetPassword = password => resetUserPasswordSchema.safeParse({ password, expectedUpdatedAt }).success;
   assert.equal(changePasswordSchema.safeParse({ currentPassword: 'old', newPassword: strong }).success, true);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: strong }).success, true);
+  assert.equal(validResetPassword(strong), true);
+  assert.equal(resetUserPasswordSchema.safeParse({ password: strong }).success, false);
+  assert.equal(resetUserPasswordSchema.safeParse({ password: strong, expectedUpdatedAt: null }).success, true);
   assert.equal(createUserSchema.safeParse({
     username: 'release_user',
+    accessReason: 'Quyết định phân công thử nghiệm',
     password: strong,
     fullName: 'Release User',
     role: 'USER',
     department: 'Đơn vị kiểm thử',
   }).success, true);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: 'short' }).success, false);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: 'KhongKyTuDacBiet2026' }).success, false);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: 'KhongCoChuSo!' }).success, false);
+  assert.equal(validResetPassword('short'), false);
+  assert.equal(validResetPassword('KhongKyTuDacBiet2026'), false);
+  assert.equal(validResetPassword('KhongCoChuSo!'), false);
   const exactly72Bytes = `A1!${'x'.repeat(69)}`;
   const over72AsciiBytes = `${exactly72Bytes}a`;
   const over72Utf8Bytes = `A1!${'đ'.repeat(35)}`;
   assert.equal(Buffer.byteLength(exactly72Bytes, 'utf8'), 72);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: exactly72Bytes }).success, true);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: over72AsciiBytes }).success, false);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: over72Utf8Bytes }).success, false);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: `${exactly72Bytes}first` }).success, false);
-  assert.equal(resetUserPasswordSchema.safeParse({ password: `${exactly72Bytes}second` }).success, false);
+  assert.equal(validResetPassword(exactly72Bytes), true);
+  assert.equal(validResetPassword(over72AsciiBytes), false);
+  assert.equal(validResetPassword(over72Utf8Bytes), false);
+  assert.equal(validResetPassword(`${exactly72Bytes}first`), false);
+  assert.equal(validResetPassword(`${exactly72Bytes}second`), false);
 });
 
 test('password inputs preserve deliberate leading and trailing spaces consistently', () => {

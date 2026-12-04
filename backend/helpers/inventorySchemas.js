@@ -28,6 +28,15 @@ export const inventoryExtraSchema = z.object({
 
 export const inventoryRevisionSchema = z.object({ expectedRevision });
 
+export const assignInventoryCountersSchema = z.object({
+  expectedRevision,
+  reason: nonEmptyString.max(500),
+  counters: z.array(z.object({
+    userId: z.string().regex(/^[a-f\d]{24}$/i).transform(value => value.toLowerCase()),
+    identityVersion: z.number().int().nonnegative(),
+  }).strict()).refine(people => new Set(people.map(person => person.userId)).size === people.length, 'Danh sách người kiểm đếm bị trùng.'),
+}).strict();
+
 export const completeInventoryAuditSchema = z.object({
   status: z.literal('Hoàn tất'),
   expectedRevision,

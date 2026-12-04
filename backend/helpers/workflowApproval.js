@@ -1,16 +1,20 @@
 import User from '../models/User.js';
 import { APPROVAL_SCOPES, canUserApproveScope } from './delegation.js';
+import { passwordVersionFilter } from './passwordVersion.js';
 
 export { APPROVAL_SCOPES };
 
 export function workflowApproverFilter(jwtUser, scope, at = new Date()) {
-  if (!APPROVAL_SCOPES.includes(scope) || !['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(jwtUser?.role)) {
+  if (!APPROVAL_SCOPES.includes(scope) || !['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(jwtUser?.role)
+    || !Number.isInteger(jwtUser.passwordVersion) || jwtUser.passwordVersion < 0) {
     return null;
   }
   const filter = {
     _id: jwtUser.id,
     role: jwtUser.role,
     isActive: { $ne: false },
+    mustChangePassword: false,
+    ...passwordVersionFilter(jwtUser.passwordVersion),
   };
   if (jwtUser.role === 'DEPUTY_DIRECTOR') {
     Object.assign(filter, {
@@ -40,7 +44,7 @@ export async function canApproveWorkflow(jwtUser, scope, { session } = {}) {
     ? User.findOneAndUpdate(
       filter,
       { $inc: { approvalAuthorityRevision: 1 } },
-      { returnDocument: 'after', session },
+      { returnDocument: 'after', session, timestamps: false },
     )
     : User.findOne(filter);
   query = query.select('role isActive approvalDelegation').lean();

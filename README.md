@@ -86,6 +86,10 @@ Không đặt các biến xác nhận này trong cấu hình production. Script 
 
 ## Kiểm kê cuối năm cho HCTH
 
+Trong **Tài khoản**, quản trị viên xác nhận tài khoản do riêng một nhân viên hoặc quản lý đơn vị sử dụng, nhập họ tên và ghi căn cứ. Khi chuyển tài khoản dùng chung sang cá nhân, quản trị viên đặt mật khẩu tạm mới và bàn giao cho người nhận. Người nhận đổi mật khẩu khi đăng nhập.
+
+Trong biên bản đang kiểm, HCTH chọn **Phân công người kiểm đếm**, chọn người và ghi căn cứ phân công. Người được giao có thể ghi kết quả và tài sản ngoài sổ trên biên bản đó, kể cả khi hỗ trợ đơn vị khác. Người cùng đơn vị có thể xem, in hoặc xuất biên bản thuộc phạm vi của mình. HCTH rà soát và chốt biên bản.
+
 1. Mở **Kiểm kê & Thanh lý**, chọn **Đơn vị kiểm kê**, nhập kỳ và tên biên bản rồi chọn **Lập biên bản theo đơn vị**. Hệ thống lấy danh mục còn hoạt động của đơn vị tại thời điểm lập. Có thể in phiếu đang kiểm để mang xuống hiện trường.
 2. Tìm theo mã hoặc tên tài sản và chọn **Ghi kết quả**. Với **Đã thấy**, nhập tình trạng và phần trăm chất lượng thực tế. Với **Không tìm thấy**, ghi căn cứ hoặc nơi đã tìm. Bộ lọc **Chưa kiểm** giúp tiếp tục công việc ở phiên sau.
 3. Dùng **Ghi tài sản ngoài sổ** cho thiết bị phát hiện tại chỗ. Ghi tên, mã tem nếu có và vị trí để đối chiếu. Dòng này được lưu trong biên bản để HCTH xác minh trước khi lập hồ sơ tài sản.

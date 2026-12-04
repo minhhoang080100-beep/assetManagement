@@ -9,6 +9,8 @@ const userSchema = new mongoose.Schema({
   mustChangePassword: { type: Boolean, default: true, index: true },
   passwordChangedAt: { type: Date },
   fullName: { type: String, required: true, trim: true },
+  isNamedAccount: { type: Boolean, default: false },
+  inventoryIdentityVersion: { type: Number, default: 0, min: 0 },
   role: { type: String, enum: ['ADMIN', 'HCTH', 'MANAGER', 'USER', 'DIRECTOR', 'DEPUTY_DIRECTOR'], default: 'USER' },
   department: { type: String, required: true, trim: true, index: true },
   isActive: { type: Boolean, default: true, index: true },

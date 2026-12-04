@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useReactToPrint } from 'react-to-print';
+import { useQueryClient } from '@tanstack/react-query';
 import { Download, Printer } from 'lucide-react';
 import toast from 'react-hot-toast';
 import type { InventoryAudit } from '../lib/types';
 import { formatStoredDate } from '../lib/storedDate';
 import { inventoryReport, inventoryReportFilename, inventoryWorkbook } from '../lib/inventoryReport';
 import { assertPageSession } from '../lib/pageSession';
+import api, { ApiError } from '../lib/api';
+import { getErrorMessage } from '../lib/errors';
 
 const pageStyle = `
   @page { size: A4 landscape; margin: 12mm; }
@@ -48,40 +51,50 @@ function Paper({ audit }: { audit: InventoryAudit }) {
 }
 
 export default function InventoryReportActions({ audit }: { audit: InventoryAudit }) {
+  const queryClient = useQueryClient();
   const contentRef = useRef<HTMLDivElement>(null);
   const [printSnapshot, setPrintSnapshot] = useState<InventoryAudit | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const filename = inventoryReportFilename(audit);
+  const [preparing, setPreparing] = useState<'print' | 'excel' | null>(null);
   const print = useReactToPrint({
-    contentRef, documentTitle: filename, pageStyle,
+    contentRef, documentTitle: () => contentRef.current?.dataset.printTitle || inventoryReportFilename(audit), pageStyle,
     onAfterPrint: () => setPrintSnapshot(null),
     onPrintError: () => { setPrintSnapshot(null); toast.error('Không thể mở bản in kiểm kê.'); },
   });
-  async function download() {
-    setExporting(true);
+  async function exportReport(format: 'print' | 'excel') {
+    setPreparing(format);
     try {
-      const workbook = await inventoryWorkbook(audit);
+      const current = await api.get<InventoryAudit>('/api/inventory/audits/' + encodeURIComponent(audit._id));
+      if (format === 'print') {
+        flushSync(() => setPrintSnapshot(current));
+        print();
+        return;
+      }
+      const workbook = await inventoryWorkbook(current);
       const buffer = await workbook.xlsx.writeBuffer();
       assertPageSession();
       const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename + '.xlsx';
+      a.download = inventoryReportFilename(current) + '.xlsx';
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch { toast.error('Không thể xuất kết quả kiểm kê. Vui lòng tải lại biên bản và thử lại.'); }
-    finally { setExporting(false); }
+    } catch (error: unknown) {
+      if (error instanceof ApiError && [403, 404].includes(error.status)) {
+        void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
+      }
+      toast.error(getErrorMessage(error, 'Không thể tải biên bản để in hoặc xuất Excel.'));
+    } finally { setPreparing(null); }
   }
   const button = 'inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm hover:bg-muted focus-visible:outline-2 disabled:opacity-60';
   return <div className="flex flex-wrap gap-2">
-    <button type="button" className={button} onClick={() => {
-      try { assertPageSession(); } catch { toast.error('Phiên đăng nhập đã thay đổi. Vui lòng tải lại.'); return; }
-      flushSync(() => setPrintSnapshot(audit));
-      print();
-    }}><Printer size={16} aria-hidden="true" />{audit.status === 'Hoàn tất' ? 'In biên bản để ký' : 'In phiếu đang kiểm'}</button>
-    <button type="button" className={button} disabled={exporting} onClick={download}>
-      <Download size={16} aria-hidden="true" />{exporting ? 'Đang xuất…' : 'Xuất kết quả Excel'}
+    <button type="button" className={button} disabled={!!preparing} onClick={() => void exportReport('print')}>
+      <Printer size={16} aria-hidden="true" />{preparing === 'print' ? 'Đang chuẩn bị bản in…' : audit.status === 'Hoàn tất' ? 'In biên bản để ký' : 'In phiếu đang kiểm'}
     </button>
-    {printSnapshot && <div hidden><div ref={contentRef}><Paper audit={printSnapshot} /></div></div>}
+    <button type="button" className={button} disabled={!!preparing} onClick={() => void exportReport('excel')}>
+      <Download size={16} aria-hidden="true" />{preparing === 'excel' ? 'Đang xuất…' : 'Xuất kết quả Excel'}
+    </button>
+    {printSnapshot && <div hidden><div ref={contentRef} data-print-title={inventoryReportFilename(printSnapshot)}>
+      <Paper audit={printSnapshot} />
+    </div></div>}
   </div>;
 }

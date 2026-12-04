@@ -3,15 +3,18 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
+import { inventoryRecorder } from '../lib/inventoryReport';
 import type { InventoryAudit, InventoryItem, InventoryPresence, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
 import InventoryCustodyPanel from './InventoryCustodyPanel';
+import InventoryCounterForm from './InventoryCounterForm';
 import { countButton, countInput, saveButton, InventoryObservationForm, InventoryExtraForm } from './InventoryCountForms';
 
 type Editor = { revision: number } & (
   | { kind: 'item'; item: InventoryItem }
   | { kind: 'extra'; entry?: InventoryExtra }
   | { kind: 'remove'; entry: InventoryExtra }
+  | { kind: 'counters' }
   | { kind: 'close' }
 );
 type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string; closes?: boolean };
@@ -19,17 +22,20 @@ const presenceLabel = { unchecked: 'Chưa kiểm', found: 'Đã thấy', missing
 const pageSize = 25;
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
-export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
-  audit: InventoryAudit; canEdit: boolean; open: boolean; onToggle: () => void;
+export default function InventoryAuditCard({ audit, isHcth, open, onToggle }: {
+  audit: InventoryAudit; isHcth: boolean; open: boolean; onToggle: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [draftEditor, setEditor] = useState<Editor | null>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<InventoryPresence | 'all'>('all');
   const [page, setPage] = useState(1);
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
-  const editable = canEdit && audit.status === 'Đang kiểm kê';
+  const canManage = isHcth && audit.status === 'Đang kiểm kê';
+  const editable = audit.status === 'Đang kiểm kê' && (isHcth || audit.canRecord === true);
+  const editor = (draftEditor?.kind === 'counters' || draftEditor?.kind === 'close' ? canManage : editable) ? draftEditor : null;
+  const assigned = audit.counters ?? [];
   const extras = audit.extras ?? [];
   const checked = audit.items.filter(item => item.presence === 'found' || item.presence === 'missing').length;
   const missing = audit.items.filter(item => item.presence === 'missing').length;
@@ -53,11 +59,13 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
       setStale(false);
       toast.success(request.message);
     },
-    onError: (reason: unknown) => {
+    onError: (reason: unknown, request) => {
       setError(getErrorMessage(reason, 'Không thể lưu biên bản. Vui lòng thử lại.'));
-      if (reason instanceof ApiError && reason.status === 409) {
+      if (request.suffix === '/counters') void queryClient.invalidateQueries({ queryKey: ['inventory-counter-candidates'] });
+      if (reason instanceof ApiError && [403, 404, 409].includes(reason.status)) {
         setStale(true);
         void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
+        if (reason.status !== 409) toast.error('Quyền truy cập đã thay đổi. Đang tải lại danh sách biên bản.');
       }
     },
   });
@@ -90,6 +98,19 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
       : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
     {open && <>
       <InventoryReportActions audit={audit} />
+      {isHcth && (canManage || assigned.length > 0) && <section aria-label="Phân công kiểm đếm" className="space-y-2">
+        <h4 className="text-sm font-medium">Người được phân công kiểm đếm</h4>
+        <p className="break-words text-sm">{assigned.length > 0
+          ? assigned.map(person => person.fullName + ' (' + person.username + ')').join(', ') : 'Chưa phân công'}</p>
+        {canManage && !editor && <button type="button" className={countButton}
+          onClick={() => edit({ kind: 'counters', revision })}>Phân công người kiểm đếm</button>}
+        {canManage && editor?.kind === 'counters' && <InventoryCounterForm assigned={assigned} busy={busy}
+          outdated={outdated} onCancel={() => edit(null)} onSave={(counters, reason) => mutation.mutate({
+            method: 'put', suffix: '/counters', body: { counters, reason, expectedRevision: editor.revision },
+            message: 'Đã lưu phân công kiểm đếm',
+          })} />}
+      </section>}
+      {!isHcth && editable && <p className="text-sm font-medium text-emerald-800">Bạn được phân công ghi kết quả trên biên bản này.</p>}
       {audit.status === 'Hoàn tất' && <InventoryCustodyPanel record={audit} kind="audits" />}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-sm">Tìm tài sản trong biên bản
@@ -122,7 +143,7 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
           {(item.bookStatus || item.bookCondition != null) && <p className="text-sm text-muted-foreground">Theo sổ: {[item.bookStatus, item.bookCondition != null ? item.bookCondition + '%' : ''].filter(Boolean).join(' · ')}</p>}
           {(item.presence === 'found' || (legacyClosed && !item.presence)) && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
           {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
-          {(item.checkedBy || item.checkedAt) && <p className="text-sm text-muted-foreground">{[item.checkedBy, item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
+          {(item.checkedBy || item.checkedByName || item.checkedAt) && <p className="text-sm text-muted-foreground">{[inventoryRecorder(item), item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
           {item.reconciliationNote && <p className="text-sm text-amber-800">Cần đối chiếu: {item.reconciliationNote}</p>}
           {editable && editor?.kind === 'item' && editor.item.equipmentCode === item.equipmentCode && <InventoryObservationForm
             item={editor.item} disabled={busy || outdated} onCancel={() => edit(null)}
@@ -141,7 +162,7 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
         {extras.map(entry => <div key={entry._id} className="space-y-1 rounded-md border p-3 text-sm">
           <p className="break-words font-semibold">{entry.equipmentName}{entry.equipmentCode && ' · ' + entry.equipmentCode}</p>
           <p className="whitespace-pre-wrap break-words">{entry.note}</p>
-          <p className="text-muted-foreground">{entry.checkedBy} · {dateTime(entry.checkedAt)}</p>
+          <p className="text-muted-foreground">{inventoryRecorder(entry)} · {dateTime(entry.checkedAt)}</p>
           {editable && !editor && <div className="flex flex-wrap gap-2">
             <button type="button" className={countButton} onClick={() => edit({ kind: 'extra', entry, revision })}>Sửa dòng</button>
             <button type="button" className={countButton} onClick={() => edit({ kind: 'remove', entry, revision })}>Bỏ dòng</button>
@@ -162,10 +183,10 @@ export default function InventoryAuditCard({ audit, canEdit, open, onToggle }: {
           <button type="button" className={countButton} disabled={busy} onClick={() => edit(null)}>Hủy</button>
         </div>}
       </section>
-      {editable && !editor && <button className={saveButton} disabled={remaining > 0} onClick={() => edit({ kind: 'close', revision })}>
+      {canManage && !editor && <button className={saveButton} disabled={remaining > 0} onClick={() => edit({ kind: 'close', revision })}>
         Chốt biên bản
       </button>}
-      {editable && editor?.kind === 'close' && <div className="space-y-2 rounded-md border border-emerald-300 p-3">
+      {canManage && editor?.kind === 'close' && <div className="space-y-2 rounded-md border border-emerald-300 p-3">
         <p>Chốt {audit.items.length} dòng theo sổ và {extras.length} dòng ngoài sổ của biên bản này? Sau khi chốt, kết quả chỉ còn được xem và in.</p>
         <button type="button" className={saveButton} disabled={busy || outdated || remaining > 0} onClick={() => mutation.mutate({
           method: 'put', body: { status: 'Hoàn tất', expectedRevision: editor.revision },

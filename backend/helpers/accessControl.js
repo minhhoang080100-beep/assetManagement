@@ -1,4 +1,4 @@
-import { isWorkflowApprover } from './delegation.js';
+import { canUserApproveScope, isWorkflowApprover } from './delegation.js';
 
 export const APPROVER_ROLES = ['DIRECTOR', 'DEPUTY_DIRECTOR'];
 export const HCTH_ROLE = 'HCTH';
@@ -17,18 +17,24 @@ export function isHcth(user) {
   return user?.role === 'ADMIN' && process.env.HCTH_LEGACY_ADMIN_COMPAT === 'true';
 }
 
-export function isPrivileged(user) {
-  return user?.role === 'ADMIN' || isHcth(user) || isApprover(user);
+export function canReadWorkflow(user, scope) {
+  return isHcth(user) || canUserApproveScope(user, scope);
 }
 
-export function departmentScopedQuery(user) {
-  if (isPrivileged(user)) return {};
-  return { department: user.department };
+export function isPrivileged(user, scope) {
+  return user?.role === 'ADMIN' || isHcth(user)
+    || (user?.role === 'DIRECTOR' && user.isActive !== false)
+    || canUserApproveScope(user, scope);
 }
 
-export function canAccessDepartment(user, department) {
-  if (isPrivileged(user)) return true;
-  return String(department || '') === String(user?.department || '');
+export function departmentScopedQuery(user, scope) {
+  if (isPrivileged(user, scope)) return {};
+  return { department: user?.department || { $in: [] } };
+}
+
+export function canAccessDepartment(user, department, scope) {
+  if (isPrivileged(user, scope)) return true;
+  return Boolean(department) && department === user?.department;
 }
 
 export function forbid(res, message = 'Bạn không có quyền thực hiện thao tác này.') {

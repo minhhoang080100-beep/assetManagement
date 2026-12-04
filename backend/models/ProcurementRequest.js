@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { departmentConfirmationSchema } from './departmentConfirmationSchema.js';
 
 const procurementItemSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true },
@@ -35,6 +36,7 @@ const procurementRequestSchema = new mongoose.Schema({
     procurementNoticeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ProcurementNotice', index: true },
     status: { type: String, enum: ['Chờ duyệt', 'Đã lập kế hoạch', 'TGĐ phê duyệt', 'Từ chối', 'Đang thực hiện', 'Hoàn tất', 'Đã nhập kho'], default: 'Chờ duyệt' },
     requestedBy: { type: String, trim: true },
+    departmentConfirmation: departmentConfirmationSchema,
     requesterName: { type: String, trim: true },
     requestedDate: { type: Date, default: Date.now },
     hcthOpinion: { type: String, trim: true },

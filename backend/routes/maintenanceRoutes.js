@@ -12,7 +12,7 @@ import {
   maintenanceNoticeSchema,
   updateMaintenancePlanSchema,
 } from '../helpers/schemas.js';
-import { isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
+import { canReadWorkflow, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
@@ -141,7 +141,7 @@ async function releaseMaintenanceReservations(plan, session) {
 
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    if (isHcth(req.user) || isApprover(req.user)) {
+    if (canReadWorkflow(req.user, 'MAINTENANCE')) {
       const plans = await MaintenancePlan.find({ archivedAt: null }).sort({ createdAt: -1 });
       return res.json(plans);
     }
@@ -337,7 +337,7 @@ router.put('/:id', authMiddleware, validateBody(updateMaintenancePlanSchema), as
         );
       }
 
-      if (isApprover(req.user)) {
+      if (['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status)) {
         if (!(await canApproveWorkflow(req.user, 'MAINTENANCE', { session }))) {
           throw Object.assign(new Error('Phó Tổng giám đốc chưa có ủy quyền bảo dưỡng còn hiệu lực.'), { statusCode: 403 });
         }
@@ -370,14 +370,14 @@ router.put('/:id', authMiddleware, validateBody(updateMaintenancePlanSchema), as
           approvedDate: 1,
         });
       }
-      if (isApprover(req.user) && req.body.status === 'TGĐ phê duyệt') {
+      if (req.body.status === 'TGĐ phê duyệt') {
         await validateMaintenanceItems(plan, session);
         clearCurrentRejection(plan);
         changes.approvedBy = req.user.username;
         changes.approvedDate = new Date();
         Object.assign(unsetFields, { rejectionReason: 1, rejectedBy: 1, rejectedDate: 1 });
       }
-      if (isApprover(req.user) && req.body.status === 'Từ chối') {
+      if (req.body.status === 'Từ chối') {
         rejectionTrace = recordRejectionTrace(plan, {
           reason: req.body.rejectionReason,
           rejectedBy: req.user.username,

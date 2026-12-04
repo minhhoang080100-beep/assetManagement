@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { passwordVersionFilter } from '../helpers/passwordVersion.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import User from '../models/User.js';
@@ -23,13 +24,6 @@ const INVALID_LOGIN_PASSWORD_HASH = '$2b$12$LB5dZ5rIS.A84MuugqZh6ud6ZAOJ/BsL/Ny1
 
 function httpError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode, expose: true });
-}
-
-function passwordVersionFilter(version) {
-  if (version === 0) {
-    return { $or: [{ passwordVersion: 0 }, { passwordVersion: { $exists: false } }] };
-  }
-  return { passwordVersion: version };
 }
 
 // POST /api/auth/login
@@ -67,6 +61,7 @@ router.post('/login', loginRateLimit, validateBody(loginSchema), async (req, res
       user: {
         username: user.username,
         fullName: user.fullName,
+        isNamedAccount: user.isNamedAccount === true,
         role: user.role,
         department: user.department,
         mustChangePassword,
@@ -84,7 +79,7 @@ router.post('/login', loginRateLimit, validateBody(loginSchema), async (req, res
 router.get('/me', authMiddleware, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id)
-      .select('username fullName role department approvalDelegation mustChangePassword isActive')
+      .select('username fullName role department isNamedAccount approvalDelegation mustChangePassword isActive')
       .lean();
     if (!user || user.isActive === false) {
       return res.status(401).json({ message: 'Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.' });
@@ -92,6 +87,7 @@ router.get('/me', authMiddleware, async (req, res, next) => {
     return res.json({
       username: user.username,
       fullName: user.fullName,
+      isNamedAccount: user.isNamedAccount === true,
       role: user.role,
       department: user.department,
       mustChangePassword: user.mustChangePassword !== false,

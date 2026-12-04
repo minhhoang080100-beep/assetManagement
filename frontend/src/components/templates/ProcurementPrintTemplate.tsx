@@ -1,4 +1,6 @@
 import React from 'react';
+import type { UnitConfirmation } from '../../lib/types';
+import { ConfirmationSummary } from '../DepartmentConfirmation';
 import { formatVietnameseDocumentDate } from '../../lib/storedDate';
 
 interface ProcurementItem {
@@ -9,6 +11,7 @@ interface ProcurementItem {
 }
 
 interface Procurement {
+  departmentConfirmation?: UnitConfirmation;
   department: string;
   requestedDate?: string;
   requesterName?: string;
@@ -88,6 +91,7 @@ export default function ProcurementPrintTemplate({ selectedProc, printRef }: Pro
         <div className="space-y-3 mb-8 leading-relaxed">
           <p><span className="font-bold">Lý do đề nghị:</span> {selectedProc.reason || '..................................................................................................'}</p>
           <p><span className="font-bold">Ý kiến HCTH:</span> {selectedProc.hcthOpinion || '..................................................................................................'}</p>
+          <ConfirmationSummary value={selectedProc.departmentConfirmation} />
         </div>
         <div className="grid grid-cols-4 gap-5 mt-12 text-center font-bold text-sm">
           <div>

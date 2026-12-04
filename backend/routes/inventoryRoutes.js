@@ -5,15 +5,17 @@ import DisposalRequest from '../models/DisposalRequest.js';
 import Equipment from '../models/Equipment.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
+import User from '../models/User.js';
 import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
-import { completeInventoryAuditSchema, inventoryExtraSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
+import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
 import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from '../helpers/inventoryResults.js';
 import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
-import { departmentScopedQuery, forbid, isApprover, isHcth, requireHcth } from '../helpers/accessControl.js';
-import { canApproveWorkflow, requireWorkflowApprover } from '../helpers/workflowApproval.js';
+import { inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
+import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustody.js';
 import { registerCustodyRoutes } from './inventoryCustody.js';
@@ -32,16 +34,16 @@ import {
 const router = Router();
 registerCustodyRoutes(router, '/audits', InventoryAudit, 'Hoàn tất', 5, 'Biên bản kiểm kê');
 registerCustodyRoutes(router, '/disposals', DisposalRequest, 'Đã thanh lý', 10, 'Hồ sơ thanh lý');
-const requireDisposalApprover = requireWorkflowApprover('DISPOSAL');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
 
 function workflowError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-function guardDisposalApprover(req, res, next) {
-  if (!isApprover(req.user)) return next();
-  return requireDisposalApprover(req, res, next);
+function inaccessibleCount(user) {
+  return isHcth(user)
+    ? workflowError(404, 'Không tìm thấy biên bản kiểm kê.')
+    : workflowError(403, 'Bạn chưa được phân công ghi kết quả trên biên bản này.');
 }
 
 async function findActiveEquipmentWorkflow(equipment, session) {
@@ -66,18 +68,71 @@ async function findActiveEquipmentWorkflow(equipment, session) {
 
 router.get('/audits', authMiddleware, async (req, res, next) => {
   try {
-    const scope = departmentScopedQuery(req.user);
-    // A legacy report can be headed by one unit and list other units inside.
-    // Only a privileged reader may see/sign such a report as a whole.
-    if (Object.hasOwn(scope, 'department')) {
-      if (!scope.department) return res.json([]);
-      scope.items = { $not: { $elemMatch: { department: { $ne: scope.department } } } };
-    }
-    const audits = await InventoryAudit.find(custodyReadScope(req.user, scope, 'Hoàn tất')).sort({ createdAt: -1 }).lean();
-    res.json(audits.map(row => archivedRecordView(row, req.user, 'Hoàn tất', 5)));
+    const audits = await InventoryAudit.find(inventoryReadScope(req.user)).select('+completionToken').sort({ createdAt: -1 }).lean();
+    res.json(audits.map(row => inventoryReportView(row, req.user)));
   } catch (error) {
     next(error);
   }
+});
+
+router.get('/audits/:id', authMiddleware, async (req, res, next) => {
+  try {
+    const report = await InventoryAudit.findOne({ _id: req.params.id, ...inventoryReadScope(req.user) }).select('+completionToken').lean();
+    if (!report) throw workflowError(404, 'Không tìm thấy biên bản kiểm kê.');
+    res.json(inventoryReportView(report, req.user));
+  } catch (error) { next(error); }
+});
+
+router.get('/counters', authMiddleware, requireHcth, async (req, res, next) => {
+  try {
+    const candidates = await User.find(inventoryCandidateFilter)
+      .select('username fullName department inventoryIdentityVersion').sort({ department: 1, fullName: 1, username: 1 }).lean();
+    res.json(candidates.map(({ inventoryIdentityVersion, ...person }) => ({ ...person, identityVersion: inventoryIdentityVersion ?? 0 })));
+  } catch (error) { next(error); }
+});
+
+router.put('/audits/:id/counters', authMiddleware, requireHcth, validateBody(assignInventoryCountersSchema), async (req, res, next) => {
+  try {
+    const { counters: selected, expectedRevision, reason } = req.body;
+    const expectedVersions = new Map(selected.map(person => [person.userId, person.identityVersion]));
+    const counterIds = [...expectedVersions.keys()];
+    const updated = await withTransactionalAudit(async ({ session, audit }) => {
+      await lockInventoryActor(req.user, session);
+      const openRevision = {
+        _id: req.params.id, status: 'Đang kiểm kê', completionToken: { $exists: false },
+        ...inventoryRevisionFilter(expectedRevision),
+      };
+      const before = await InventoryAudit.findOne(openRevision).select('counters').session(session).lean();
+      if (!before) throw workflowError(409, 'Biên bản đã chốt hoặc vừa thay đổi. Vui lòng tải lại trước khi phân công.');
+      const users = await User.find({
+        _id: { $in: counterIds }, ...inventoryCandidateFilter,
+      }).select('username fullName department inventoryIdentityVersion').sort({ _id: 1 }).session(session).lean();
+      if (users.length !== counterIds.length) throw workflowError(409, 'Danh sách người đủ điều kiện kiểm đếm đã thay đổi. Tải lại và đối chiếu phân công.');
+      const counters = users.map(({ _id: userId, username, fullName, department, inventoryIdentityVersion }) => {
+        const identityVersion = inventoryIdentityVersion ?? 0;
+        if (expectedVersions.get(String(userId)) !== identityVersion) {
+          throw workflowError(409, 'Thông tin tài khoản kiểm đếm vừa thay đổi. Tải lại và xác nhận người được phân công.');
+        }
+        return { userId, username, fullName, department, identityVersion };
+      });
+      if (counters.length) {
+        // A concurrent account handover must serialize with the assignment of this exact identity.
+        await User.updateMany({ _id: { $in: counterIds } }, { $inc: { approvalAuthorityRevision: 1 } }, { session, timestamps: false });
+      }
+      const report = await InventoryAudit.findOneAndUpdate(openRevision, { $set: { counters }, $inc: { revision: 1 } },
+        { session, runValidators: true, returnDocument: 'after' }).lean();
+      if (!report) throw workflowError(409, 'Biên bản vừa thay đổi; vui lòng tải lại.');
+      const describe = list => (list || []).map(counter =>
+        `${counter.fullName} - ${counter.username} (${counter.userId}, ${counter.department}, phiên bản định danh ${counter.identityVersion ?? 'chưa ghi'})`
+      ).join(', ') || 'chưa phân công';
+      await audit({
+        action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(report._id), user: req.user.username,
+        details: `Phân công người kiểm đếm. Trước: ${describe(before.counters)}. Sau: ${describe(counters)}.\nCăn cứ: ${reason}`,
+      });
+      return report;
+    });
+    res.json(inventoryReportView(updated, req.user));
+  } catch (error) { next(error); }
 });
 
 router.post('/audits', authMiddleware, requireHcth, validateBody(createInventoryAuditSchema), async (req, res, next) => {
@@ -96,7 +151,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
     const existing = await InventoryAudit.findById(identity.id).lean();
     if (existing) {
       if (existing.creationKey !== identity.digest) throw workflowError(409, 'Định danh trùng với hồ sơ khác; cần đối chiếu trước khi lập.');
-      return res.json({ ...archivedRecordView(existing, req.user, 'Hoàn tất', 5), creationOutcome: 'existing' });
+      return res.json({ ...inventoryReportView(existing, req.user), creationOutcome: 'existing' });
     }
     if (recountOf) {
       const previous = await InventoryAudit.findById(recountOf).select('department period status creationScope items.equipmentCode items.department').lean();
@@ -116,6 +171,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
     let audit;
     try {
       audit = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
+        await lockInventoryActor(req.user, session);
         const assets = await Equipment.find({
           department, archivedAt: null, status: { $ne: 'Thanh lý' },
           ...(equipmentCodes && { code: { $in: equipmentCodes } }),
@@ -157,38 +213,37 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
       if (error.code !== 11000) throw error;
       const winner = await InventoryAudit.findById(identity.id).lean();
       if (winner?.creationKey !== identity.digest) throw error;
-      return res.json({ ...archivedRecordView(winner, req.user, 'Hoàn tất', 5), creationOutcome: 'existing' });
+      return res.json({ ...inventoryReportView(winner, req.user), creationOutcome: 'existing' });
     }
-    res.status(201).json({ ...audit.toObject(), creationOutcome: 'created' });
+    res.status(201).json({ ...inventoryReportView(audit.toObject(), req.user), creationOutcome: 'created' });
   } catch (error) {
     next(error);
   }
 });
 
-router.patch('/audits/:id/items/:equipmentCode', authMiddleware, requireHcth, validateBody(updateInventoryItemResultSchema), async (req, res, next) => {
+router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(updateInventoryItemResultSchema), async (req, res, next) => {
   try {
     const equipmentCode = String(req.params.equipmentCode || '').trim();
     if (!equipmentCode || equipmentCode.length > 200) {
       return res.status(400).json({ message: 'Mã tài sản không hợp lệ.' });
     }
 
-    const audit = await InventoryAudit.findById(req.params.id).select({
-      status: 1, inventoryVersion: 1, completionToken: 1, items: { $elemMatch: { equipmentCode } },
-    }).lean();
-    if (!audit) return res.status(404).json({ message: 'Không tìm thấy kiểm kê' });
-    if (audit.status !== 'Đang kiểm kê') {
-      return res.status(400).json({ message: 'Biên bản kiểm kê đã hoàn tất, không thể sửa kết quả.' });
-    }
-    if (audit.completionToken) {
-      return res.status(409).json({ message: 'Biên bản đang được hoàn tất; vui lòng tải lại.' });
-    }
-    const item = audit.items?.[0];
-    if (!item) return res.status(404).json({ message: 'Tài sản không có trong biên bản kiểm kê.' });
-
+    const writer = inventoryCounterWriteScope(req.user);
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
+      await lockInventoryActor(req.user, session);
+      const audit = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select({
+        status: 1, inventoryVersion: 1, completionToken: 1, items: { $elemMatch: { equipmentCode } },
+      }).session(session).lean();
+      if (!audit) throw inaccessibleCount(req.user);
+      if (audit.status !== 'Đang kiểm kê') throw workflowError(400, 'Biên bản kiểm kê đã hoàn tất, không thể sửa kết quả.');
+      if (audit.completionToken) throw workflowError(409, 'Biên bản đang được hoàn tất; vui lòng tải lại.');
+      const item = audit.items?.[0];
+      if (!item) throw workflowError(404, 'Tài sản không có trong biên bản kiểm kê.');
       const observation = {
         presence: req.body.presence,
         checkedBy: req.user.username,
+        checkedById: req.user.id,
+        checkedByName: req.user.fullName,
         checkedAt: new Date(),
         note: req.body.note || '',
       };
@@ -209,6 +264,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, requireHcth, va
       const updated = await InventoryAudit.findOneAndUpdate(
         {
           _id: audit._id,
+          ...writer,
           status: 'Đang kiểm kê',
           completionToken: { $exists: false },
           'items.equipmentCode': equipmentCode,
@@ -238,7 +294,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, requireHcth, va
       });
       return updated;
     });
-    return res.json(result);
+    return res.json(inventoryReportView(result.toObject(), req.user));
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     return next(error);
@@ -250,9 +306,12 @@ async function recordInventoryExtra(req, res, next) {
     const extraId = req.params.extraId;
     if (extraId && !/^[a-f\d]{24}$/i.test(extraId)) throw workflowError(400, 'Dòng phát hiện ngoài sổ không hợp lệ.');
     const remove = extraId && req.method === 'POST';
+    const writer = inventoryCounterWriteScope(req.user);
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
-      const report = await InventoryAudit.findById(req.params.id).select('items.equipmentCode extras').session(session).lean();
-      if (!report) throw workflowError(404, 'Không tìm thấy biên bản kiểm kê.');
+      await lockInventoryActor(req.user, session);
+      const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('status items.equipmentCode extras').session(session).lean();
+      if (!report) throw inaccessibleCount(req.user);
+      if (report.status !== 'Đang kiểm kê') throw workflowError(409, 'Biên bản đã chốt.');
       const existing = extraId && report.extras?.find((entry) => String(entry._id) === extraId);
       if (extraId && !existing) throw workflowError(404, 'Không tìm thấy dòng phát hiện ngoài sổ.');
       const { equipmentName, equipmentCode = '', note, expectedRevision } = req.body;
@@ -261,16 +320,21 @@ async function recordInventoryExtra(req, res, next) {
         || report.extras?.some((row) => String(row._id) !== extraId && row.equipmentCode?.toLowerCase() === code))) {
         throw workflowError(409, 'Mã này đã có trong biên bản; vui lòng đối chiếu dòng đã ghi.');
       }
-      const entry = { equipmentName, equipmentCode, note, checkedBy: req.user.username, checkedAt: new Date() };
+      const entry = {
+        equipmentName, equipmentCode, note, checkedBy: req.user.username,
+        checkedById: req.user.id, checkedByName: req.user.fullName, checkedAt: new Date(),
+      };
       let update;
       if (remove) update = { $pull: { extras: { _id: existing._id } } };
-      else if (existing) update = { $set: { 'extras.$': { ...entry, _id: existing._id } } };
+      else if (existing) update = { $set: { 'extras.$[extra]': { ...entry, _id: existing._id } } };
       else update = { $push: { extras: entry } };
       const updated = await InventoryAudit.findOneAndUpdate({
-        _id: report._id, status: 'Đang kiểm kê', completionToken: { $exists: false },
+        _id: report._id, ...writer, status: 'Đang kiểm kê', completionToken: { $exists: false },
         ...(existing && { 'extras._id': existing._id }),
         ...inventoryRevisionFilter(expectedRevision),
-      }, { ...update, $inc: { revision: 1 } }, { returnDocument: 'after', session, runValidators: true });
+      }, { ...update, $inc: { revision: 1 } }, { returnDocument: 'after', session, runValidators: true,
+        ...(existing && !remove && { arrayFilters: [{ 'extra._id': existing._id }] }),
+      });
       if (!updated) throw workflowError(409, 'Biên bản đã chốt hoặc đã thay đổi; vui lòng tải lại.');
       const recorded = remove ? existing : (extraId ? updated.extras.id(extraId) : updated.extras.at(-1));
       await enqueueAudit({
@@ -280,20 +344,21 @@ async function recordInventoryExtra(req, res, next) {
       });
       return updated;
     });
-    res.status(extraId ? 200 : 201).json(result);
+    res.status(extraId ? 200 : 201).json(inventoryReportView(result.toObject(), req.user));
   } catch (error) {
     next(error);
   }
 }
 
-router.post('/audits/:id/extras', authMiddleware, requireHcth, validateBody(inventoryExtraSchema), recordInventoryExtra);
-router.patch('/audits/:id/extras/:extraId', authMiddleware, requireHcth, validateBody(inventoryExtraSchema), recordInventoryExtra);
-router.post('/audits/:id/extras/:extraId/remove', authMiddleware, requireHcth, validateBody(inventoryRevisionSchema), recordInventoryExtra);
+router.post('/audits/:id/extras', authMiddleware, validateBody(inventoryExtraSchema), recordInventoryExtra);
+router.patch('/audits/:id/extras/:extraId', authMiddleware, validateBody(inventoryExtraSchema), recordInventoryExtra);
+router.post('/audits/:id/extras/:extraId/remove', authMiddleware, validateBody(inventoryRevisionSchema), recordInventoryExtra);
 
 router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInventoryAuditSchema), async (req, res, next) => {
   try {
     let result;
     await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
+      await lockInventoryActor(req.user, session);
       const completionToken = crypto.randomUUID();
       const audit = await InventoryAudit.findOneAndUpdate(
         {
@@ -388,7 +453,7 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
         details: `Cập nhật kiểm kê: ${result.status}`,
       });
     });
-    res.json(archivedRecordView(result.toObject(), req.user, 'Hoàn tất', 5));
+    res.json(inventoryReportView(result.toObject(), req.user));
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     next(error);
@@ -397,7 +462,7 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
 
 router.get('/disposals', authMiddleware, async (req, res, next) => {
   try {
-    const scope = custodyReadScope(req.user, departmentScopedQuery(req.user), 'Đã thanh lý');
+    const scope = custodyReadScope(req.user, departmentScopedQuery(req.user, 'DISPOSAL'), 'Đã thanh lý');
     const disposals = await DisposalRequest.find(scope).sort({ createdAt: -1 }).lean();
     res.json(disposals.map(row => archivedRecordView(row, req.user, 'Đã thanh lý', 10)));
   } catch (error) {
@@ -459,24 +524,20 @@ router.post('/disposals', authMiddleware, requireHcth, validateBody(createDispos
   }
 });
 
-router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestSchema), guardDisposalApprover, async (req, res, next) => {
+router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestSchema), async (req, res, next) => {
   try {
-    if (!isHcth(req.user) && !isApprover(req.user)) return forbid(res);
+    const decision = ['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status);
+    if (decision && !['DIRECTOR', 'DEPUTY_DIRECTOR'].includes(req.user.role)) return forbid(res);
+    if (!decision && !isHcth(req.user)) return forbid(res);
     let result;
     await withTransactionalAudit(async ({ session, audit }) => {
+      if (decision && !(await canApproveWorkflow(req.user, 'DISPOSAL', { session }))) {
+        throw workflowError(403, 'Tài khoản chưa có thẩm quyền thanh lý còn hiệu lực.');
+      }
       const disposal = await DisposalRequest.findById(req.params.id).session(session);
       if (!disposal) throw workflowError(404, 'Không tìm thấy hồ sơ thanh lý');
-      if (isApprover(req.user) && !(await canApproveWorkflow(req.user, 'DISPOSAL', { session }))) {
-        throw workflowError(403, 'Phó Tổng giám đốc chưa có ủy quyền thanh lý còn hiệu lực.');
-      }
-      if (isApprover(req.user) && disposal.status !== 'Chờ duyệt') {
+      if (decision && disposal.status !== 'Chờ duyệt') {
         throw workflowError(400, 'Hồ sơ này không còn ở trạng thái chờ duyệt.');
-      }
-      if (isApprover(req.user) && !['TGĐ phê duyệt', 'Từ chối'].includes(req.body.status)) {
-        throw workflowError(403, 'Lãnh đạo chỉ được phê duyệt hoặc từ chối.');
-      }
-      if (isHcth(req.user) && req.body.status !== 'Đã thanh lý') {
-        throw workflowError(403, 'HCTH chỉ được xác nhận đã thanh lý.');
       }
       if (req.body.status === 'Đã thanh lý' && disposal.status !== 'TGĐ phê duyệt') {
         throw workflowError(400, 'Hồ sơ chưa được TGĐ phê duyệt.');
@@ -529,7 +590,7 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
 
       disposal.status = req.body.status;
       disposal.note = req.body.note || disposal.note;
-      if (isApprover(req.user) && req.body.status === 'TGĐ phê duyệt') {
+      if (req.body.status === 'TGĐ phê duyệt') {
         disposal.approvedBy = req.user.username;
         disposal.approvedDate = new Date();
       }

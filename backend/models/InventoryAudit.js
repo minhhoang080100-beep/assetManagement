@@ -15,6 +15,8 @@ const inventoryItemSchema = new mongoose.Schema({
   note: { type: String, trim: true },
   recommendation: { type: String, enum: ['Không', 'Sửa chữa', 'Thanh lý'] },
   checkedBy: String,
+  checkedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  checkedByName: String,
   checkedAt: Date,
   reconciliationNote: String,
 }, { _id: false });
@@ -24,6 +26,8 @@ const extraSchema = new mongoose.Schema({
   equipmentCode: { type: String, trim: true },
   note: { type: String, required: true, trim: true },
   checkedBy: { type: String, required: true },
+  checkedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  checkedByName: String,
   checkedAt: { type: Date, required: true },
 });
 
@@ -32,6 +36,13 @@ const inventoryAuditSchema = new mongoose.Schema({
   period: { type: String, required: true, trim: true },
   department: { type: String, trim: true },
   createdBy: { type: String, trim: true },
+  counters: { type: [new mongoose.Schema({
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    identityVersion: { type: Number, min: 0, required: true },
+    username: { type: String, required: true },
+    fullName: { type: String, required: true },
+    department: { type: String, required: true },
+  }, { _id: false })], default: undefined },
   items: [inventoryItemSchema],
   inventoryVersion: Number,
   creationKey: String,

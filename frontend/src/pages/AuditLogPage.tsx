@@ -102,7 +102,7 @@ export default function AuditLogPage() {
                         <th className="p-4 font-semibold text-slate-600">Người thực hiện</th>
                         <th className="p-4 font-semibold text-slate-600">Hành động</th>
                         <th className="p-4 font-semibold text-slate-600">Đối tượng</th>
-                        <th className="p-4 font-semibold text-slate-600 hidden md:table-cell">Mô tả chi tiết</th>
+                        <th className="p-4 font-semibold text-slate-600">Mô tả chi tiết</th>
                     </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -124,7 +124,7 @@ export default function AuditLogPage() {
                                 <div>{log.entity}</div>
                                 {log.entityId && log.entityId !== 'N/A' && <div className="text-xs text-muted-foreground mt-0.5">ID: {log.entityId}</div>}
                             </td>
-                            <td className="p-4 hidden md:table-cell max-w-md truncate" title={log.details}>
+                            <td className="p-4 min-w-56 max-w-md whitespace-pre-line break-words">
                                 {log.details || ''}
                             </td>
                         </tr>

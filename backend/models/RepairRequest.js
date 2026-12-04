@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { departmentConfirmationSchema } from './departmentConfirmationSchema.js';
 
 const repairRequestSchema = new mongoose.Schema({
   reqCode: { type: String, required: true, unique: true, trim: true, index: true },
@@ -11,6 +12,7 @@ const repairRequestSchema = new mongoose.Schema({
   status: { type: String, enum: ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Từ chối', 'Đang sửa chữa', 'Đã hoàn thành'], default: 'Chờ duyệt' },
   requestedDate: { type: Date, default: Date.now },
   requestedBy: { type: String, trim: true },
+  departmentConfirmation: departmentConfirmationSchema,
   requesterName: { type: String, trim: true },
   hcthAssessment: { type: String, enum: ['Đúng thực tế', 'Khác'] },
   hcthAssessmentNote: { type: String, trim: true },

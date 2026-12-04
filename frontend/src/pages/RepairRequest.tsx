@@ -14,6 +14,7 @@ import type { AuthUser, Equipment, Repair, RepairAcceptance, UploadResponse } fr
 import { getErrorMessage, getErrorStatus } from '../lib/errors';
 import { formatStoredDate, formatVietnamDateInput } from '../lib/storedDate';
 import QueryErrorState from '../components/QueryErrorState';
+import DepartmentConfirmation from '../components/DepartmentConfirmation';
 import AttachmentLink from '../components/AttachmentLink';
 
 const repairFormSchema = z.object({
@@ -416,6 +417,7 @@ export default function RepairRequest() {
                             <td className="p-4">
                                 <div className="font-medium">{item.equipmentName}</div>
                                 <div className="text-xs text-muted-foreground">{item.equipmentCode}</div>
+                                <DepartmentConfirmation record={item} user={user} resource="repairs" />
                             </td>
                             <td className="p-4 text-muted-foreground hidden md:table-cell max-w-[200px] truncate">{item.issue}</td>
                             <td className="p-4 hidden lg:table-cell text-sm">
@@ -491,7 +493,8 @@ export default function RepairRequest() {
                      <label htmlFor="repair-equipment" className="text-sm font-medium">Thiết bị cần sửa chữa <span className="text-red-500">*</span></label>
                      <select id="repair-equipment" {...register('equipmentId')} className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ${errors.equipmentId ? 'border-red-500 focus:ring-red-500' : 'border-input'}`}>
                        <option value="">Chọn thiết bị từ danh mục tài sản</option>
-                       {equipments.filter((equipment) => equipment.status !== 'Thanh lý' && equipment._id).map((equipment) => (
+                       {equipments.filter((equipment) => equipment.status !== 'Thanh lý' && equipment._id
+                         && (user.role !== 'DEPUTY_DIRECTOR' || equipment.department === user.department)).map((equipment) => (
                          <option key={equipment._id} value={equipment._id}>{equipment.code} — {equipment.name} ({equipment.department})</option>
                        ))}
                      </select>

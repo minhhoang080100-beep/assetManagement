@@ -1,7 +1,10 @@
 import React from 'react';
+import type { UnitConfirmation } from '../../lib/types';
+import { ConfirmationSummary } from '../DepartmentConfirmation';
 import { formatStoredDate, formatVietnameseDocumentDate } from '../../lib/storedDate';
 
 interface Repair {
+  departmentConfirmation?: UnitConfirmation;
   reqCode: string;
   department: string;
   equipmentCode: string;
@@ -74,6 +77,7 @@ export default function RepairPrintTemplate({ selectedRepair, printRef }: Repair
           <p><span className="font-bold">Mô tả sự cố:</span> {selectedRepair.issue || '...............................................................................'}</p>
           <p><span className="font-bold">Phòng HCTH thẩm định tình trạng:</span> {selectedRepair.hcthAssessment || '☐ Đúng thực tế  ☐ Khác'} {selectedRepair.hcthAssessmentNote || ''}</p>
           <p><span className="font-bold">Đề xuất hướng giải quyết:</span> {selectedRepair.hcthProposal || '...............................................................................'}</p>
+          <ConfirmationSummary value={selectedRepair.departmentConfirmation} />
         </div>
         <div className="grid grid-cols-4 gap-2 mt-12 pb-20 text-center font-bold break-inside-avoid">
           {['TỔNG GIÁM ĐỐC', 'PHÒNG HCTH', 'TRƯỞNG PHÒNG/ĐƠN VỊ', 'NGƯỜI ĐỀ NGHỊ'].map((role) => (
