@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FLAT_DEPARTMENTS } from './departments.js';
 import { inventoryReportView } from './inventoryAccess.js';
+import { inventoryProductPreview } from './inventorySnapshotProducts.js';
 
 const hcth = { role: 'HCTH' };
 const name = 'Máy in văn phòng';
@@ -14,6 +15,10 @@ test('all configured departments display repeated products for full and selected
       item(department, 'A2', ' MÁY  IN VĂN PHÒNG '.normalize('NFD'), 'laser  a4'),
       item(department, 'A3', name, 'Laser A3')];
     const reader = { role: 'USER', department };
+    const preview = inventoryProductPreview([...items].reverse());
+    assert.deepEqual(preview.map(row => [row.name, row.specs, row.quantity]), [
+      [name, 'Laser A4', 2], [name, 'Laser A3', 1],
+    ], department);
     for (const creationScope of ['department', 'selection']) {
       const snapshot = { department, creationScope, status: 'Đang kiểm kê', items };
       const report = inventoryReportView(snapshot, hcth);

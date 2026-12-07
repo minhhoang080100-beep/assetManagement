@@ -64,54 +64,6 @@ test('product counts keep anonymous physical quantities separate from evidence a
   const named = { inspectorName: 'Người kiểm theo phiếu giấy' };
   const found = { ...named, presence: 'found', actualStatus: 'Tốt', condition: 95, recommendation: 'Không' };
 
-  await t.test('preview across departments is read-only and agrees with the assets in a new report', async () => {
-    const technical = 'Cửa Lò - Phòng Kỹ thuật', medical = 'Văn phòng Cảng - Phòng Y tế', custom = 'Kho thiết bị chuyên dùng';
-    await db.collection('equipment').insertMany([
-      { ...baseline('P-01', 'Máy đo'), department: technical, specs: 'M1' },
-      { ...baseline('P-02', 'Máy đo'), department: technical, specs: 'M1' },
-      { ...baseline('P-03', 'Máy đo'), department: technical, specs: 'M2' },
-      { ...baseline('P-04', 'Máy đo'), department: technical, specs: 'M1', status: 'Thanh lý' },
-      { ...baseline('P-05', 'Máy đo'), department: technical, specs: 'M1', archivedAt: new Date() },
-      { ...baseline('P-06', 'Máy đo'), department: medical, specs: 'M1' },
-      { ...baseline('P-07', 'Tủ hồ sơ'), department: custom },
-    ]);
-    async function preview(unit, actor, status) {
-      const url = new URL('product-preview', api);
-      for (const value of (Array.isArray(unit) ? unit : [unit])) {
-        if (value !== undefined) url.searchParams.append('department', value);
-      }
-      const res = await fetch(url, { headers: actor ? { Authorization: 'Bearer ' + actor.token } : {} });
-      assert.equal(res.status, status);
-      return res.json();
-    }
-    const before = await db.collection('inventoryaudits').countDocuments();
-    await preview(technical, null, 401);
-    await preview(technical, reader, 403);
-    for (const invalid of [undefined, ' ', 'X'.repeat(301), [technical, medical], 'Kho không có trong danh mục']) {
-      await preview(invalid, hcth, 400);
-    }
-    const first = await preview(technical, hcth, 200);
-    const second = await preview(medical, hcth, 200);
-    assert.equal(first.department, technical);
-    assert.equal(first.assetCount, 3);
-    assert.deepEqual(first.products.map(p => [p.name, p.specs, p.quantity]),
-      [['Máy đo', 'M1', 2], ['Máy đo', 'M2', 1]]);
-    assert.equal(second.assetCount, 1);
-    assert.deepEqual(second.products.map(p => p.quantity), [1]);
-    const empty = await preview('Bến Thủy - Ngoài văn phòng', hcth, 200);
-    assert.equal(empty.assetCount, 0);
-    assert.deepEqual(empty.products, []);
-    const customView = await preview(custom, hcth, 200);
-    assert.deepEqual(customView.products.map(p => [p.name, p.quantity]), [['Tủ hồ sơ', 1]]);
-    assert.equal(await db.collection('inventoryaudits').countDocuments(), before);
-    const report = await request(hcth, 'POST', '',
-      { department: technical, period: '2026-P', title: 'Kiểm kê kỹ thuật' }, 201);
-    const codes = new Set(report.productGroups.flatMap(g => g.equipmentCodes));
-    const physicalRows = [...report.productGroups.map(g => [g.name, g.specs, g.equipmentCodes.length]),
-      ...report.items.filter(i => !codes.has(i.equipmentCode)).map(i => [i.equipmentName, i.specs, 1])];
-    assert.deepEqual(first.products.map(p => [p.name, p.specs, p.quantity]).sort(), physicalRows.sort());
-  });
-
   await t.test('same chairs form one row in an existing draft and a single count never guesses individual identities', async () => {
     let report = await create('2026-A');
     const group = groupFor(report, codes[0]);

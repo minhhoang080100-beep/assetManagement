@@ -1,17 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
-import api from '../lib/api';
+import { inventoryProductPreview } from '../../../backend/helpers/inventorySnapshotProducts.js';
 import { inventoryReport } from '../lib/inventoryReport';
-import type { InventoryAudit } from '../lib/types';
+import type { Equipment, InventoryAudit } from '../lib/types';
 
 interface DepartmentPreview {
-  department: string;
   assetCount: number;
   products: { name: string; specs?: string; ledgerReference?: string; quantity: number }[];
 }
 
 function reportPreview(report: InventoryAudit): DepartmentPreview {
   return {
-    department: report.department ?? '',
     assetCount: report.items.length,
     products: inventoryReport(report).rows.flatMap(row => row.catalogQuantity === undefined ? [] : [{
       name: row.name, specs: row.specs, quantity: row.catalogQuantity, ledgerReference: row.ledger,
@@ -19,20 +16,16 @@ function reportPreview(report: InventoryAudit): DepartmentPreview {
   };
 }
 
-export default function InventoryDepartmentPreview({ department, report }: { department: string; report?: InventoryAudit }) {
-  const catalog = useQuery({
-    queryKey: ['equipments', 'inventory-product-preview', department],
-    queryFn: () => api.get<DepartmentPreview>('/api/inventory/product-preview?department=' + encodeURIComponent(department)),
-    enabled: !report,
-  });
-  if (!report && catalog.isError) {
-    return <div className="flex flex-wrap items-center gap-2 text-sm">
-      <p role="alert">Không tải được danh mục của {department}.</p>
-      <button type="button" disabled={catalog.isFetching} onClick={() => void catalog.refetch()}
-        className="min-h-11 rounded-md border px-3 font-medium focus-visible:outline-2 disabled:opacity-60">Thử lại</button>
-    </div>;
-  }
-  const preview = report ? reportPreview(report) : catalog.data;
+function catalogPreview(department: string, catalog: Equipment[]): DepartmentPreview {
+  const items = catalog.filter(item => item.department === department)
+    .map(({ code, name, specs }) => ({ equipmentCode: code, equipmentName: name, department, specs }));
+  return { assetCount: items.length, products: inventoryProductPreview(items) };
+}
+
+export default function InventoryDepartmentPreview({ department, report, activeEquipments }: {
+  department: string; report?: InventoryAudit; activeEquipments?: Equipment[];
+}) {
+  const preview = report ? reportPreview(report) : activeEquipments && catalogPreview(department, activeEquipments);
   if (!preview) return <p role="status" className="text-sm text-muted-foreground">Đang tải danh mục của {department}…</p>;
   const { products, assetCount } = preview;
   const source = report ? 'Danh mục trong biên bản' : 'Danh mục hiện tại của đơn vị';

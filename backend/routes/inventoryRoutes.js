@@ -23,7 +23,7 @@ import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustod
 import { registerCustodyRoutes } from './inventoryCustody.js';
 import { registerInventoryQuantityRoutes } from './inventoryQuantityRoutes.js';
 import { registerInventoryProductRoutes } from './inventoryProductRoutes.js';
-import { inventoryProductGroups, inventoryProductPreview } from '../helpers/inventoryProductGroups.js';
+import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { addRetentionYears } from '../helpers/procurementNotice.js';
 import {
   EQUIPMENT_WORKFLOW_TYPES,
@@ -59,20 +59,6 @@ function inspectorAuditDetail(name, previousName) {
   return ` Người kiểm kê: ${name}.`;
 }
 
-function activeInventoryAssets(department, equipmentCodes) {
-  return Equipment.find({
-    department, archivedAt: null, status: { $ne: 'Thanh lý' },
-    ...(equipmentCodes && { code: { $in: equipmentCodes } }),
-  }).sort({ code: 1 });
-}
-
-function snapshotProduct(asset) {
-  return {
-    equipmentCode: asset.code, equipmentName: asset.name, department: asset.department,
-    ...(asset.specs && { specs: asset.specs }),
-  };
-}
-
 async function findActiveEquipmentWorkflow(equipment, session) {
   // MongoDB transactions do not support parallel operations on one session.
   const repair = await RepairRequest.exists({
@@ -100,16 +86,6 @@ router.get('/audits', authMiddleware, async (req, res, next) => {
   } catch (error) {
     next(error);
   }
-});
-
-router.get('/product-preview', authMiddleware, requireHcth, async (req, res, next) => {
-  try {
-    const department = typeof req.query.department === 'string' ? req.query.department.trim() : '';
-    if (!department || department.length > 300) throw workflowError(400, 'Cần chọn đơn vị kiểm kê hợp lệ.');
-    const assets = await activeInventoryAssets(department).select('code name specs department -_id').lean();
-    if (!assets.length && !FLAT_DEPARTMENTS.includes(department)) throw workflowError(400, 'Không tìm thấy đơn vị kiểm kê.');
-    res.json({ department, assetCount: assets.length, products: inventoryProductPreview(assets.map(snapshotProduct)) });
-  } catch (error) { next(error); }
 });
 
 router.get('/audits/:id', authMiddleware, async (req, res, next) => {
@@ -209,8 +185,10 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
     try {
       audit = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
         await lockInventoryActor(req.user, session);
-        const assets = await activeInventoryAssets(department, equipmentCodes)
-          .select('code name specs department status condition updatedAt').session(session).lean();
+        const assets = await Equipment.find({
+          department, archivedAt: null, status: { $ne: 'Thanh lý' },
+          ...(equipmentCodes && { code: { $in: equipmentCodes } }),
+        }).select('code name specs department status condition updatedAt').sort({ code: 1 }).session(session).lean();
         if (equipmentCodes ? assets.length !== equipmentCodes.length : !assets.length && !FLAT_DEPARTMENTS.includes(department)) {
           throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
         }
@@ -225,7 +203,10 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
           inventoryVersion: 2,
           extras: [],
           items: assets.map((asset) => ({
-            ...snapshotProduct(asset),
+            equipmentCode: asset.code,
+            equipmentName: asset.name,
+            ...(asset.specs && { specs: asset.specs }),
+            department,
             ...inventoryBookValues(asset),
             presence: 'unchecked',
           })),
