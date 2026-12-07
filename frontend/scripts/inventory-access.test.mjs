@@ -65,16 +65,21 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
 
   const operator = { role: 'HCTH', username: 'hcth', fullName: 'Phòng HCTH' };
   const individual = { role: 'USER', username: 'binh', fullName: 'Lê Bình', isNamedAccount: true };
-  for (const [Form, props] of [[InventoryProductCountForm, { group: { ...single, count: { actualQuantity: 0, inspectorName: 'Nguyễn An' } } }],
-    [InventoryExtraForm, { entry: { equipmentName: 'Quạt', inspectorName: 'Nguyễn An' } }]]) {
-    const formFor = user => renderToStaticMarkup(createElement(Form, { ...props, user, inspectorNames: ['Phạm Hà'], onCancel() {}, onSave() {} }));
-    assert.doesNotMatch(formFor(operator), /name="(?:condition|actualStatus|recommendation)"|Chất lượng thực tế/);
-    assert.match(formFor(operator), /<input(?=[^>]*name="actualQuantity")(?=[^>]*type="number")(?=[^>]*required="")[^>]*>/i);
-    assert.match(formFor(operator), /<input(?=[^>]*name="inspectorName")(?=[^>]*maxLength="200")(?=[^>]*required="")(?=[^>]*value="Nguyễn An")[^>]*>/i);
-    assert.match(formFor(operator), /list="([^"]+)"[^>]*\/><datalist id="\1"><option value="Phạm Hà"/);
-    assert.match(formFor(individual), /<input(?=[^>]*name="inspectorName")(?=[^>]*readOnly="")(?=[^>]*value="Lê Bình")[^>]*>/i);
-    assert.doesNotMatch(formFor(individual), /<datalist/);
+  const productForm = renderToStaticMarkup(createElement(InventoryProductCountForm, {
+    group: { ...single, count: { actualQuantity: 0, inspectorName: 'Nguyễn An' } }, onCancel() {}, onSave() {},
+  }));
+  const extraForm = user => renderToStaticMarkup(createElement(InventoryExtraForm, {
+    entry: { equipmentName: 'Quạt', inspectorName: 'Nguyễn An' }, user, inspectorNames: ['Phạm Hà'], onCancel() {}, onSave() {},
+  }));
+  for (const form of [productForm, extraForm(operator)]) {
+    assert.doesNotMatch(form, /name="(?:condition|actualStatus|recommendation)"|Chất lượng thực tế/);
+    assert.match(form, /<input(?=[^>]*name="actualQuantity")(?=[^>]*type="number")(?=[^>]*required="")[^>]*>/i);
   }
+  assert.doesNotMatch(productForm, /inspectorName|Họ tên người kiểm kê|Nguyễn An/);
+  assert.match(extraForm(operator), /<input(?=[^>]*name="inspectorName")(?=[^>]*maxLength="200")(?=[^>]*required="")(?=[^>]*value="Nguyễn An")[^>]*>/i);
+  assert.match(extraForm(operator), /list="([^"]+)"[^>]*\/><datalist id="\1"><option value="Phạm Hà"/);
+  assert.match(extraForm(individual), /<input(?=[^>]*name="inspectorName")(?=[^>]*readOnly="")(?=[^>]*value="Lê Bình")[^>]*>/i);
+  assert.doesNotMatch(extraForm(individual), /<datalist/);
   const newExtra = renderToStaticMarkup(createElement(InventoryExtraForm, { user: operator, inspectorNames: ['Phạm Hà'], onCancel() {}, onSave() {} }));
   assert.match(newExtra, /<input(?=[^>]*name="inspectorName")(?=[^>]*value="")[^>]*>/);
   assert.doesNotMatch(newExtra, /value="Phòng HCTH"/);
@@ -102,6 +107,14 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.doesNotMatch(countedChairPage, /Thiếu 59|Thừa 59/);
   assert.match(countedChairPage, /Người kiểm kê: Phạm Hà/);
   assert.doesNotMatch(countedChairPage, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
+  const unnamedCount = render('HCTH', {
+    items: [{ ...audit.items[0], inspectorName: 'Người đếm lần trước' }],
+    productGroups: [{ ...single, count: { actualQuantity: 0, checkedByName: 'Tài khoản ghi nhận' } }],
+    missingInspectors: [],
+  });
+  assert.match(unnamedCount, /Thực kiểm: <b>0<\/b>/);
+  assert.match(unnamedCount, />Chốt biên bản</);
+  assert.doesNotMatch(unnamedCount, /Người đếm lần trước|Người kiểm kê: Tài khoản ghi nhận|Bổ sung họ tên|<button[^>]*disabled=""[^>]*>Chốt biên bản/);
   const missingName = { ...countedChairs, missingInspectors: [{ kind: 'item', key: 'GHE-1', label: 'Mã GHE-1' }] };
   const blockedClose = render('HCTH', missingName);
   assert.match(blockedClose, /Còn 0 dòng cần kiểm/);
@@ -141,7 +154,7 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.match(writable, /<td[^>]*>—<\/td><td[^>]*>0<\/td><td[^>]*>—<\/td><td[^>]*>—<\/td>/);
   const singleZeroCount = { ...single, count: { actualQuantity: 0, inspectorName: 'Trần Minh' } };
   const uncountedForm = renderToStaticMarkup(createElement(InventoryProductCountForm, { group: single, ledgerUnit: 'Bộ',
-    user: operator, inspectorNames: [], onSave() {}, onCancel() {} }));
+    onSave() {}, onCancel() {} }));
   assert.match(uncountedForm, /<input(?=[^>]*name="actualQuantity")(?=[^>]*min="0")(?=[^>]*value="")[^>]*>/);
   assert.match(uncountedForm, /<input(?=[^>]*name="unit")(?=[^>]*value="Bộ")[^>]*>/);
   const countedSingle = render('HCTH', { productGroups: [singleZeroCount] });
@@ -180,6 +193,7 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.match(renderCount({ countReady: false }), disabledConfirmation);
   assert.doesNotMatch(renderCount({}), disabledConfirmation);
   assert.match(renderCount({ mode: 'bulk', countedQuantity: 0 }), /<input(?=[^>]*name="countedQuantity")(?=[^>]*value="0")[^>]*>/);
+  assert.match(renderCount({}), /<input(?=[^>]*name="inspectorName")(?=[^>]*required="")[^>]*>/i);
   assert.match(renderCount({}, individual), /<input(?=[^>]*name="inspectorName")(?=[^>]*readOnly="")(?=[^>]*value="Lê Bình")[^>]*>/i);
   const caseSensitive = { ...audit, ...ledger, items: [audit.items[0], { ...audit.items[0], equipmentCode: 'tb1', equipmentName: 'Tài sản thứ hai' }] };
   const definition = (a, existing) => renderToStaticMarkup(createElement(InventoryQuantityDefinitionForm, {

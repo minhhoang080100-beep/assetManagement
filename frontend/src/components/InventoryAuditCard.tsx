@@ -150,7 +150,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         {outdated && <><p>Kiểm tra lại phiên bản mới nhất trước khi tiếp tục nhập liệu.</p>
           <button type="button" className={countButton} onClick={() => { edit(null); void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] }); }}>Đóng biểu mẫu và tải lại</button></>}
       </div>}
-      <InventoryProductList audit={audit} user={user} inspectors={inspectors} editable={editable} legacyClosed={legacyClosed}
+      <InventoryProductList audit={audit} editable={editable} legacyClosed={legacyClosed}
         editor={editor?.kind === 'product' || editor?.kind === 'removeProduct' ? editor : null}
         blocked={Boolean(editor)} disabled={busy || outdated}
         onEdit={next => edit(next ? { ...next, revision } : null)}

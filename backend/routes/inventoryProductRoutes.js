@@ -31,7 +31,7 @@ function recordProduct(remove) {
         let receipt;
         if (!remove) {
           // This is a fresh count of the entire product, including any units counted previously.
-          const attribution = inventoryAttribution(req.user, req.body.inspectorName);
+          const attribution = inventoryAttribution(req.user, req.body.inspectorName, { requireInspector: false });
           receipt = { key: group.key, equipmentCodes: group.equipmentCodes, actualQuantity: req.body.actualQuantity,
             unit: req.body.unit ?? group.count?.unit, ...attribution, note: req.body.note ?? '' };
         }

@@ -61,7 +61,7 @@ function productReportRow(group: InventoryProductGroup, members: PhysicalRow[], 
     catalogQuantity: size, verifiedQuantity: quantity,
     book: sameBook ? first.book : 'Nhiều mức theo mã', bookCondition: sameBook ? first.bookCondition : null,
     actual: '', condition: null, recommendation: '',
-    ledger: group.ledgerReference ?? '', inspector: count?.inspectorName ?? names.join(', '),
+    ledger: group.ledgerReference ?? '', inspector: count ? (count.inspectorName ?? '') : names.join(', '),
     by: count ? inventoryRecorder(count) : '', date: formatStoredDate(count?.checkedAt, ''),
     note: count?.note ?? '', exception: delta ? (delta < 0 ? 'Thiếu ' : 'Thừa ') + Math.abs(delta) + ' so với danh mục' : '',
   };

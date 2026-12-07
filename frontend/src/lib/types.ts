@@ -394,7 +394,7 @@ export interface InventoryQuantityLine extends InventoryQuantityDefinition {
 export interface InventoryProductCount {
   actualQuantity: number;
   unit?: string;
-  inspectorName: string;
+  inspectorName?: string;
   checkedBy?: string;
   checkedByName?: string;
   checkedAt?: string;

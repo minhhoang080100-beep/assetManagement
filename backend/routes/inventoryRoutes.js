@@ -387,7 +387,8 @@ router.patch('/audits/:id/inspector', authMiddleware, requireHcth, validateBody(
       const filter = { _id: req.params.id, status: 'Đang kiểm kê', completionToken: { $exists: false }, ...inventoryRevisionFilter(expectedRevision) };
       const report = await InventoryAudit.findOne(filter).session(session).lean();
       if (!report) throw workflowError(409, 'Biên bản đã chốt hoặc vừa thay đổi. Vui lòng tải lại.');
-      const target = missingInventoryInspectors(report).find(row => row.kind === kind && row.key === key);
+      const target = missingInventoryInspectors(report, { includeProductCounts: kind === 'group' })
+        .find(row => row.kind === kind && row.key === key);
       if (!target) throw workflowError(409, 'Dòng đã chọn không có kết quả cần bổ sung tên người kiểm kê.');
       const saved = await InventoryAudit.findOneAndUpdate(filter, {
         $set: { [target.path]: inspectorName }, $inc: { revision: 1 },

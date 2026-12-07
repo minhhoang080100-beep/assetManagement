@@ -15,10 +15,9 @@ export function hasVerifiedObservation(item) {
     && ['Không', 'Sửa chữa', 'Thanh lý'].includes(item.recommendation);
 }
 
-// The person who entered a result can differ from the person who counted it.
-// Only the observation used for the quantity needs a signatory. A new product
-// count supersedes individual results for those codes without rewriting them.
-export function missingInventoryInspectors(report) {
+// Product-level counts can be signed off without a physical inspector's name.
+// They also supersede any individual observations for the covered codes.
+export function missingInventoryInspectors(report, { includeProductCounts = false } = {}) {
   const gaps = [];
   const add = (kind, row, key, label, path) => {
     if (typeof row.inspectorName !== 'string' || !row.inspectorName.trim()) {
@@ -33,7 +32,7 @@ export function missingInventoryInspectors(report) {
   for (const [i, extra] of (report.extras || []).entries()) {
     add('extra', extra, extra._id, `Ngoài sổ · ${[extra.equipmentCode, extra.equipmentName].filter(Boolean).join(' · ')}`, `extras.${i}.inspectorName`);
   }
-  if (report.productCounts?.length) {
+  if (includeProductCounts && report.productCounts?.length) {
     const names = new Map(items.map(item => [item.equipmentCode, item.equipmentName]));
     for (const [i, count] of report.productCounts.entries()) {
       const firstCode = count.equipmentCodes[0];

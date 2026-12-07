@@ -66,7 +66,7 @@ export function inventoryReportView(report, user) {
   };
 }
 
-export function inventoryAttribution(user, submittedName) {
+export function inventoryAttribution(user, submittedName, { requireInspector = true } = {}) {
   let inspectorName = submittedName;
   if (!isHcth(user)) {
     inspectorName = user.fullName.trim();
@@ -74,11 +74,11 @@ export function inventoryAttribution(user, submittedName) {
       throw Object.assign(new Error('Người kiểm kê phải khớp với họ tên của tài khoản được phân công.'), { statusCode: 403 });
     }
   }
-  if (!inspectorName?.trim()) {
+  if (requireInspector && !inspectorName?.trim()) {
     throw Object.assign(new Error('Cần nhập họ tên người trực tiếp kiểm kê.'), { statusCode: 400 });
   }
   return {
-    inspectorName,
+    ...(inspectorName && { inspectorName }),
     checkedBy: user.username, checkedById: user.id, checkedByName: user.fullName, checkedAt: new Date(),
   };
 }

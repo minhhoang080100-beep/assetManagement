@@ -41,7 +41,8 @@ export const inventoryInspectorCorrectionSchema = z.object({
 
 const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const productCountSchema = z.object({
-  expectedRevision, actualQuantity: quantity, unit: z.string().trim().max(100).optional(), inspectorName, note: optionalNote,
+  expectedRevision, actualQuantity: quantity, unit: z.string().trim().max(100).optional(), note: optionalNote,
+  inspectorName: z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value, inspectorName),
 }).strict();
 const ledgerLineSchema = z.object({
   reference: nonEmptyString.max(200),

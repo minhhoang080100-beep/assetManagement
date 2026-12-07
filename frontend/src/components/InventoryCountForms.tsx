@@ -32,20 +32,19 @@ export function InspectorField({ user, savedName, inspectorNames }: Pick<EditCon
   </label>;
 }
 
-export function InventoryProductCountForm({ group, ledgerUnit, hasExtras, user, inspectorNames, disabled, onCancel, onSave }: EditControls & {
+export function InventoryProductCountForm({ group, ledgerUnit, hasExtras, disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
   group: InventoryProductGroup;
   ledgerUnit?: string;
   hasExtras?: boolean;
-  onSave: (data: { actualQuantity: number; unit: string; inspectorName: string; note: string }) => void;
+  onSave: (data: { actualQuantity: number; unit: string; note: string }) => void;
 }) {
   return <form className="space-y-3 rounded-md border bg-slate-50 p-3" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = String(data.get('actualQuantity') ?? '').trim();
     const actualQuantity = Number(value);
-    const inspectorName = String(data.get('inspectorName') ?? '').trim();
-    if (value && Number.isSafeInteger(actualQuantity) && actualQuantity >= 0 && inspectorName) {
-      onSave({ actualQuantity, unit: String(data.get('unit') ?? '').trim(), inspectorName, note: String(data.get('note') ?? '').trim() });
+    if (value && Number.isSafeInteger(actualQuantity) && actualQuantity >= 0) {
+      onSave({ actualQuantity, unit: String(data.get('unit') ?? '').trim(), note: String(data.get('note') ?? '').trim() });
     }
   }}>
     <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
@@ -58,7 +57,6 @@ export function InventoryProductCountForm({ group, ledgerUnit, hasExtras, user, 
         <input name="unit" maxLength={100} defaultValue={group.count?.unit || ledgerUnit || ''} className={countInput} />
       </label>
       {hasExtras && <p className="text-sm sm:col-span-2">Các tài sản đã ghi ở mục Ngoài sổ được tính riêng.</p>}
-      <InspectorField user={user} savedName={group.count?.inspectorName} inspectorNames={inspectorNames} />
       <label className="block text-sm sm:col-span-2">Ghi chú kiểm đếm (nếu có)
         <textarea name="note" defaultValue={group.count?.note} maxLength={3000} className={countInput + ' min-h-16 py-2'} />
       </label>

@@ -78,6 +78,10 @@ test('product reports show one quantity per product and keep any observed serial
   assert.match(report.rows[0].exception, /Thiếu 1 so với danh mục/);
   assert.match(report.summary, /Chưa kiểm: 1/);
   assert.equal(report.rows[0].by, 'nguoinhap');
+  const unnamedGroup = inventoryReport({ ...audit, productGroups: [{ ...group, count: { actualQuantity: 2, checkedBy: 'nguoinhap' } }] });
+  assert.equal(unnamedGroup.rows[0].inspector, '');
+  assert.equal(unnamedGroup.rows[0].by, 'nguoinhap');
+  assert.equal(unnamedGroup.observedGroupedItems[0].inspector, 'Người kiểm mã');
   assert.deepEqual(report.inspectors, ['Người kiểm mã', 'Người đếm ghế']);
   assert.deepEqual(report.observedGroupedItems.map(r => r.code), ['C2']);
   assert.deepEqual(report.itemRows.map(r => r.result), ['Đã đếm theo nhóm', 'Đã thấy', 'Đã đếm theo nhóm', 'Chưa kiểm']);

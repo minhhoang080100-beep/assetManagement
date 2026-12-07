@@ -79,7 +79,7 @@ const inventoryAuditSchema = new mongoose.Schema({
     equipmentCodes: { type: [String], required: true },
     actualQuantity: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
     unit: { type: String, trim: true, maxlength: 100 },
-    inspectorName: { type: String, required: true, trim: true, maxlength: 200 },
+    inspectorName: { type: String, trim: true, maxlength: 200 },
     checkedBy: { type: String, required: true },
     checkedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     checkedByName: String,

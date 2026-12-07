@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AuthUser, InventoryAudit, InventoryItem, InventoryPresence, InventoryProductGroup, InventoryQuantityLine } from '../lib/types';
+import type { InventoryAudit, InventoryItem, InventoryPresence, InventoryProductGroup, InventoryQuantityLine } from '../lib/types';
 import { inventoryItemResult, inventoryRecorder } from '../lib/inventoryReport';
 import { productActualQuantity } from '../lib/inventoryQuantityReport';
 import { exactInventoryCodes, inventoryDeviceNames } from '../lib/inventoryDeviceNames';
@@ -10,8 +10,6 @@ type Change = { method: 'patch' | 'put' | 'post'; suffix: string; body: object; 
 type Filter = InventoryPresence | 'group' | 'counted' | 'all';
 interface ListProps {
   audit: InventoryAudit;
-  user: AuthUser;
-  inspectors: string[];
   editable: boolean;
   legacyClosed: boolean;
   editor: PhysicalEditor | null;
@@ -76,7 +74,7 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
   const showMembers = items.length > 1 || checked > 0;
   const names = [...new Set(items.filter(item => item.presence === 'found' || item.presence === 'missing')
     .map(item => item.inspectorName?.trim()).filter(Boolean))];
-  const inspector = group.count?.inspectorName || names.join(', ');
+  const inspector = group.count ? group.count.inspectorName : names.join(', ');
   return <div className="space-y-2 p-3">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 space-y-1 break-words">
@@ -94,7 +92,6 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
         onClick={() => onEdit({ kind: 'product', group })}>{group.count ? 'Sửa số lượng' : 'Ghi số lượng'}</button>}
     </div>
     {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} ledgerUnit={line?.unit} hasExtras={Boolean(audit.extras?.length)}
-      user={controls.user} inspectorNames={controls.inspectors}
       disabled={disabled} onCancel={() => onEdit(null)} onSave={body => onSave({
         method: 'put', suffix: '/product-groups/' + encodeURIComponent(group.key) + '/count', body, message: 'Đã lưu số lượng thực kiểm',
       })} />}
