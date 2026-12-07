@@ -390,6 +390,27 @@ export interface InventoryQuantityLine extends InventoryQuantityDefinition {
   checkedAt?: string;
 }
 
+export interface InventoryProductCount {
+  actualQuantity: number;
+  inspectorName: string;
+  checkedBy?: string;
+  checkedByName?: string;
+  checkedAt?: string;
+  note?: string;
+}
+
+export interface InventoryProductGroup {
+  key: string;
+  name: string;
+  department: string;
+  specs?: string;
+  equipmentCodes: string[];
+  individualFound: number;
+  individualMissing: number;
+  ledgerReference?: string;
+  count?: InventoryProductCount;
+}
+
 export interface InventoryAudit extends InventoryArchive {
   _id: string;
   title: string;
@@ -399,6 +420,7 @@ export interface InventoryAudit extends InventoryArchive {
   items: InventoryItem[];
   extras?: InventoryExtra[];
   quantityLines?: InventoryQuantityLine[];
+  productGroups?: InventoryProductGroup[];
   inventoryVersion?: number;
   canRecord?: boolean;
   counters?: InventoryCounter[];
@@ -428,6 +450,7 @@ export interface InventoryItem {
   equipmentId?: string;
   equipmentCode: string;
   equipmentName: string;
+  specs?: string;
   department: string;
   bookStatus?: Equipment['status'];
   bookCondition?: number;

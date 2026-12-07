@@ -22,6 +22,8 @@ import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustody.js';
 import { registerCustodyRoutes } from './inventoryCustody.js';
 import { registerInventoryQuantityRoutes } from './inventoryQuantityRoutes.js';
+import { registerInventoryProductRoutes } from './inventoryProductRoutes.js';
+import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { addRetentionYears } from '../helpers/procurementNotice.js';
 import {
   EQUIPMENT_WORKFLOW_TYPES,
@@ -36,6 +38,7 @@ import {
 
 const router = Router();
 registerInventoryQuantityRoutes(router);
+registerInventoryProductRoutes(router);
 registerCustodyRoutes(router, '/audits', InventoryAudit, 'Hoàn tất', 5, 'Biên bản kiểm kê');
 registerCustodyRoutes(router, '/disposals', DisposalRequest, 'Đã thanh lý', 10, 'Hồ sơ thanh lý');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
@@ -185,7 +188,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
         const assets = await Equipment.find({
           department, archivedAt: null, status: { $ne: 'Thanh lý' },
           ...(equipmentCodes && { code: { $in: equipmentCodes } }),
-        }).select('code name department status condition updatedAt').sort({ code: 1 }).session(session).lean();
+        }).select('code name specs department status condition updatedAt').sort({ code: 1 }).session(session).lean();
         if (equipmentCodes ? assets.length !== equipmentCodes.length : !assets.length && !FLAT_DEPARTMENTS.includes(department)) {
           throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
         }
@@ -202,6 +205,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
           items: assets.map((asset) => ({
             equipmentCode: asset.code,
             equipmentName: asset.name,
+            ...(asset.specs && { specs: asset.specs }),
             department,
             ...inventoryBookValues(asset),
             presence: 'unchecked',
@@ -242,13 +246,16 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
       await lockInventoryActor(req.user, session);
       const audit = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select({
-        status: 1, inventoryVersion: 1, completionToken: 1, quantityLines: 1, items: { $elemMatch: { equipmentCode } },
+        status: 1, inventoryVersion: 1, completionToken: 1, quantityLines: 1, productCounts: 1, items: { $elemMatch: { equipmentCode } },
       }).session(session).lean();
       if (!audit) throw inaccessibleCount(req.user);
       if (audit.status !== 'Đang kiểm kê') throw workflowError(400, 'Biên bản kiểm kê đã hoàn tất, không thể sửa kết quả.');
       if (audit.completionToken) throw workflowError(409, 'Biên bản đang được hoàn tất; vui lòng tải lại.');
       const item = audit.items?.[0];
       if (!item) throw workflowError(404, 'Tài sản không có trong biên bản kiểm kê.');
+      if (audit.productCounts?.some(count => count.equipmentCodes.includes(equipmentCode))) {
+        throw workflowError(409, 'Tài sản thuộc nhóm đã ghi số lượng. Hãy bỏ kết quả nhóm trước khi sửa theo mã.');
+      }
       const observation = {
         presence: req.body.presence,
         ...inventoryAttribution(req.user, req.body.inspectorName, item.inspectorName),
@@ -394,13 +401,16 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
         throw workflowError(409, 'Biên bản vừa được người khác cập nhật hoặc đang hoàn tất; vui lòng tải lại.');
       }
 
-      if (audit.items.some((item) => !hasVerifiedObservation(item))) {
-        throw workflowError(409, 'Cần ghi nhận kết quả thực địa cho từng tài sản trước khi chốt biên bản.');
+      const snapshot = audit.toObject();
+      const countedCodes = new Set(inventoryProductGroups(snapshot).filter(group => group.count).flatMap(group => group.equipmentCodes));
+      const individualCodes = new Set(audit.items.filter(hasVerifiedObservation).map(item => item.equipmentCode));
+      if (audit.items.some(item => !individualCodes.has(item.equipmentCode) && !countedCodes.has(item.equipmentCode))) {
+        throw workflowError(409, 'Cần ghi nhận kết quả thực địa theo mã hoặc theo nhóm sản phẩm trước khi chốt biên bản.');
       }
       if (!audit.items.length && !audit.extras?.length && !audit.quantityLines?.length) {
         throw workflowError(409, 'Biên bản chưa có tài sản hoặc dòng đối chiếu để chốt.');
       }
-      if (audit.quantityLines?.length && quantityLineViews(audit.toObject()).some(line => !line.confirmed)) {
+      if (audit.quantityLines?.length && quantityLineViews(snapshot).some(line => !line.confirmed)) {
         throw workflowError(409, 'Cần xác nhận số lượng thực kiểm của từng dòng đối chiếu trước khi chốt biên bản.');
       }
       const equipmentCodes = audit.items.map((item) => item.equipmentCode);
@@ -408,14 +418,16 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
         throw workflowError(400, 'Một tài sản không được lặp trong cùng biên bản kiểm kê.');
       }
       const sourceId = `inventory:${audit._id}`;
-      const equipments = await Equipment.find({ code: { $in: equipmentCodes } })
+      const equipments = individualCodes.size ? await Equipment.find({ code: { $in: [...individualCodes] } })
         .select({ code: 1, department: 1, status: 1, condition: 1, archivedAt: 1, workflowReservation: 1,
-          updatedAt: 1, history: { $elemMatch: { sourceId } } }).session(session).lean();
+          updatedAt: 1, history: { $elemMatch: { sourceId } } }).session(session).lean() : [];
       const equipmentByCode = new Map(equipments.map((equipment) => [equipment.code, equipment]));
       const operations = [];
       const completedFields = { status: 'Hoàn tất', completedDate: new Date(), completedBy: req.user.username };
       completedFields.retentionUntil = addRetentionYears(completedFields.completedDate, 5);
       for (const [index, item] of audit.items.entries()) {
+        // A product count is evidence of a quantity only, never of an individual asset's condition or presence.
+        if (!individualCodes.has(item.equipmentCode)) continue;
         const equipment = equipmentByCode.get(item.equipmentCode);
         const exception = equipment?.history?.some((event) => event.sourceId === sourceId)
           ? 'Lịch sử đã ghi nhận biên bản này trước đó; đối chiếu kết quả đã lưu.'

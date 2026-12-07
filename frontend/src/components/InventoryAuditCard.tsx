@@ -5,15 +5,16 @@ import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
 import { inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
 import { isHcthRole } from '../lib/access';
-import type { AuthUser, InventoryAudit, InventoryItem, InventoryPresence, InventoryExtra } from '../lib/types';
+import type { AuthUser, InventoryAudit, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
 import InventoryCustodyPanel from './InventoryCustodyPanel';
 import InventoryCounterForm from './InventoryCounterForm';
 import InventoryQuantitySection, { type QuantityEditor } from './InventoryQuantitySection';
-import { countButton, countInput, saveButton, InventoryObservationForm, InventoryExtraForm } from './InventoryCountForms';
+import { countButton, saveButton, InventoryExtraForm } from './InventoryCountForms';
+import InventoryProductList, { type PhysicalEditor } from './InventoryProductList';
 
 type Editor = { revision: number } & (
-  | { kind: 'item'; item: InventoryItem }
+  | PhysicalEditor
   | { kind: 'extra'; entry?: InventoryExtra }
   | { kind: 'remove'; entry: InventoryExtra }
   | { kind: 'counters' }
@@ -21,8 +22,6 @@ type Editor = { revision: number } & (
   | QuantityEditor
 );
 type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string; closes?: boolean };
-const presenceLabel = { unchecked: 'Chưa kiểm', found: 'Đã thấy', missing: 'Không tìm thấy' };
-const pageSize = 25;
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
 export default function InventoryAuditCard({ audit, user, open, onToggle }: {
@@ -31,9 +30,6 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const isHcth = isHcthRole(user.role);
   const queryClient = useQueryClient();
   const [draftEditor, setEditor] = useState<Editor | null>(null);
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<InventoryPresence | 'all'>('all');
-  const [page, setPage] = useState(1);
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
   const canManage = isHcth && audit.status === 'Đang kiểm kê';
@@ -47,11 +43,16 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const extras = audit.extras ?? [];
   const checked = audit.items.filter(item => item.presence === 'found' || item.presence === 'missing').length;
   const missing = audit.items.filter(item => item.presence === 'missing').length;
+  const groups = audit.productGroups ?? [];
+  const groupedCodes = new Set(groups.flatMap(group => group.equipmentCodes));
+  const productRows = audit.items.length - groupedCodes.size + groups.length;
+  const remainingRows = groups.filter(group => !group.count && group.individualFound + group.individualMissing < group.equipmentCodes.length).length
+    + audit.items.filter(item => !groupedCodes.has(item.equipmentCode) && (item.presence ?? 'unchecked') === 'unchecked').length;
   const remaining = audit.items.length - checked;
   const quantities = audit.quantityLines ?? [];
   const awaitingCounts = quantities.filter(line => !line.confirmed).length;
   const empty = audit.items.length + extras.length + quantities.length === 0;
-  const closeDisabled = remaining > 0 || awaitingCounts > 0 || empty;
+  const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || empty;
   const legacyClosed = audit.inventoryVersion !== 2 && audit.status === 'Hoàn tất'
     && audit.items.some(item => !item.presence);
   const revision = audit.revision ?? 0;
@@ -88,12 +89,6 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   }
   const busy = mutation.isPending;
   const outdated = stale || (editor !== null && editor.revision !== revision);
-  const term = search.trim().toLocaleLowerCase('vi');
-  const filtered = open ? audit.items.filter(item =>
-    (filter === 'all' || filter === (item.presence ?? 'unchecked'))
-    && (item.equipmentCode + ' ' + item.equipmentName).toLocaleLowerCase('vi').includes(term)) : [];
-  const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const shownPage = Math.min(page, lastPage);
   const inspectors = open ? inventoryInspectorNames(audit) : [];
 
   return <article id={'inventory-audit-' + audit._id} className="space-y-3 border-t p-4">
@@ -108,7 +103,8 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
     </div>
     <p className="text-sm" aria-live="polite">{legacyClosed
       ? 'Biên bản cũ · ' + audit.items.length + ' dòng tài sản'
-      : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
+      : groups.length ? `${productRows} dòng sản phẩm · ${audit.items.length} mã tài sản · Còn ${remainingRows} dòng cần kiểm · Ngoài sổ ${extras.length}`
+        : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
     {open && <>
       <p className="break-words text-sm"><strong>Người kiểm kê</strong> · {inspectors.join(', ') || 'Chưa ghi nhận họ tên'}</p>
       <InventoryReportActions audit={audit} />
@@ -131,6 +127,13 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         {outdated && <><p>Kiểm tra lại phiên bản mới nhất trước khi tiếp tục nhập liệu.</p>
           <button type="button" className={countButton} onClick={() => { edit(null); void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] }); }}>Đóng biểu mẫu và tải lại</button></>}
       </div>}
+      <InventoryProductList audit={audit} user={user} inspectors={inspectors} editable={editable} legacyClosed={legacyClosed}
+        editor={editor?.kind === 'item' || editor?.kind === 'product' || editor?.kind === 'removeProduct' ? editor : null}
+        blocked={Boolean(editor)} disabled={busy || outdated}
+        onEdit={next => edit(next ? { ...next, revision } : null)}
+        onSave={request => {
+          if (editor && !busy && !outdated) mutation.mutate({ ...request, body: { ...request.body, expectedRevision: editor.revision } });
+        }} />
       <InventoryQuantitySection audit={audit} user={user} canManage={canManage && quantityScope} canRecord={editable && quantityScope}
         knownScope={quantityScope} inspectorNames={inspectors} editor={editor?.kind === 'quantity' ? editor : null}
         blocked={Boolean(editor && editor.kind !== 'quantity')} disabled={busy || outdated}
@@ -138,47 +141,6 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         onSave={request => {
           if (editor?.kind === 'quantity' && !busy && !outdated) mutation.mutate({ ...request, body: { ...request.body, expectedRevision: editor.revision } });
         }} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-sm">Tìm tài sản trong biên bản
-          <input type="search" placeholder="Mã hoặc tên tài sản" value={search} disabled={Boolean(editor)}
-            onChange={e => { setSearch(e.target.value); setPage(1); }} className={countInput} />
-        </label>
-        {!legacyClosed && <label className="block text-sm">Lọc kết quả
-          <select value={filter} disabled={Boolean(editor)} onChange={e => { setFilter(e.target.value as typeof filter); setPage(1); }} className={countInput}>
-            <option value="all">Tất cả kết quả</option>
-            {Object.entries(presenceLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>}
-      </div>
-      <ul className="divide-y rounded-md border">
-        {filtered.slice((shownPage - 1) * pageSize, shownPage * pageSize).map(item => <li className="space-y-1 p-3" key={item.equipmentCode}>
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 break-words">
-              <p className="font-medium">{item.equipmentCode} · {item.equipmentName}</p>
-              {item.department !== audit.department && <p className="text-sm">{item.department}</p>}
-              <p className="text-sm">{legacyClosed && !item.presence ? 'Kết quả lưu trước đây' : presenceLabel[item.presence ?? 'unchecked']}</p>
-            </div>
-            {editable && !editor && <button type="button" className={countButton}
-              onClick={() => edit({ kind: 'item', item, revision })} aria-label={'Ghi kết quả cho ' + item.equipmentCode}>Ghi kết quả</button>}
-          </div>
-          {(item.bookStatus || item.bookCondition != null) && <p className="text-sm text-muted-foreground">Theo sổ: {[item.bookStatus, item.bookCondition != null ? item.bookCondition + '%' : ''].filter(Boolean).join(' · ')}</p>}
-          {(item.presence === 'found' || (legacyClosed && !item.presence)) && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
-          {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
-          {(item.presence === 'found' || item.presence === 'missing' || legacyClosed) && <p className="break-words text-sm">Người kiểm kê: {item.inspectorName || 'Chưa ghi nhận họ tên'}</p>}
-          {(item.checkedBy || item.checkedByName || item.checkedAt) && <p className="break-words text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(item), item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
-          {item.reconciliationNote && <p className="text-sm text-amber-800">Cần đối chiếu: {item.reconciliationNote}</p>}
-          {editable && editor?.kind === 'item' && editor.item.equipmentCode === item.equipmentCode && <InventoryObservationForm
-            item={editor.item} user={user} inspectorNames={inspectors} disabled={busy || outdated} onCancel={() => edit(null)}
-            onSave={result => mutation.mutate({ method: 'patch', suffix: '/items/' + encodeURIComponent(item.equipmentCode),
-              body: { expectedRevision: editor.revision, ...result }, message: 'Đã lưu kết quả kiểm kê' })} />}
-        </li>)}
-      </ul>
-      {filtered.length === 0 && <p className="text-sm">Không có tài sản khớp điều kiện tìm kiếm.</p>}
-      {lastPage > 1 && <nav className="flex flex-wrap items-center gap-2 text-sm" aria-label="Trang tài sản trong biên bản">
-        <button className={countButton} disabled={shownPage === 1 || Boolean(editor)} onClick={() => setPage(shownPage - 1)}>Trang trước</button>
-        <span>Trang {shownPage}/{lastPage}</span>
-        <button className={countButton} disabled={shownPage === lastPage || Boolean(editor)} onClick={() => setPage(shownPage + 1)}>Trang sau</button>
-      </nav>}
       <section aria-label="Tài sản ngoài sổ" className="space-y-2">
         <h4 className="font-medium">Tài sản ngoài sổ ({extras.length})</h4>
         {extras.map(entry => <div key={entry._id} className="space-y-1 rounded-md border p-3 text-sm">

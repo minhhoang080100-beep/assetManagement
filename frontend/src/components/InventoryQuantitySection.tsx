@@ -34,6 +34,7 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
   const slice = shown.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const free = !blocked && !editor;
   const items = new Map(audit.items.map(item => [item.equipmentCode, item]));
+  const countedInGroup = new Set((audit.productGroups ?? []).filter(group => group.count).flatMap(group => group.equipmentCodes));
   const extras = new Map((audit.extras ?? []).map(extra => [extra._id, extra]));
   const base = '/quantity-lines';
   function saveLedger(data: InventoryQuantityDefinition) {
@@ -93,7 +94,8 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
                 {line.mode === 'bulk' ? <p>Đếm số lượng trực tiếp theo lô.</p> : <ul className="list-inside list-disc">
                   {line.equipmentCodes.map(code => {
                     const item = items.get(code);
-                    const result = item?.presence === 'found' ? 'Đã thấy' : item?.presence === 'missing' ? 'Không tìm thấy' : 'Chưa kiểm';
+                    const result = item?.presence === 'found' ? 'Đã thấy' : item?.presence === 'missing' ? 'Không tìm thấy'
+                      : countedInGroup.has(code) ? 'Đã đếm theo nhóm · chưa xác định riêng mã này' : 'Chưa kiểm';
                     return <li key={code}>{[code, item?.equipmentName, result].filter(Boolean).join(' · ')}</li>;
                   })}
                   {line.extraIds.map(id => {

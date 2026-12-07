@@ -33,6 +33,7 @@ export const inventoryExtraSchema = z.object({
 export const inventoryRevisionSchema = z.object({ expectedRevision });
 
 const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const productCountSchema = z.object({ expectedRevision, actualQuantity: quantity, inspectorName, note: optionalNote }).strict();
 const ledgerLineSchema = z.object({
   reference: nonEmptyString.max(200),
   name: nonEmptyString.max(500),

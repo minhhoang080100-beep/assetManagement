@@ -4,6 +4,7 @@ import { isHcth, requireHcth } from '../helpers/accessControl.js';
 import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { quantityCountReceipt, quantityError, quantityEvidence, quantityProgress, validateLedger } from '../helpers/inventoryQuantities.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
+import { checkGroupedLedgerLinks } from '../helpers/inventoryProductGroups.js';
 import { countQuantityLineSchema, editQuantityLineSchema, importQuantityLedgerSchema, inventoryRevisionSchema } from '../helpers/inventorySchemas.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { authMiddleware } from '../middleware/auth.js';
@@ -65,6 +66,7 @@ function editLedgerLine(report, req) {
 
 function removeLedgerLine(report, req) {
   const [removed] = report.quantityLines.splice(lineIndex(report, req.params.lineId), 1);
+  checkGroupedLedgerLinks(report);
   return `Bỏ dòng đối chiếu ${describeLine(removed)}, ${describeCount(removed, quantityEvidence(report))}.`;
 }
 

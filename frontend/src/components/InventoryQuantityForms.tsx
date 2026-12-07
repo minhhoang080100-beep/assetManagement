@@ -26,6 +26,11 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
   const reservedCodes = new Set(others.flatMap(other => other.equipmentCodes));
   const reservedExtras = new Set(others.flatMap(other => other.extraIds));
   const term = quantityKey(search);
+  const groups = (audit.productGroups ?? []).filter(group =>
+    group.equipmentCodes.every(code => !reservedCodes.has(code))
+      && (quantityKey([group.name, group.specs].filter(Boolean).join(' ')).includes(term)
+        || group.equipmentCodes.some(code => quantityKey(code).includes(term))));
+  const groupedCodes = new Set(groups.flatMap(group => group.equipmentCodes));
   const available = [
     ...audit.items.filter(item => !reservedCodes.has(item.equipmentCode)).map(item => ({
       id: item.equipmentCode, label: item.equipmentCode + ' · ' + item.equipmentName, isExtra: false,
@@ -33,7 +38,20 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
     ...(audit.extras ?? []).filter(extra => !reservedExtras.has(extra._id)).map(extra => ({
       id: extra._id, label: [extra.equipmentCode, extra.equipmentName, 'Ngoài sổ'].filter(Boolean).join(' · '), isExtra: true,
     })),
-  ].filter(choice => quantityKey(choice.label).includes(term));
+  ];
+  const availableItems = new Map(available.filter(choice => !choice.isExtra).map(choice => [choice.id, choice]));
+  const singleChoices = available.filter(choice => (choice.isExtra || !groupedCodes.has(choice.id)) && quantityKey(choice.label).includes(term));
+
+  function choose(choice: typeof available[number]) {
+    return <label key={(choice.isExtra ? 'extra/' : 'item/') + choice.id}
+      className="flex min-h-11 items-center gap-2 border-b px-1 text-sm last:border-0">
+      <input type="checkbox" checked={(choice.isExtra ? extras : codes).has(choice.id)} onChange={event => {
+        const next = new Set(choice.isExtra ? extras : codes);
+        if (event.target.checked) next.add(choice.id); else next.delete(choice.id);
+        (choice.isExtra ? setExtras : setCodes)(next);
+      }} />{choice.label}
+    </label>;
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,7 +99,7 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
       </label>}
       {mode === 'coded' ? <fieldset className="min-w-0 space-y-2 rounded-md border bg-white p-3 sm:col-span-2">
         <legend className="px-1 text-sm font-medium">Tài sản liên kết ({codes.size + extras.size})</legend>
-        <p className="text-sm text-muted-foreground">Mỗi mã hoặc tài sản ngoài sổ chỉ được tính ở một dòng. Số thực kiểm lấy từ kết quả kiểm từng tài sản.</p>
+        <p className="text-sm text-muted-foreground">Mỗi mã hoặc tài sản ngoài sổ chỉ được tính ở một dòng. Số thực kiểm lấy từ kết quả đếm theo nhóm hoặc theo mã.</p>
         {audit.creationScope === 'department' && !codes.size && !extras.size && <p className="text-sm text-muted-foreground">
           Có thể lưu dòng sổ rồi gắn mã sau. Nếu kiểm trực tiếp một lô chưa có mã, chọn “Đếm theo lô” để ghi số thực tế, kể cả 0.
         </p>}
@@ -89,15 +107,28 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
           <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Mã hoặc tên tài sản" className={countInput} />
         </label>
         <div className="max-h-56 overflow-y-auto">
-          {available.map(choice => <label key={(choice.isExtra ? 'extra/' : 'item/') + choice.id}
-            className="flex min-h-11 items-center gap-2 border-b px-1 text-sm last:border-0">
-            <input type="checkbox" checked={(choice.isExtra ? extras : codes).has(choice.id)} onChange={event => {
-              const next = new Set(choice.isExtra ? extras : codes);
-              if (event.target.checked) next.add(choice.id); else next.delete(choice.id);
-              (choice.isExtra ? setExtras : setCodes)(next);
-            }} />{choice.label}
-          </label>)}
-          {!available.length && <p className="py-2 text-sm text-muted-foreground">Không có tài sản phù hợp để liên kết.</p>}
+          {groups.map(group => {
+            const selected = group.equipmentCodes.filter(code => codes.has(code)).length;
+            return <div className="border-b p-1 text-sm" key={group.key}>
+              <label className="flex min-h-11 items-center gap-2">
+                <input type="checkbox" checked={selected === group.equipmentCodes.length}
+                  ref={node => { if (node) node.indeterminate = selected > 0 && selected < group.equipmentCodes.length; }}
+                  onChange={event => {
+                    const next = new Set(codes);
+                    for (const code of group.equipmentCodes) {
+                      if (event.target.checked) next.add(code); else next.delete(code);
+                    }
+                    setCodes(next);
+                  }} />Chọn cả nhóm {group.name}{group.specs && ' · ' + group.specs} ({group.equipmentCodes.length} mã)
+              </label>
+              {group.count ? <p className="pl-5 text-muted-foreground">Đã kiểm theo nhóm. Liên kết cả nhóm để dùng số thực kiểm {group.count.actualQuantity}.</p>
+                : <details className="pl-5"><summary className="w-fit cursor-pointer py-2">Chọn từng mã ({selected} đã chọn)</summary>
+                  {group.equipmentCodes.map(code => availableItems.get(code)).filter(choice => choice !== undefined).map(choose)}
+                </details>}
+            </div>;
+          })}
+          {singleChoices.map(choose)}
+          {!groups.length && !singleChoices.length && <p className="py-2 text-sm text-muted-foreground">Không có tài sản phù hợp để liên kết.</p>}
         </div>
       </fieldset> : <p className="text-sm text-muted-foreground sm:col-span-2">Chỉ nhập số lượng của lô này. Tài sản đã đối chiếu theo mã được kiểm ở dòng riêng.</p>}
       {line && (line.confirmed || line.countedQuantity != null) && <p className="text-sm text-amber-900 sm:col-span-2">Khi sửa dữ liệu sổ hoặc liên kết, kiểm tra lại kết quả thực kiểm trước khi chốt.</p>}
@@ -139,7 +170,7 @@ export function InventoryQuantityCountForm({ line, user, inspectorNames, disable
         <input required name="countedQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
           value={count} onChange={e => setCount(e.target.value)} className={countInput} />
       </label> : <p className="text-sm sm:col-span-2">Số lượng thực kiểm theo mã: <strong>{line.actualQuantity ?? 'Chưa có kết quả'}</strong>.
-        {linked === 0 ? ' HCTH cần liên kết tài sản trước khi xác nhận.' : ready ? ' Đã kiểm đủ các tài sản liên kết.' : ' Cần hoàn tất kết quả của từng tài sản liên kết để xác nhận.'}</p>}
+        {linked === 0 ? ' HCTH cần liên kết tài sản trước khi xác nhận.' : ready ? ' Đã có đủ số thực kiểm để xác nhận.' : ' Hãy kiểm các tài sản liên kết theo nhóm hoặc theo mã trước khi xác nhận.'}</p>}
       <label className="text-sm sm:col-span-2">Ghi chú kiểm đếm
         <textarea name="note" maxLength={3000} defaultValue={line.note} className={countInput + ' min-h-16 py-2'} />
       </label>

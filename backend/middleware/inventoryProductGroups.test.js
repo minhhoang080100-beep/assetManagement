@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { devNull } from 'node:os';
+import test from 'node:test';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import { buildIsolatedE2eMongoTarget } from '../helpers/databaseSafety.js';
+
+test('product counts keep anonymous physical quantities separate from evidence about individual asset codes', {
+  skip: !process.env.TEST_MONGODB_URI && 'Requires a disposable MongoDB replica set',
+}, async t => {
+  const { uri, dbName } = buildIsolatedE2eMongoTarget({ testUri: process.env.TEST_MONGODB_URI });
+  Object.assign(process.env, { DOTENV_CONFIG_PATH: devNull, NODE_ENV: 'test', PORT: '0', MONGODB_URI: uri,
+    JWT_SECRET: randomBytes(32).toString('hex'), RELEASE_MAINTENANCE_MODE: 'false', RELEASE_ADMIN_PILOT: 'false',
+    AUDIT_STORAGE: 'mongodb', UPLOAD_STORAGE: 'gridfs' });
+  const { startServer } = await import('../server.js');
+  const { stopAuditReliability } = await import('../helpers/auditReliability.js');
+  const client = await mongoose.mongo.MongoClient.connect(uri);
+  const db = client.db(dbName);
+  let owner = false, server;
+  t.after(async () => {
+    try {
+      if (server) await new Promise(resolve => server.close(resolve));
+      await stopAuditReliability({ replay: false });
+      await mongoose.disconnect();
+      if (owner) await db.dropDatabase();
+    } finally { await client.close(); }
+  });
+  assert.equal(await db.listCollections().hasNext(), false);
+  await db.createCollection('auditoutboxes');
+  owner = true;
+  server = await startServer({ host: '127.0.0.1' });
+  const api = 'http://127.0.0.1:' + server.address().port + '/api/inventory/audits';
+  const department = 'Bến Thủy - Hội trường';
+  const chair = 'Ghế xếp Hòa phát', desk = 'Bàn bóng ban';
+  const codes = [2, 3, 4, 5, 6].map(i => 'BT.HT-NT.24-00' + i);
+  const deskCode = 'BT.HT-NT.24-001';
+  const baseline = (code, name) => ({ code, name, department, status: 'Kém phẩm chất', condition: 70 });
+  await db.collection('equipment').insertMany([baseline(deskCode, desk), ...codes.map(code => baseline(code, chair))]);
+  const createUser = async (username, role, unit, fullName) => {
+    const { insertedId } = await db.collection('users').insertOne({ username, role, department: unit, fullName,
+      isNamedAccount: role === 'USER', isActive: true, mustChangePassword: false, passwordVersion: 1 });
+    return { id: String(insertedId), fullName, token: jwt.sign({ id: insertedId, passwordVersion: 1 }, process.env.JWT_SECRET) };
+  };
+  const hcth = await createUser('office', 'HCTH', department, 'Phòng HCTH');
+  const field = await createUser('field', 'USER', 'Đơn vị phối hợp', 'Người trực tiếp đếm');
+  const reader = await createUser('reader', 'USER', department, 'Người xem cùng đơn vị');
+  async function request(actor, method, path, body, status) {
+    const response = await fetch(api + path, { method,
+      headers: { Authorization: 'Bearer ' + actor.token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await response.json();
+    assert.equal(response.status, status, method + ' ' + path + ' ' + (data.message || ''));
+    return data;
+  }
+  const create = period => request(hcth, 'POST', '', { department, period, title: 'Hội trường ' + period }, 201);
+  const groupFor = (report, code) => report.productGroups.find(g => g.equipmentCodes.includes(code));
+  const write = (report, actor, method, path, body, status) =>
+    request(actor, method, '/' + report._id + path, { expectedRevision: report.revision, ...body }, status);
+  const groupPath = (group, operation) => '/product-groups/' + encodeURIComponent(group.key) + '/' + operation;
+  const counted = (report, group, actor, actualQuantity, status, fields = {}) =>
+    write(report, actor, 'PUT', groupPath(group, 'count'), { actualQuantity, ...fields }, status);
+  const close = (report, status) => write(report, hcth, 'PUT', '', { status: 'Hoàn tất' }, status);
+  const named = { inspectorName: 'Người kiểm theo phiếu giấy' };
+  const found = { ...named, presence: 'found', actualStatus: 'Tốt', condition: 95, recommendation: 'Không' };
+
+  await t.test('same chairs form one row in an existing draft and a single count never guesses individual identities', async () => {
+    let report = await create('2026-A');
+    const group = groupFor(report, codes[0]);
+    assert.equal(group.name, chair);
+    assert.deepEqual([...group.equipmentCodes].sort(), codes);
+    assert.equal(report.productGroups.length, 1);
+    assert.ok(!group.count);
+    await counted(report, group, reader, 4, 403);
+    report = await write(report, hcth, 'PUT', '/counters', { counters: [{ userId: field.id, identityVersion: 0 }], reason: 'Kiểm kê ghế' }, 200);
+    await counted(report, group, field, 4, 403, named);
+    for (const invalid of [null, -1, 0.5]) await counted(report, group, field, invalid, 400);
+    report = await counted(report, group, field, 0, 200, { note: 'Đã tìm tại hội trường' });
+    assert.equal(groupFor(report, codes[0]).count.actualQuantity, 0);
+    assert.equal(groupFor(report, codes[0]).count.inspectorName, field.fullName);
+    await close(report, 409);
+    await counted(report, group, field, 2, 409, { expectedRevision: report.revision - 1 });
+    report = await counted(report, group, field, 7, 200);
+    assert.equal(groupFor(report, codes[0]).count.actualQuantity, 7);
+    report = await counted(report, group, hcth, 4, 200, named);
+    const visible = await request(reader, 'GET', '/' + report._id, undefined, 200);
+    assert.deepEqual([groupFor(visible, codes[0]).count.inspectorName, groupFor(visible, codes[0]).count.checkedBy], [named.inspectorName, 'office']);
+    assert.ok(visible.items.filter(i => codes.includes(i.equipmentCode)).every(i => i.presence === 'unchecked' && !i.checkedAt));
+    await write(report, hcth, 'PATCH', '/items/' + codes[0], found, 409);
+    report = await write(report, hcth, 'PATCH', '/items/' + deskCode, found, 200);
+    const signed = await close(report, 200);
+    assert.equal(signed.status, 'Hoàn tất');
+    assert.equal(groupFor(signed, codes[0]).count.actualQuantity, 4);
+    await counted(signed, group, hcth, 5, 409, named);
+    await write(signed, hcth, 'POST', groupPath(group, 'remove'), {}, 409);
+    const chairs = await db.collection('equipment').find({ code: { $in: codes } }).toArray();
+    assert.ok(chairs.every(a => a.status === 'Kém phẩm chất' && a.condition === 70 && !a.history?.length));
+    assert.equal((await db.collection('equipment').findOne({ code: deskCode })).condition, 95);
+    const auditEvents = await db.collection('auditlogs').find({ entityId: report._id }).toArray();
+    assert.ok(auditEvents.some(e => e.user === 'field' && e.details.includes(field.fullName)));
+  });
+
+  await t.test('coded ledger counts a group once alongside outside discoveries and invalidates prior confirmations', async () => {
+    let report = await create('2026-B');
+    report = await write(report, hcth, 'PATCH', '/items/' + codes[0], found, 200);
+    const fullGroup = groupFor(report, codes[0]);
+    assert.equal(fullGroup.individualFound, 1);
+    await counted(report, fullGroup, hcth, 0, 400, named);
+    report = await counted(report, fullGroup, hcth, 3, 200, named);
+    const ledger = { reference: 'SỔ GHẾ', name: chair, unit: 'cái', bookQuantity: 5, mode: 'coded', equipmentCodes: codes.slice(0, 3) };
+    await write(report, hcth, 'POST', '/quantity-lines', ledger, 409);
+    report = await write(report, hcth, 'POST', groupPath(fullGroup, 'remove'), {}, 200);
+    assert.ok(!groupFor(report, codes[0]).count);
+    assert.equal(report.items.find(i => i.equipmentCode === codes[0]).presence, 'found');
+    report = await write(report, hcth, 'POST', '/extras', { equipmentName: chair, note: 'Ghế chưa có mã ở bục', ...named }, 201);
+    report = await write(report, hcth, 'POST', '/quantity-lines', { ...ledger, extraIds: [report.extras[0]._id] }, 201);
+    assert.equal(report.productGroups.length, 2);
+    const first = groupFor(report, codes[0]);
+    const second = groupFor(report, codes[4]);
+    assert.notEqual(first.key, second.key);
+    assert.deepEqual([...first.equipmentCodes].sort(), codes.slice(0, 3));
+    assert.deepEqual([...second.equipmentCodes].sort(), codes.slice(3));
+    assert.equal(first.ledgerReference, ledger.reference);
+    const line = report.quantityLines[0];
+    const confirm = () => write(report, hcth, 'PUT', '/quantity-lines/' + line._id + '/count', { ...named, confirmed: true }, 200);
+    report = await counted(report, first, hcth, 2, 200, named);
+    report = await confirm();
+    assert.deepEqual([report.quantityLines[0].actualQuantity, report.quantityLines[0].shortage], [3, 2]);
+    report = await counted(report, first, hcth, 3, 200, named);
+    assert.deepEqual([report.quantityLines[0].actualQuantity, report.quantityLines[0].confirmed, report.quantityLines[0].shortage], [4, false, null]);
+    assert.ok(!report.quantityLines[0].inspectorName);
+    report = await confirm();
+    report = await write(report, hcth, 'POST', groupPath(first, 'remove'), {}, 200);
+    assert.deepEqual([report.quantityLines[0].actualQuantity, report.quantityLines[0].confirmed, report.quantityLines[0].shortage], [2, false, null]);
+    await close(report, 409);
+  });
+
+  await t.test('concurrent updates from one revision produce one observation and legacy closed reports stay frozen', async () => {
+    let report = await create('2026-C');
+    const group = groupFor(report, codes[0]);
+    const endpoint = api + '/' + report._id + groupPath(group, 'count');
+    const save = actualQuantity => fetch(endpoint, { method: 'PUT', headers: { Authorization: 'Bearer ' + hcth.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actualQuantity, ...named, expectedRevision: report.revision }) });
+    const before = report.revision;
+    assert.deepEqual((await Promise.all([save(2), save(5)])).map(r => r.status).sort(), [200, 409]);
+    report = await request(hcth, 'GET', '/' + report._id, undefined, 200);
+    assert.equal(report.revision, before + 1);
+    assert.ok([2, 5].includes(groupFor(report, codes[0]).count.actualQuantity));
+    const { insertedId } = await db.collection('inventoryaudits').insertOne({
+      department, title: 'Hồ sơ trước đây', period: '2024', status: 'Hoàn tất', items: report.items, revision: 0,
+    });
+    const old = await request(hcth, 'GET', '/' + insertedId, undefined, 200);
+    assert.equal(old.items.length, 6);
+    await counted(old, group, hcth, 1, 409, named);
+  });
+
+  await t.test('same names with different specifications stay separate, using the report snapshot after a catalog edit', async () => {
+    const name = 'Ghế văn phòng', variants = [['VP-01', 'Có tay vịn'], ['VP-02', 'Có tay vịn'], ['VP-03', 'Không tay vịn'], ['VP-04', 'Không tay vịn']];
+    await db.collection('equipment').insertMany(variants.map(([code, specs]) => ({ ...baseline(code, name), specs })));
+    const report = await create('2026-D');
+    const product = groupFor(report, 'VP-01');
+    assert.equal(product.specs, 'Có tay vịn');
+    assert.deepEqual([...product.equipmentCodes].sort(), ['VP-01', 'VP-02']);
+    assert.deepEqual([...groupFor(report, 'VP-03').equipmentCodes].sort(), ['VP-03', 'VP-04']);
+    await db.collection('equipment').updateOne({ code: 'VP-02' }, { $set: { specs: 'Không tay vịn' } });
+    const saved = await counted(report, product, hcth, 2, 200, named);
+    assert.equal(groupFor(saved, 'VP-02').key, product.key);
+    assert.equal(groupFor(saved, 'VP-02').count.actualQuantity, 2);
+    assert.ok(!groupFor(saved, 'VP-03').count);
+  });
+});

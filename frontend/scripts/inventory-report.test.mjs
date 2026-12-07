@@ -55,3 +55,45 @@ test('inventory workbook preserves unknowns, counts, exceptions and the saved re
     items: [audit.items[0]], extras: [] });
   assert.match(recounted.summary, /Đã thấy: 1/);
 });
+
+test('product reports show one quantity per product and keep any observed serials traceable', async t => {
+  const vite = await createServer({ configFile: false, envDir: false, optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { inventoryReport, inventoryWorkbook } = await vite.ssrLoadModule('/src/lib/inventoryReport.ts');
+  const department = 'Hội trường';
+  const group = { key: 'chairs', name: 'Ghế xếp', department, equipmentCodes: ['C1', 'C2', 'C3'],
+    individualFound: 1, individualMissing: 0,
+    count: { actualQuantity: 2, inspectorName: 'Người đếm ghế', checkedBy: 'nguoinhap', note: 'Đếm tại hội trường' } };
+  const items = group.equipmentCodes.map(code => ({
+    equipmentCode: code, equipmentName: group.name, department, presence: code === 'C2' ? 'found' : 'unchecked',
+    ...(code === 'C2' && { inspectorName: 'Người kiểm mã', actualStatus: 'Tốt', condition: 80 }),
+  }));
+  items.push({ equipmentCode: 'T1', equipmentName: 'Bàn', department, presence: 'unchecked' });
+  const audit = { _id: 'test', department, title: 'Kiểm kê', period: '2026', inventoryVersion: 2,
+    status: 'Đang kiểm kê', items, extras: [], productGroups: [group] };
+  const report = inventoryReport(audit);
+  assert.equal(report.rows.length, 2);
+  assert.deepEqual(report.rows.map(r => [r.name, r.catalogQuantity, r.verifiedQuantity]), [['Ghế xếp', 3, 2], ['Bàn', 1, null]]);
+  assert.match(report.rows[0].exception, /Thiếu 1 so với danh mục/);
+  assert.match(report.summary, /Chưa kiểm: 1/);
+  assert.equal(report.rows[0].by, 'nguoinhap');
+  assert.deepEqual(report.inspectors, ['Người kiểm mã', 'Người đếm ghế']);
+  assert.deepEqual(report.observedGroupedItems.map(r => r.code), ['C2']);
+  assert.deepEqual(report.itemRows.map(r => r.result), ['Đã đếm theo nhóm', 'Đã thấy', 'Đã đếm theo nhóm', 'Chưa kiểm']);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await (await inventoryWorkbook(audit)).xlsx.writeBuffer());
+  const main = book.getWorksheet('Kết quả');
+  assert.equal(main.rowCount, 3);
+  assert.deepEqual(['O2','P2','O3','P3'].map(a => main.getCell(a).value), [3, 2, 1, null]);
+  assert.equal(book.getWorksheet('Chi tiết theo mã').getCell('D4').value, 'Đã đếm theo nhóm');
+  const entirelyUnchecked = { ...audit, items: items.map(item => ({ ...item, presence: 'unchecked' })) };
+  function withCount(value) {
+    return inventoryReport({ ...entirelyUnchecked, productGroups: [{ ...group, individualFound: 0,
+      count: value === null ? undefined : { actualQuantity: value } }] }).rows[0];
+  }
+  assert.equal(withCount(null).verifiedQuantity, null);
+  assert.equal(withCount(0).verifiedQuantity, 0);
+  assert.match(withCount(0).exception, /Thiếu 3/);
+  assert.match(withCount(4).exception, /Thừa 1/);
+});

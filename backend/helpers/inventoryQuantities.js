@@ -1,4 +1,5 @@
 import { hasVerifiedObservation } from './inventoryResults.js';
+import { checkGroupedLedgerLinks } from './inventoryProductGroups.js';
 
 export function quantityError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -10,6 +11,7 @@ export function quantityEvidence(report) {
   return {
     items: new Map((report.items || []).map(item => [item.equipmentCode, item])),
     extras: new Map((report.extras || []).map(extra => [String(extra._id), extra])),
+    groupedCodes: new Map((report.productCounts || []).flatMap(count => count.equipmentCodes.map(code => [code, count]))),
   };
 }
 
@@ -19,7 +21,20 @@ export function quantityProgress(line, evidence) {
     return { actualQuantity: counted ? line.countedQuantity : null, ready: counted };
   }
   let verified = 0, found = 0;
+  const groups = new Set();
+  const codes = new Set(line.equipmentCodes);
   for (const code of line.equipmentCodes) {
+    const group = evidence.groupedCodes.get(code);
+    if (group) {
+      if (!groups.has(group.key)) {
+        groups.add(group.key);
+        if (group.equipmentCodes.every(member => codes.has(member))) {
+          verified += group.equipmentCodes.length;
+          found += group.actualQuantity;
+        }
+      }
+      continue;
+    }
     const item = evidence.items.get(code);
     if (!item || !hasVerifiedObservation(item)) continue;
     verified++;
@@ -31,6 +46,7 @@ export function quantityProgress(line, evidence) {
     verified++;
     found++;
   }
+  if (!Number.isSafeInteger(found)) return { actualQuantity: null, ready: false };
   return {
     actualQuantity: verified > 0 ? found : null,
     ready: verified > 0 && verified === line.equipmentCodes.length + line.extraIds.length,
@@ -86,6 +102,7 @@ export function validateLedger(report, changed) {
       extraIds.add(id);
     }
   }
+  checkGroupedLedgerLinks(report);
 }
 
 // Update the linked line in the same CAS and transaction as the changed observation.

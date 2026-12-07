@@ -3,6 +3,7 @@ import { passwordVersionFilter } from './passwordVersion.js';
 import { archivedRecordView, custodyReadScope } from './inventoryCustody.js';
 import User from '../models/User.js';
 import { quantityLineViews } from './inventoryQuantities.js';
+import { inventoryProductGroups } from './inventoryProductGroups.js';
 
 const counterRoles = ['USER', 'MANAGER'];
 export const inventoryCandidateFilter = {
@@ -41,7 +42,7 @@ export function inventoryCounterWriteScope(user) {
 }
 
 export function inventoryReportView(report, user) {
-  const { counters, completionToken, ...record } = report;
+  const { counters, completionToken, productCounts, ...record } = report;
   const hcth = isHcth(user);
   const assigned = isEligibleInventoryCounter(user) && counters?.some(
     counter => String(counter.userId) === user.id && counter.identityVersion === (user.inventoryIdentityVersion ?? 0)
@@ -49,7 +50,12 @@ export function inventoryReportView(report, user) {
   );
   return {
     ...archivedRecordView(record, user, 'Hoàn tất', 5),
-    quantityLines: quantityLineViews(record),
+    quantityLines: quantityLineViews(report),
+    productGroups: inventoryProductGroups(report).map(group => {
+      if (!group.count) return group;
+      const { actualQuantity, inspectorName, checkedBy, checkedByName, checkedAt, note } = group.count;
+      return { ...group, count: { actualQuantity, inspectorName, checkedBy, checkedByName, checkedAt, note } };
+    }),
     ...(hcth && { counters: counters || [] }),
     canRecord: record.status === 'Đang kiểm kê' && !completionToken && Boolean(hcth || assigned),
   };

@@ -53,7 +53,7 @@ function QuantityPaper({ audit }: { audit: InventoryAudit }) {
 }
 
 function Paper({ audit }: { audit: InventoryAudit }) {
-  const { rows, closed, kind, summary, inspectors } = inventoryReport(audit);
+  const { rows, grouped, observedGroupedItems, closed, kind, summary, inspectors } = inventoryReport(audit);
   const condition = (status: string, percent: number | null) =>
     [status, percent == null ? '' : `${percent}%`].filter(Boolean).join(' · ');
   return <article className="inventory-paper" lang="vi">
@@ -66,15 +66,27 @@ function Paper({ audit }: { audit: InventoryAudit }) {
     <p><b>Họ tên người kiểm kê</b> {inspectors.length ? inspectors.join(', ') : 'Chưa ghi nhận'}</p>
     <p>{summary}</p>
     <table>
-      <colgroup>{[4, 17, 12, 10, 10, 14, 14, 19].map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}</colgroup>
-      <thead><tr>{['STT', 'Mã / tên tài sản', 'Kết quả kiểm đếm', 'Theo sổ', 'Thực tế', 'Họ tên người kiểm kê', 'Người nhập / ngày ghi nhận', 'Ghi chú, đề xuất và chênh lệch'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+      <colgroup>{(grouped ? [4, 18, 12, 6, 6, 8, 8, 12, 12, 14] : [4, 17, 12, 10, 10, 14, 14, 19]).map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}</colgroup>
+      <thead><tr>{['STT', 'Tên tài sản / mã', 'Kết quả kiểm đếm', ...(grouped ? ['SL danh mục', 'SL thực kiểm'] : []),
+        'Tình trạng theo sổ', 'Tình trạng thực tế', 'Họ tên người kiểm kê', 'Người nhập / ngày ghi nhận', 'Ghi chú, đề xuất và chênh lệch'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
       <tbody>{rows.map((row, i) => <tr key={i}>
-        <td>{i + 1}</td><td>{[row.code, row.name, row.department !== audit.department && row.department, row.ledger && 'Dòng sổ ' + row.ledger].filter(Boolean).join('\n')}</td>
-        <td>{row.result}</td><td>{condition(row.book, row.bookCondition)}</td><td>{condition(row.actual, row.condition)}</td>
+        <td>{i + 1}</td><td>{[row.code, row.name, row.specs, row.department !== audit.department && row.department, row.ledger && 'Dòng sổ ' + row.ledger].filter(Boolean).join('\n')}</td>
+        <td>{row.result}</td>{grouped && <><td>{row.catalogQuantity ?? '—'}</td><td>{row.verifiedQuantity ?? '—'}</td></>}
+        <td>{condition(row.book, row.bookCondition)}</td><td>{condition(row.actual, row.condition)}</td>
         <td>{row.inspector}</td><td>{[row.by, row.date].filter(Boolean).join('\n')}</td>
         <td>{[row.note, row.recommendation && row.recommendation !== 'Không' && `Đề xuất: ${row.recommendation}`, row.exception].filter(Boolean).join('\n')}</td>
       </tr>)}</tbody>
     </table>
+    {observedGroupedItems.length > 0 && <section>
+      <h2><b>Kết quả đã ghi riêng theo mã</b></h2>
+      <table><thead><tr>{['Mã / tên tài sản', 'Kết quả', 'Tình trạng theo sổ', 'Tình trạng thực tế', 'Người kiểm kê', 'Người nhập / ngày', 'Ghi chú và đề xuất'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{observedGroupedItems.map(row => <tr key={row.code}>
+          <th scope="row">{row.code}<br />{row.name}</th><td>{row.result}</td><td>{condition(row.book, row.bookCondition)}</td>
+          <td>{condition(row.actual, row.condition)}</td><td>{row.inspector}</td><td>{[row.by, row.date].filter(Boolean).join('\n')}</td>
+          <td>{[row.note, row.recommendation, row.exception].filter(Boolean).join('\n')}</td>
+        </tr>)}</tbody>
+      </table>
+    </section>}
     <QuantityPaper audit={audit} />
     {closed && <footer>{['Đại diện đơn vị', 'Người kiểm kê', 'Đại diện HCTH'].map(label =>
       <div key={label}><strong>{label}</strong><br /><i>(Ký, ghi rõ họ tên)</i></div>)}</footer>}
