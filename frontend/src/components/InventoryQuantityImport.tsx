@@ -13,6 +13,7 @@ interface Props {
 
 export default function InventoryQuantityImport({ audit, disabled, onCancel, onSave }: Props) {
   const [preview, setPreview] = useState<InventoryLedgerPreview | null>(null);
+  const hasUnits = preview?.lines.some(line => line.unit?.trim());
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -60,10 +61,11 @@ export default function InventoryQuantityImport({ audit, disabled, onCancel, onS
       <div className="max-h-80 overflow-auto">
         <table className="w-full text-left text-sm">
           <caption className="pb-2 text-left font-medium">Xem trước {preview.lines.length} dòng sổ</caption>
-          <thead className="sticky top-0 bg-slate-50"><tr>{['Dòng sổ', 'Tên tài sản', 'ĐVT', 'Theo sổ', ...(preview.historicalCounts ? ['Thực kiểm nguồn 2024'] : []), 'Cách kiểm', 'Số tài sản liên kết'].map(h => <th scope="col" key={h} className="p-2">{h}</th>)}</tr></thead>
+          <thead className="sticky top-0 bg-slate-50"><tr>{['Dòng sổ', 'Tên tài sản', ...(hasUnits ? ['ĐVT'] : []), 'Theo sổ', ...(preview.historicalCounts ? ['Thực kiểm nguồn 2024'] : []), 'Cách kiểm', 'Số tài sản liên kết'].map(h => <th scope="col" key={h} className="p-2">{h}</th>)}</tr></thead>
           <tbody>{preview.lines.map((line, i) => <tr key={line.reference} className="border-t">
             <th scope="row" className="p-2 font-normal">{line.reference}</th><td className="p-2">{line.name}</td>
-            <td className="p-2">{line.unit || '—'}</td><td className="p-2 tabular-nums">{line.bookQuantity ?? 'Chưa có'}</td>
+            {hasUnits && <td className="p-2">{line.unit?.trim() || '—'}</td>}
+            <td className="p-2 tabular-nums">{line.bookQuantity ?? 'Chưa có'}</td>
             {preview.historicalCounts && <td className="p-2 tabular-nums">{preview.historicalCounts[i]}</td>}
             <td className="p-2">{line.mode === 'coded' ? 'Theo mã' : 'Theo lô'}</td><td className="p-2">{line.equipmentCodes.length}</td>
           </tr>)}</tbody>

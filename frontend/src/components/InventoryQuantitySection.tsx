@@ -26,7 +26,7 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const lines = audit.quantityLines ?? [];
-  const totals = inventoryQuantityTotals(lines);
+  const hasUnits = lines.some(line => line.unit?.trim());
   const coverage = inventoryQuantityCoverage(audit);
   const term = search.trim().normalize('NFC').toLocaleLowerCase('vi');
   const shown = lines.filter(line => (line.reference + ' ' + line.name).normalize('NFC').toLocaleLowerCase('vi').includes(term));
@@ -74,7 +74,8 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
         <table className="w-full border-collapse text-left text-sm">
           <caption className="sr-only">Số lượng theo sổ kế toán và số lượng thực kiểm của từng dòng</caption>
           <thead className="bg-slate-50"><tr>
-            <th scope="col" className="px-2 py-2">Dòng sổ kế toán</th><th scope="col" className="px-2 py-2">ĐVT</th>
+            <th scope="col" className="px-2 py-2">Dòng sổ kế toán</th>
+            {hasUnits && <th scope="col" className="px-2 py-2">ĐVT</th>}
             <th scope="col" className={tableNumber}>Theo sổ</th><th scope="col" className={tableNumber}>Thực kiểm</th>
             <th scope="col" className={tableNumber}>Thừa</th><th scope="col" className={tableNumber}>Thiếu</th>
             <th scope="col" className="px-2 py-2">Kết quả</th>
@@ -84,13 +85,13 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
             const linePath = base + '/' + encodeURIComponent(line._id);
             return <Fragment key={line._id}><tr className="border-t align-top">
               <th scope="row" className="min-w-32 px-2 py-2 text-left font-normal"><strong>{line.reference}</strong><br />{line.name}</th>
-              <td className="px-2 py-2">{line.unit || '—'}</td>
+              {hasUnits && <td className="px-2 py-2">{line.unit?.trim() || '—'}</td>}
               <td className={tableNumber}>{showNumber(line.bookQuantity)}</td>
               <td className={tableNumber}>{showNumber(line.actualQuantity)}</td>
               <td className={tableNumber}>{showNumber(line.confirmed ? line.surplus : null)}</td>
               <td className={tableNumber}>{showNumber(line.confirmed ? line.shortage : null)}</td>
               <td className="min-w-32 px-2 py-2">{quantityLineStatus(line)}{line.inspectorName && <span className="block text-muted-foreground">Người kiểm kê: {line.inspectorName}</span>}</td>
-            </tr><tr><td colSpan={7} className="space-y-2 px-2 pb-3">
+            </tr><tr><td colSpan={hasUnits ? 7 : 6} className="space-y-2 px-2 pb-3">
               <details className="text-sm">
                 <summary className="w-fit cursor-pointer py-2 font-medium">{line.mode === 'bulk' ? 'Chi tiết lô' :
                   'Tài sản liên kết (' + (line.equipmentCodes.length + line.extraIds.length) + ')'}</summary>
@@ -150,19 +151,19 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
         <button type="button" className={countButton} disabled={!free || currentPage === pages} onClick={() => setPage(currentPage + 1)}>Trang sau</button>
       </nav>}
       <p className="text-sm text-muted-foreground">Dấu — là chưa đủ số liệu. Chênh lệch được tính khi có số sổ và đã xác nhận thực kiểm.</p>
-      <div className="overflow-x-auto">
+      {hasUnits && <div className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <caption className="pb-1 text-left font-medium">Tổng theo đơn vị tính</caption>
           <thead><tr className="bg-slate-50"><th scope="col" className="px-2 py-2 text-left">Đơn vị</th>
             {['Theo sổ', 'Thực kiểm', 'Thừa', 'Thiếu', 'Đã xác nhận'].map(label => <th scope="col" key={label} className={tableNumber}>{label}</th>)}
           </tr></thead>
-          <tbody>{totals.map(group => <tr key={group.unit} className="border-t">
+          <tbody>{inventoryQuantityTotals(lines).map(group => <tr key={group.unit} className="border-t">
             <th scope="row" className="px-2 py-2 text-left font-medium">{group.unit || 'Chưa có ĐVT'}</th>
             {[group.book, group.actual, group.surplus, group.shortage].map((value, i) => <td key={i} className={tableNumber}>{showNumber(value)}</td>)}
             <td className={tableNumber}>{group.completed}/{group.lines}</td>
           </tr>)}</tbody>
         </table>
-      </div>
+      </div>}
     </>}
   </section>;
 }

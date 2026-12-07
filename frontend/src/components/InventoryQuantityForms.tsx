@@ -84,7 +84,7 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
     if (audit.creationScope === 'selection' && !equipmentCodes.length && !extraIds.length) {
       return setError('Chọn ít nhất một tài sản thuộc phạm vi biên bản để liên kết với dòng sổ.');
     }
-    onSave({ reference, name, unit: String(data.get('unit') ?? '').trim(), bookQuantity, mode, equipmentCodes, extraIds });
+    onSave({ reference, name, unit: line?.unit, bookQuantity, mode, equipmentCodes, extraIds });
   }
 
   return <form className="rounded-lg border bg-slate-50 p-3" onSubmit={submit}>
@@ -95,9 +95,6 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
       </label>
       <label className="text-sm">Tên tài sản trên sổ
         <input required name="name" maxLength={500} pattern=".*\S.*" defaultValue={line?.name} className={countInput} />
-      </label>
-      <label className="text-sm">Đơn vị tính
-        <input name="unit" maxLength={100} defaultValue={line?.unit} placeholder="Ví dụ: cái, bộ" className={countInput} />
       </label>
       <label className="text-sm">Số lượng theo sổ kế toán
         <input name="bookQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER} defaultValue={line?.bookQuantity ?? ''}
@@ -182,7 +179,7 @@ export function InventoryQuantityCountForm({ line, user, inspectorNames, disable
         <input required name="countedQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
           value={count} onChange={e => setCount(e.target.value)} className={countInput} />
       </label> : <p className="text-sm sm:col-span-2">Số lượng từ các sản phẩm liên kết: <strong>{line.actualQuantity ?? 'Chưa có kết quả'}</strong>.
-        {line.unitConflict ? ' Đơn vị tính chưa thống nhất. Hãy đối chiếu đơn vị tính hoặc tách dòng sổ trước khi xác nhận.'
+        {line.unitConflict ? ' Các kết quả cũ dùng đơn vị tính khác nhau. Hãy kiểm đếm lại và lưu số lượng của các sản phẩm hoặc tài sản ngoài sổ liên quan trước khi xác nhận.'
           : linked === 0 ? ' HCTH cần liên kết tài sản trước khi xác nhận.'
           : ready ? ' Đã có đủ số thực kiểm để xác nhận.' : ' Hãy ghi số lượng của các sản phẩm liên kết trước khi xác nhận.'}</p>}
       <label className="text-sm sm:col-span-2">Ghi chú kiểm đếm

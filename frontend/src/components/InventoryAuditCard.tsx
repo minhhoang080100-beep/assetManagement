@@ -6,6 +6,7 @@ import { getErrorMessage } from '../lib/errors';
 import { inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import { hasLegacyInventoryResults, inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
 import { inventoryClInspectorNames } from '../lib/inventoryClWorkbook';
+import { countUnitConflicts } from '../lib/inventoryQuantityReport';
 import { isHcthRole } from '../lib/access';
 import type { AuthUser, InventoryAudit, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
@@ -179,10 +180,15 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         </div>)}
         {editable && !editor && <button className={countButton} onClick={() => edit({ kind: 'extra', revision })}>Ghi tài sản ngoài sổ</button>}
         {editable && editor?.kind === 'extra' && <InventoryExtraForm entry={editor.entry} user={user} inspectorNames={inspectors} disabled={busy || outdated} onCancel={() => edit(null)}
-          onSave={data => mutation.mutate({
-            method: editor.entry ? 'patch' : 'post', suffix: '/extras' + (editor.entry ? '/' + encodeURIComponent(editor.entry._id) : ''),
-            body: { ...data, expectedRevision: editor.revision }, message: 'Đã lưu dòng ngoài sổ',
-          })} />}
+          onSave={data => {
+            const entry = editor.entry;
+            const line = entry && quantities.find(row => row.extraIds.includes(entry._id));
+            mutation.mutate({
+              method: entry ? 'patch' : 'post', suffix: '/extras' + (entry ? '/' + encodeURIComponent(entry._id) : ''),
+              body: { ...data, ...(countUnitConflicts(entry?.unit, line) && { unit: '' }), expectedRevision: editor.revision },
+              message: 'Đã lưu dòng ngoài sổ',
+            });
+          }} />}
         {editable && editor?.kind === 'remove' && <div className="space-y-2 rounded border p-3">
           <p>Bỏ dòng ngoài sổ “{extraNames.get(editor.entry._id)}” khỏi biên bản?</p>
           <button type="button" className={countButton} disabled={busy || outdated} onClick={() => mutation.mutate({

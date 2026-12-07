@@ -3,7 +3,7 @@ import type { InventoryAudit, InventoryQuantityDefinition } from './types';
 import { readWorkbookCell } from './excel.ts';
 
 const sheetName = 'Sổ kế toán';
-const headers = ['Tham chiếu dòng sổ', 'Tên tài sản', 'ĐVT', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Mã thiết bị'];
+const headers = ['Tham chiếu dòng sổ', 'Tên tài sản', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Mã thiết bị'];
 const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi');
 const referenceKey = (value: string) => value.trim().normalize('NFC').toLocaleLowerCase('vi');
 const original2024Digest = '563e0c7cc13362f49b88c24243d55282b8224167e27f4cdcae50d2c66c18907a';
@@ -19,12 +19,12 @@ export async function ledgerTemplate(audit: InventoryAudit) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 4 }] });
   sheet.addRows([['Kỳ kiểm kê', audit.period], ['Đơn vị', audit.department], [], headers]);
-  [26, 45, 15, 29, 20, 50].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
+  [26, 45, 29, 20, 50].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
   sheet.getRow(4).font = { bold: true };
   sheet.getCell('A4').note = 'Nhập mã dòng hoặc số sổ kèm dòng để đối chiếu chứng từ trong kỳ.';
-  sheet.getCell('D4').note = 'Để trống khi chưa có số kế toán. Giá trị 0 có nghĩa là đã xác định bằng không.';
-  sheet.getCell('E4').note = 'Nhập Theo mã hoặc Theo lô. Ô trống được hiểu là Theo mã, có thể gắn thiết bị sau.';
-  sheet.getCell('F4').note = 'Với dòng theo mã, mỗi mã trên một dòng trong ô hoặc phân cách bằng dấu chấm phẩy.';
+  sheet.getCell('C4').note = 'Để trống khi chưa có số kế toán. Giá trị 0 có nghĩa là đã xác định bằng không.';
+  sheet.getCell('D4').note = 'Nhập Theo mã hoặc Theo lô. Ô trống được hiểu là Theo mã, có thể gắn thiết bị sau.';
+  sheet.getCell('E4').note = 'Với dòng theo mã, mỗi mã trên một dòng trong ô hoặc phân cách bằng dấu chấm phẩy.';
   return workbook;
 }
 
@@ -52,12 +52,15 @@ function currentLines(sheet: Worksheet, audit: InventoryAudit): InventoryQuantit
     if (!index) throw new Error('Dòng 4 thiếu cột “' + label + '”. Hãy dùng mẫu sổ kế toán của biên bản.');
     return index;
   });
+  const unitColumn = columns.get(normalize('ĐVT'));
   const lines: InventoryQuantityDefinition[] = [];
   sheet.eachRow((row, index) => {
     if (index <= 4) return;
     const values = indexes.map(col => { const cell = row.getCell(col); return readWorkbookCell(cell, cell.address); });
-    if (values.every(value => value === null)) return;
-    const [ref, name, unit, book, rawMode, rawCodes] = values;
+    const unitCell = unitColumn ? row.getCell(unitColumn) : undefined;
+    const unit = unitCell ? readWorkbookCell(unitCell, unitCell.address) : null;
+    if (unit === null && values.every(value => value === null)) return;
+    const [ref, name, book, rawMode, rawCodes] = values;
     const reference = String(ref ?? '').trim();
     if (!reference || typeof name !== 'string') throw new Error('Dòng ' + index + ' thiếu tham chiếu dòng sổ hoặc tên tài sản.');
     const modeText = normalize(String(rawMode ?? ''));
@@ -65,7 +68,8 @@ function currentLines(sheet: Worksheet, audit: InventoryAudit): InventoryQuantit
     const mode = modeText === 'theo lô' ? 'bulk' : 'coded';
     const equipmentCodes = String(rawCodes ?? '').split(/[;\n]/).map(code => code.trim()).filter(Boolean);
     if (mode === 'bulk' && equipmentCodes.length) throw new Error('Dòng ' + index + ' theo lô đang có mã thiết bị. Chọn một cách kiểm cho dòng này.');
-    lines.push({ reference, name, unit: String(unit ?? ''), bookQuantity: quantity(book, row.getCell(indexes[3]).address), mode, equipmentCodes, extraIds: [] });
+    lines.push({ reference, name, ...(unit !== null && { unit: String(unit) }),
+      bookQuantity: quantity(book, row.getCell(indexes[2]).address), mode, equipmentCodes, extraIds: [] });
   });
   return lines;
 }

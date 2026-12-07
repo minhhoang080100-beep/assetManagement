@@ -91,6 +91,7 @@ thử BM.HCTH.05.05 và kiểm tra bản in lý lịch BM.HCTH.05.06.
 - [ ] Hai tài khoản cùng lập kiểm kê cho một đơn vị và kỳ. So mã của biên bản hai bên, mở lại sau tải trang và xác nhận chỉ một biên bản được tạo. Sau khi chốt, lập lần kiểm kê lại và đối chiếu mã biên bản trước.
 - [ ] HCTH chọn một đơn vị, tạo biên bản và so mã/số dòng với danh mục chưa thanh lý của đơn vị tại thời điểm lập.
 - [ ] Khi lập biên bản, số thực kiểm của mỗi sản phẩm để trống. Ghi một dòng đếm được 0, một dòng nhiều hơn danh mục và một dòng ngoài sổ có số lượng lớn hơn 1.
+- [ ] Ghi số lượng sản phẩm, ghi tài sản ngoài sổ và thêm dòng sổ mà không nhập đơn vị tính. Thử nhập mẫu sổ mới và mẫu cũ có ĐVT. Kiểm tra cột ĐVT trên Excel CL để trống cho các dòng mới và hiển thị giá trị có sẵn của sổ cũ.
 - [ ] Thử chốt khi còn sản phẩm chưa đếm. Dùng tài khoản HCTH ghi đủ số lượng của các sản phẩm, tải lại và kiểm tra có thể chốt mà không cần nhập họ tên cho các lần ghi số lượng. Nếu có dòng sổ, đối chiếu số đã liên kết, xác nhận số thực kiểm và kiểm tra thừa, thiếu theo từng ĐVT.
 - [ ] Mở biên bản đã chốt, in để ký và xuất Excel theo mẫu CL. Kiểm tra số 0, số sổ chưa có và một dòng chênh lệch giữa giao diện và Excel.
 - [ ] Xuất chung hai bộ phận cùng kỳ. Kiểm tra mỗi bộ phận có bảng riêng và mỗi kết quả liên kết với sổ chỉ xuất hiện một lần. Thử chọn thêm một lần kiểm kê lại của cùng bộ phận.

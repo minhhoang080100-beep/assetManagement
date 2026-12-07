@@ -5,6 +5,14 @@ export function productActualQuantity(group: InventoryProductGroup) {
   return group.individualFound + group.individualMissing === group.equipmentCodes.length ? group.individualFound : null;
 }
 
+// A fresh count can replace a conflicting legacy unit without discarding compatible historical units.
+export function countUnitConflicts(unit: string | undefined, line?: InventoryQuantityLine) {
+  if (!unit?.trim() || !line) return false;
+  if (!line.unit?.trim()) return Boolean(line.unitConflict);
+  const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('vi');
+  return normalize(unit) !== normalize(line.unit);
+}
+
 export function inventoryQuantityLinks(audit: InventoryAudit) {
   const items = new Map<string, string>();
   const extras = new Map<string, string>();

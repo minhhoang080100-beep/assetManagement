@@ -6,7 +6,7 @@ export const countInput = 'mt-1 min-h-11 w-full rounded-md border bg-white px-3 
 export const countButton = 'min-h-11 rounded-md border bg-white px-3 text-sm font-medium hover:bg-slate-50 disabled:opacity-50';
 export const saveButton = 'min-h-11 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50';
 
-export type ExtraEntry = Pick<InventoryExtra, 'equipmentName' | 'equipmentCode' | 'note' | 'unit'> & {
+export type ExtraEntry = Pick<InventoryExtra, 'equipmentName' | 'equipmentCode' | 'note'> & {
   inspectorName: string; actualQuantity: number;
 };
 
@@ -32,11 +32,10 @@ export function InspectorField({ user, savedName, inspectorNames }: Pick<EditCon
   </label>;
 }
 
-export function InventoryProductCountForm({ group, ledgerUnit, hasExtras, disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
+export function InventoryProductCountForm({ group, hasExtras, disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
   group: InventoryProductGroup;
-  ledgerUnit?: string;
   hasExtras?: boolean;
-  onSave: (data: { actualQuantity: number; unit: string; note: string }) => void;
+  onSave: (data: { actualQuantity: number; note: string }) => void;
 }) {
   return <form className="space-y-3 rounded-md border bg-slate-50 p-3" onSubmit={event => {
     event.preventDefault();
@@ -44,20 +43,17 @@ export function InventoryProductCountForm({ group, ledgerUnit, hasExtras, disabl
     const value = String(data.get('actualQuantity') ?? '').trim();
     const actualQuantity = Number(value);
     if (value && Number.isSafeInteger(actualQuantity) && actualQuantity >= 0) {
-      onSave({ actualQuantity, unit: String(data.get('unit') ?? '').trim(), note: String(data.get('note') ?? '').trim() });
+      onSave({ actualQuantity, note: String(data.get('note') ?? '').trim() });
     }
   }}>
-    <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
+    <fieldset disabled={disabled} className="grid gap-3">
       <legend className="mb-2 font-semibold">Ghi số lượng thực kiểm · {group.name}</legend>
       <label className="block text-sm">Số lượng thực kiểm{group.equipmentCodes.length > 1 && ' của cả nhóm'}
         <input autoFocus required name="actualQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
           defaultValue={group.count?.actualQuantity ?? ''} className={countInput} />
       </label>
-      <label className="block text-sm">Đơn vị tính
-        <input name="unit" maxLength={100} defaultValue={group.count?.unit || ledgerUnit || ''} className={countInput} />
-      </label>
-      {hasExtras && <p className="text-sm sm:col-span-2">Các tài sản đã ghi ở mục Ngoài sổ được tính riêng.</p>}
-      <label className="block text-sm sm:col-span-2">Ghi chú kiểm đếm (nếu có)
+      {hasExtras && <p className="text-sm">Các tài sản đã ghi ở mục Ngoài sổ được tính riêng.</p>}
+      <label className="block text-sm">Ghi chú kiểm đếm (nếu có)
         <textarea name="note" defaultValue={group.count?.note} maxLength={3000} className={countInput + ' min-h-16 py-2'} />
       </label>
     </fieldset>
@@ -89,9 +85,8 @@ export function InventoryExtraForm({ entry, user, inspectorNames, disabled, onCa
         quantityInput.setCustomValidity('');
         return;
       }
-      const unit = String(form.get('unit') ?? '').trim();
       if (inspectorName && equipmentName && Number.isSafeInteger(actualQuantity) && actualQuantity >= 1) {
-        onSave({ inspectorName, equipmentName, equipmentCode, actualQuantity, unit, note });
+        onSave({ inspectorName, equipmentName, equipmentCode, actualQuantity, note });
       }
     }}>
       <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
@@ -103,9 +98,6 @@ export function InventoryExtraForm({ entry, user, inspectorNames, disabled, onCa
         <label className="text-sm">Số lượng thực kiểm
           <input required name="actualQuantity" type="number" step={1} min={1} max={Number.MAX_SAFE_INTEGER}
             defaultValue={entry ? entry.actualQuantity ?? 1 : ''} className={countInput} />
-        </label>
-        <label className="text-sm">Đơn vị tính
-          <input name="unit" maxLength={100} defaultValue={entry?.unit} className={countInput} />
         </label>
         {entry?.equipmentCode && <label className="flex min-h-11 items-center gap-2 text-sm">
           <input type="checkbox" checked={editTag} onChange={event => setEditTag(event.target.checked)} /> Thay đổi mã tem đã lưu

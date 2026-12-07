@@ -16,18 +16,19 @@ const fileFor = async workbook => new File([await workbook.xlsx.writeBuffer()], 
 test('the report template round-trips missing, zero and positive book figures and the exact coded asset identifiers', async () => {
   const book = await ledgerTemplate(audit);
   const sheet = book.getWorksheet('Sổ kế toán');
+  assert.deepEqual(sheet.getRow(4).values.slice(1), ['Tham chiếu dòng sổ', 'Tên tài sản', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Mã thiết bị']);
   sheet.addRows([
-    ['01', 'Ghế phòng họp', 'cái', null, 'Theo lô'],
-    ['02', 'Máy in', 'cái', { formula: '2-2', result: 0 }, 'Theo mã', 'A01;\n A02'],
-    ['03', 'Bộ bàn', 'bộ', 5],
+    ['01', 'Ghế phòng họp', null, 'Theo lô'],
+    ['02', 'Máy in', { formula: '2-2', result: 0 }, 'Theo mã', 'A01;\n A02'],
+    ['03', 'Bộ bàn', 5],
   ]);
   const file = await fileFor(book);
   const result = await readLedgerWorkbook(file, audit);
   assert.equal(result.referenceOnly, false);
   assert.equal(result.historicalCounts, undefined);
   assert.deepEqual(result.lines.map(row => [row.reference, row.name, row.unit, row.bookQuantity, row.mode, row.equipmentCodes]), [
-    ['01', 'Ghế phòng họp', 'cái', null, 'bulk', []], ['02', 'Máy in', 'cái', 0, 'coded', ['A01', 'A02']],
-    ['03', 'Bộ bàn', 'bộ', 5, 'coded', []],
+    ['01', 'Ghế phòng họp', undefined, null, 'bulk', []], ['02', 'Máy in', undefined, 0, 'coded', ['A01', 'A02']],
+    ['03', 'Bộ bàn', undefined, 5, 'coded', []],
   ]);
   for (const fields of [{ period: 'Quý I/2026' }, { department: 'Bến Thủy - Phòng Kỹ thuật' }]) {
     await assert.rejects(readLedgerWorkbook(file, { ...audit, ...fields }), /Kỳ kiểm kê hoặc đơn vị/);
@@ -35,22 +36,36 @@ test('the report template round-trips missing, zero and positive book figures an
   await assert.rejects(readLedgerWorkbook(file, { ...audit, quantityLines: [{ reference: '02', equipmentCodes: [] }] }), /Trùng tham chiếu/);
 });
 
+test('optional units in older templates are read by header while required headers are verified', async () => {
+  const book = await ledgerTemplate(audit);
+  const sheet = book.getWorksheet('Sổ kế toán');
+  sheet.getRow(4).values = ['Tham chiếu dòng sổ', 'Tên tài sản', 'ĐVT', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Mã thiết bị'];
+  sheet.addRow(['S1', 'Bộ bàn', 'bộ', 2, 'Theo mã', 'A01']);
+  const expected = { reference: 'S1', name: 'Bộ bàn', unit: 'bộ', bookQuantity: 2, mode: 'coded', equipmentCodes: ['A01'], extraIds: [] };
+  assert.deepEqual((await readLedgerWorkbook(await fileFor(book), audit)).lines, [expected]);
+  sheet.getRow(4).values = ['Mã thiết bị', 'Tên tài sản', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Tham chiếu dòng sổ', 'ĐVT'];
+  sheet.getRow(5).values = ['A01', 'Bộ bàn', 2, 'Theo mã', 'S1', 'bộ'];
+  assert.deepEqual((await readLedgerWorkbook(await fileFor(book), audit)).lines, [expected]);
+  sheet.getCell('C4').value = null;
+  await assert.rejects(readLedgerWorkbook(await fileFor(book), audit), /thiếu cột “Số lượng theo sổ kế toán”/);
+});
+
 test('quantity import identifies the worksheet cell or row when the ledger cannot be safely appended', async () => {
   const book = await ledgerTemplate(audit);
   const sheet = book.getWorksheet('Sổ kế toán');
-  sheet.addRow(['S1', 'Ghế', 'cái', 1, 'Theo mã', 'A01']);
+  sheet.addRow(['S1', 'Ghế', 1, 'Theo mã', 'A01']);
   const testRow = async (values, expected) => {
     sheet.getRow(6).values = values;
     await assert.rejects(readLedgerWorkbook(await fileFor(book), audit), expected);
   };
-  await testRow(['S2', 'Bàn', 'cái', -1, 'Theo lô'], /D6/);
-  await testRow(['S2', 'Bàn', 'cái', 1.5, 'Theo lô'], /D6/);
-  await testRow(['S2', 'Bàn', 'cái', { formula: '2+2' }, 'Theo lô'], /D6/);
-  await testRow(['s1', 'Bàn', 'cái', 0], /Trùng tham chiếu/);
-  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo lô', 'A02'], /Dòng 6 theo lô/);
-  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo mã', 'A01'], /Mã A01 đã thuộc/);
-  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo mã', 'X'], /Mã X không thuộc/);
-  await testRow(['S2', 'Đ'.repeat(501), 'cái', 0], /tên tối đa 500/);
+  await testRow(['S2', 'Bàn', -1, 'Theo lô'], /C6/);
+  await testRow(['S2', 'Bàn', 1.5, 'Theo lô'], /C6/);
+  await testRow(['S2', 'Bàn', { formula: '2+2' }, 'Theo lô'], /C6/);
+  await testRow(['s1', 'Bàn', 0], /Trùng tham chiếu/);
+  await testRow(['S2', 'Bàn', 0, 'Theo lô', 'A02'], /Dòng 6 theo lô/);
+  await testRow(['S2', 'Bàn', 0, 'Theo mã', 'A01'], /Mã A01 đã thuộc/);
+  await testRow(['S2', 'Bàn', 0, 'Theo mã', 'X'], /Mã X không thuộc/);
+  await testRow(['S2', 'Đ'.repeat(501), 0], /tên tối đa 500/);
   const unknown = new ExcelJS.Workbook();
   unknown.addWorksheet('CL').getCell('A1').value = 'Sổ khác';
   await assert.rejects(readLedgerWorkbook(await fileFor(unknown), audit), /khác sổ gốc/);
@@ -60,7 +75,7 @@ test('the template detects when long Vietnamese names exceed the API request siz
   const book = await ledgerTemplate(audit);
   const sheet = book.getWorksheet('Sổ kế toán');
   const name = 'ế'.repeat(490);
-  for (let i = 1; i <= 1000; i++) sheet.addRow([String(i), name, 'cái', 2, 'Theo lô']);
+  for (let i = 1; i <= 1000; i++) sheet.addRow([String(i), name, 2, 'Theo lô']);
   await assert.rejects(readLedgerWorkbook(await fileFor(book), audit), /1 MiB/);
 });
 
@@ -81,7 +96,7 @@ test('the 2024 workbook matches all source groups, departments and coded assets 
     const unit = row.getCell('A').text + ' - ' + cleanDepartmentName(row.getCell('B').text);
     const codes = Array.from({ length: actual }, (_, i) =>
       'KK24-' + String(index).padStart(4, '0') + '-' + String(i + 1).padStart(3, '0'));
-    byDepartment.get(unit).push({ reference: 'CL!G' + index, book, actual, codes, name: row.getCell('C').text.trim() });
+    byDepartment.get(unit).push({ reference: 'CL!G' + index, book, actual, codes, name: row.getCell('C').text.trim(), unit: row.getCell('E').text.trim() });
     totals.groups++; totals.book += book; totals.actual += actual;
     totals.surplus += Math.max(0, actual - book); totals.shortage += Math.max(0, book - actual);
     if (actual === 0) totals.bookOnly++;
@@ -95,7 +110,7 @@ test('the 2024 workbook matches all source groups, departments and coded assets 
     assert.equal(result.referenceOnly, false, unit);
     assert.deepEqual(result.historicalCounts, groups.map(group => group.actual), unit);
     assert.deepEqual(result.lines, groups.map(group => ({
-      reference: group.reference, name: group.name, bookQuantity: group.book, mode: 'coded', unit: '', equipmentCodes: group.codes, extraIds: [],
+      reference: group.reference, name: group.name, bookQuantity: group.book, mode: 'coded', unit: group.unit, equipmentCodes: group.codes, extraIds: [],
     })), unit);
   }
   for (const period of ['2026', '2024 – 2026', 'Quý I/2024']) {

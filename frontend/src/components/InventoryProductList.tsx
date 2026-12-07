@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InventoryAudit, InventoryItem, InventoryPresence, InventoryProductGroup, InventoryQuantityLine } from '../lib/types';
 import { inventoryItemResult, inventoryRecorder } from '../lib/inventoryReport';
-import { productActualQuantity } from '../lib/inventoryQuantityReport';
+import { countUnitConflicts, productActualQuantity } from '../lib/inventoryQuantityReport';
 import { exactInventoryCodes, inventoryDeviceNames } from '../lib/inventoryDeviceNames';
 import { countButton, countInput, InventoryProductCountForm } from './InventoryCountForms';
 
@@ -69,7 +69,7 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
   const bookQuantity = matchesBookRow ? line.bookQuantity : null;
   const bookLabel = bookQuantity ?? (line && !matchesBookRow ? 'Xem dòng sổ liên kết' : 'Chưa có số sổ');
   const unit = group.count?.unit || line?.unit;
-  const unitMismatch = Boolean(group.count?.unit && line?.unit && searchText(group.count.unit) !== searchText(line.unit));
+  const unitMismatch = countUnitConflicts(group.count?.unit, line);
   const delta = !unitMismatch && line?.confirmed && bookQuantity != null && actual != null ? actual - bookQuantity : null;
   const showMembers = items.length > 1 || checked > 0;
   const names = [...new Set(items.filter(item => item.presence === 'found' || item.presence === 'missing')
@@ -83,7 +83,7 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
         {group.specs && <p className="text-sm">{group.specs}</p>}
         {group.ledgerReference && <p className="text-sm text-muted-foreground">Dòng sổ {group.ledgerReference}</p>}
         <p className="text-sm tabular-nums">Danh mục: {items.length} · Theo sổ kế toán: <b>{bookLabel}</b>{bookQuantity != null && line?.unit && ' ' + line.unit} · Thực kiểm: <b>{actual ?? (legacyClosed ? 'Xem kết quả từng thiết bị' : checked ? 'Đang kiểm' : 'Chưa kiểm')}</b>{actual != null && unit && ' ' + unit}</p>
-        {unitMismatch && <p className="text-sm text-amber-900">Đơn vị tính thực kiểm khác đơn vị của dòng sổ. Cần đối chiếu trước khi xác nhận.</p>}
+        {unitMismatch && <p className="text-sm text-amber-900">Các kết quả dùng đơn vị tính khác nhau. Hãy kiểm đếm lại và lưu số lượng trước khi xác nhận dòng sổ.</p>}
         {delta != null && <p className="text-sm">{delta === 0 ? 'Khớp số sổ' : delta > 0 ? 'Thừa ' + delta + ' so với sổ' : 'Thiếu ' + -delta + ' so với sổ'}</p>}
         {inspector && <p className="text-sm">Người kiểm kê: {inspector}</p>}
         {group.count?.note && <p className="whitespace-pre-wrap text-sm">{group.count.note}</p>}
@@ -91,9 +91,10 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
       {canCount && <button type="button" className={countButton} aria-label={'Ghi số lượng cho ' + group.name}
         onClick={() => onEdit({ kind: 'product', group })}>{group.count ? 'Sửa số lượng' : 'Ghi số lượng'}</button>}
     </div>
-    {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} ledgerUnit={line?.unit} hasExtras={Boolean(audit.extras?.length)}
+    {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} hasExtras={Boolean(audit.extras?.length)}
       disabled={disabled} onCancel={() => onEdit(null)} onSave={body => onSave({
-        method: 'put', suffix: '/product-groups/' + encodeURIComponent(group.key) + '/count', body, message: 'Đã lưu số lượng thực kiểm',
+        method: 'put', suffix: '/product-groups/' + encodeURIComponent(group.key) + '/count',
+        body: unitMismatch ? { ...body, unit: '' } : body, message: 'Đã lưu số lượng thực kiểm',
       })} />}
     {matchedCodes.length > 0 && <p className="text-sm">Tìm thấy {matchedCodes.length} thiết bị trong nhóm.</p>}
     {(showMembers || group.count) && <button type="button" disabled={blocked} className="min-h-11 text-left text-sm font-medium underline underline-offset-4"
