@@ -31,7 +31,7 @@ export default function InventoryDepartmentPreview({ department, report, activeE
   const source = report ? 'Danh mục trong biên bản' : 'Danh mục hiện tại của đơn vị';
   return <section aria-label={source} className="min-w-0 rounded-md border px-3 py-2 text-sm">
     <p className="font-medium">{source}</p>
-    <p role="status" className="mt-1 tabular-nums">{products.length} dòng sản phẩm · {assetCount} mã tài sản</p>
+    <p role="status" className="mt-1 tabular-nums">{products.length} dòng sản phẩm · {assetCount} tài sản</p>
     {products.length > 0 ? <details>
       <summary className="min-h-11 w-fit cursor-pointer rounded py-3 font-medium text-emerald-800 underline underline-offset-4 focus-visible:outline-2">
         Xem danh sách sản phẩm
@@ -52,6 +52,6 @@ export default function InventoryDepartmentPreview({ department, report, activeE
           </tr>)}</tbody>
         </table>
       </div>
-    </details> : <p className="mt-1 text-muted-foreground">{report ? 'Biên bản này chưa có mã tài sản.' : 'Đơn vị chưa có tài sản đang hoạt động.'}</p>}
+    </details> : <p className="mt-1 text-muted-foreground">{report ? 'Biên bản này chưa có tài sản.' : 'Đơn vị chưa có tài sản đang hoạt động.'}</p>}
   </section>;
 }

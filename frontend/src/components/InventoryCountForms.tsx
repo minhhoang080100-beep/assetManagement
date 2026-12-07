@@ -33,8 +33,9 @@ export function InspectorField({ user, savedName, inspectorNames }: Pick<EditCon
   </label>;
 }
 
-export function InventoryObservationForm({ item, user, inspectorNames, disabled, onCancel, onSave }: EditControls & {
+export function InventoryObservationForm({ item, displayName = item.equipmentName, user, inspectorNames, disabled, onCancel, onSave }: EditControls & {
   item: InventoryItem;
+  displayName?: string;
   onSave: (result: Observation) => void;
 }) {
   const [presence, setPresence] = useState(item.presence === 'found' || item.presence === 'missing' ? item.presence : '');
@@ -66,7 +67,7 @@ export function InventoryObservationForm({ item, user, inspectorNames, disabled,
   return (
     <form onSubmit={submit} className="my-2 rounded-lg border bg-slate-50 p-3">
       <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
-        <legend className="mb-2 font-semibold">Ghi kết quả thực địa · {item.equipmentCode}</legend>
+        <legend className="mb-2 font-semibold">Ghi kết quả thực địa · {displayName}</legend>
         <InspectorField user={user} savedName={item.inspectorName} inspectorNames={inspectorNames} />
         <label className="block text-sm sm:col-span-2">Kết quả kiểm đếm
           <select required autoFocus className={countInput} value={presence} onChange={e => setPresence(e.target.value)}>
@@ -110,13 +111,14 @@ export function InventoryExtraForm({ entry, user, inspectorNames, disabled, onCa
   entry?: InventoryExtra;
   onSave: (data: ExtraEntry) => void;
 }) {
+  const [editTag, setEditTag] = useState(false);
   return (
     <form className="rounded-lg border bg-slate-50 p-3" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const inspectorName = String(form.get('inspectorName') ?? '').trim();
       const equipmentName = String(form.get('equipmentName')).trim();
-      const equipmentCode = String(form.get('equipmentCode')).trim();
+      const equipmentCode = String(form.get('equipmentCode') ?? entry?.equipmentCode ?? '').trim();
       const note = String(form.get('note')).trim();
       if (inspectorName && equipmentName && note) onSave({ inspectorName, equipmentName, equipmentCode, note });
     }}>
@@ -126,9 +128,12 @@ export function InventoryExtraForm({ entry, user, inspectorNames, disabled, onCa
         <label className="text-sm">Tên tài sản
           <input autoFocus required pattern=".*\S.*" name="equipmentName" maxLength={500} defaultValue={entry?.equipmentName} className={countInput} />
         </label>
-        <label className="text-sm">Mã ghi trên tem (nếu có)
-          <input name="equipmentCode" maxLength={200} defaultValue={entry?.equipmentCode} className={countInput} />
-        </label>
+        {entry?.equipmentCode && <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" checked={editTag} onChange={event => setEditTag(event.target.checked)} /> Thay đổi mã tem đã lưu
+        </label>}
+        {(!entry?.equipmentCode || editTag) && <label className="text-sm">{entry?.equipmentCode ? 'Mã tem mới (để trống để xóa mã đã lưu)' : 'Mã ghi trên tem (nếu có)'}
+          <input name="equipmentCode" maxLength={200} className={countInput} />
+        </label>}
         <label className="text-sm sm:col-span-2">Vị trí hoặc mô tả để đối chiếu
           <textarea name="note" required maxLength={3000} defaultValue={entry?.note}
             onInput={e => e.currentTarget.setCustomValidity('')}

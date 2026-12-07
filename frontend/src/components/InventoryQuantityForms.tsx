@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { isHcthRole } from '../lib/access';
+import { exactInventoryCodes, inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import type { AuthUser, InventoryAudit, InventoryQuantityDefinition, InventoryQuantityLine } from '../lib/types';
 import { countButton, countInput, InspectorField, saveButton } from './InventoryCountForms';
 
@@ -26,21 +27,31 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
   const reservedCodes = new Set(others.flatMap(other => other.equipmentCodes));
   const reservedExtras = new Set(others.flatMap(other => other.extraIds));
   const term = quantityKey(search);
-  const groups = (audit.productGroups ?? []).filter(group =>
-    group.equipmentCodes.every(code => !reservedCodes.has(code))
-      && (quantityKey([group.name, group.specs].filter(Boolean).join(' ')).includes(term)
-        || group.equipmentCodes.some(code => quantityKey(code).includes(term))));
-  const groupedCodes = new Set(groups.flatMap(group => group.equipmentCodes));
+  const itemNames = inventoryDeviceNames(audit.items);
+  const extraNames = inventoryExtraNames(audit.extras ?? []);
   const available = [
     ...audit.items.filter(item => !reservedCodes.has(item.equipmentCode)).map(item => ({
-      id: item.equipmentCode, label: item.equipmentCode + ' · ' + item.equipmentName, isExtra: false,
+      id: item.equipmentCode, label: itemNames.get(item.equipmentCode) ?? item.equipmentName, code: item.equipmentCode, isExtra: false,
     })),
     ...(audit.extras ?? []).filter(extra => !reservedExtras.has(extra._id)).map(extra => ({
-      id: extra._id, label: [extra.equipmentCode, extra.equipmentName, 'Ngoài sổ'].filter(Boolean).join(' · '), isExtra: true,
+      id: extra._id, label: (extraNames.get(extra._id) ?? extra.equipmentName) + ' · Ngoài sổ', code: extra.equipmentCode ?? '', isExtra: true,
     })),
   ];
+  const exactCodes = exactInventoryCodes([
+    ...itemNames.keys(), ...(audit.extras ?? []).flatMap(extra => extra.equipmentCode ? [extra.equipmentCode] : []),
+  ], search);
+  const matches = (choice: typeof available[number]) => exactCodes.size ? exactCodes.has(choice.code)
+    : quantityKey(choice.label).includes(term) || quantityKey(choice.code).includes(term);
   const availableItems = new Map(available.filter(choice => !choice.isExtra).map(choice => [choice.id, choice]));
-  const singleChoices = available.filter(choice => (choice.isExtra || !groupedCodes.has(choice.id)) && quantityKey(choice.label).includes(term));
+  const availableGroups = (audit.productGroups ?? []).filter(group => group.equipmentCodes.every(code => !reservedCodes.has(code)));
+  const groupedCodes = new Set(availableGroups.flatMap(group => group.equipmentCodes));
+  const groups = availableGroups.map(group => {
+    const matchesGroup = !exactCodes.size && quantityKey([group.name, group.specs].filter(Boolean).join(' ')).includes(term);
+    const members = group.equipmentCodes.map(code => availableItems.get(code))
+      .filter(choice => choice !== undefined).filter(choice => matchesGroup || matches(choice));
+    return { group, members, matchesGroup };
+  }).filter(({ members }) => members.length > 0);
+  const singleChoices = available.filter(choice => (choice.isExtra || !groupedCodes.has(choice.id)) && matches(choice));
 
   function choose(choice: typeof available[number]) {
     return <label key={(choice.isExtra ? 'extra/' : 'item/') + choice.id}
@@ -107,7 +118,7 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
           <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Mã hoặc tên tài sản" className={countInput} />
         </label>
         <div className="max-h-56 overflow-y-auto">
-          {groups.map(group => {
+          {groups.map(({ group, members, matchesGroup }) => {
             const selected = group.equipmentCodes.filter(code => codes.has(code)).length;
             return <div className="border-b p-1 text-sm" key={group.key}>
               <label className="flex min-h-11 items-center gap-2">
@@ -119,11 +130,11 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
                       if (event.target.checked) next.add(code); else next.delete(code);
                     }
                     setCodes(next);
-                  }} />Chọn cả nhóm {group.name}{group.specs && ' · ' + group.specs} ({group.equipmentCodes.length} mã)
+                  }} />Chọn cả nhóm {group.name}{group.specs && ' · ' + group.specs} ({group.equipmentCodes.length} tài sản)
               </label>
               {group.count ? <p className="pl-5 text-muted-foreground">Đã kiểm theo nhóm. Liên kết cả nhóm để dùng số thực kiểm {group.count.actualQuantity}.</p>
-                : <details className="pl-5"><summary className="w-fit cursor-pointer py-2">Chọn từng mã ({selected} đã chọn)</summary>
-                  {group.equipmentCodes.map(code => availableItems.get(code)).filter(choice => choice !== undefined).map(choose)}
+                : <details open={matchesGroup ? undefined : true} className="pl-5"><summary className="w-fit cursor-pointer py-2">Chọn từng tài sản ({selected} đã chọn)</summary>
+                  {members.map(choose)}
                 </details>}
             </div>;
           })}

@@ -17,15 +17,16 @@ test('department preview follows the selected unit and uses the frozen report wh
     { code: 'P3', name: 'Máy in', department: central, specs: 'Kim' },
     { code: 'S1', name: 'Máy chiếu', department: branch },
   ];
-  assert.match(show(central, catalog), /2 dòng sản phẩm · 3 mã tài sản/);
+  assert.match(show(central, catalog), /2 dòng sản phẩm · 3 tài sản/);
+  assert.doesNotMatch(show(central, catalog), /P1|P2|P3/);
   assert.match(show(central, catalog), /<details><summary[^>]*>Xem danh sách sản phẩm/);
   assert.match(show(central, catalog), /Laser/);
   assert.match(show(central, catalog), /Kim/);
   assert.match(show(branch), /Đang tải danh mục của Cửa Lò/);
-  assert.doesNotMatch(show(branch), /0 mã tài sản/);
-  assert.match(show(branch, catalog), /1 dòng sản phẩm · 1 mã tài sản/);
+  assert.doesNotMatch(show(branch), /0 tài sản/);
+  assert.match(show(branch, catalog), /1 dòng sản phẩm · 1 tài sản/);
   assert.doesNotMatch(show(branch, catalog), /Máy in/);
-  assert.match(show(branch, []), /0 dòng sản phẩm · 0 mã tài sản/);
+  assert.match(show(branch, []), /0 dòng sản phẩm · 0 tài sản/);
   assert.doesNotMatch(show(branch, []), /<details>/);
   const codes = ['A1', 'A2', 'A3'];
   const report = { department: central, status: 'Đang kiểm kê',
@@ -37,7 +38,8 @@ test('department preview follows the selected unit and uses the frozen report wh
   };
   const frozen = show(central, catalog, report);
   assert.match(frozen, /Danh mục trong biên bản/);
-  assert.match(frozen, /2 dòng sản phẩm · 3 mã tài sản/);
+  assert.match(frozen, /2 dòng sản phẩm · 3 tài sản/);
+  assert.doesNotMatch(frozen, /A1|A2|A3/);
   assert.match(frozen, /Dòng sổ S1/);
   assert.match(frozen, /Dòng sổ S2/);
   assert.doesNotMatch(frozen, /Tài sản ngoài sổ|Máy in/);

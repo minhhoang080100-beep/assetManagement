@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
+import { inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import { hasLegacyInventoryResults, inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
 import { isHcthRole } from '../lib/access';
 import type { AuthUser, InventoryAudit, InventoryExtra } from '../lib/types';
@@ -25,6 +26,24 @@ type Editor = { revision: number } & (
 type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string; closes?: boolean };
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
+function inspectorTargets(audit: InventoryAudit, extraNames: Map<string, string>) {
+  const gaps = audit.missingInspectors ?? [];
+  if (!gaps.length) return [];
+  const names = inventoryDeviceNames(audit.items);
+  const groups = new Map(audit.productGroups?.map(group => [group.key, group]));
+  return gaps.map(gap => {
+    let label = gap.label;
+    if (gap.kind === 'item') label = names.get(gap.key) ?? 'Tài sản trong biên bản';
+    if (gap.kind === 'extra') label = 'Ngoài sổ · ' + (extraNames.get(gap.key) ?? 'Tài sản ngoài sổ');
+    if (gap.kind === 'group') {
+      const group = groups.get(gap.key);
+      label = group ? ['Nhóm ' + group.name, group.specs, group.department !== audit.department && group.department,
+        group.ledgerReference && 'Dòng sổ ' + group.ledgerReference].filter(Boolean).join(' · ') : 'Nhóm tài sản';
+    }
+    return { ...gap, label };
+  });
+}
+
 export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   audit: InventoryAudit; user: AuthUser; open: boolean; onToggle: () => void;
 }) {
@@ -42,6 +61,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const editor = (managementEditor ? canManage : editable) && (draftEditor?.kind !== 'quantity' || quantityScope) ? draftEditor : null;
   const assigned = audit.counters ?? [];
   const extras = audit.extras ?? [];
+  const extraNames = inventoryExtraNames(extras);
   const checked = audit.items.filter(item => item.presence === 'found' || item.presence === 'missing').length;
   const missing = audit.items.filter(item => item.presence === 'missing').length;
   const groups = audit.productGroups ?? [];
@@ -53,7 +73,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const quantities = audit.quantityLines ?? [];
   const awaitingCounts = quantities.filter(line => !line.confirmed).length;
   const empty = audit.items.length + extras.length + quantities.length === 0;
-  const missingInspectors = audit.missingInspectors ?? [];
+  const missingInspectors = inspectorTargets(audit, extraNames);
   const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || missingInspectors.length > 0 || empty;
   const legacyClosed = hasLegacyInventoryResults(audit);
   const revision = audit.revision ?? 0;
@@ -104,7 +124,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
     </div>
     <p className="text-sm" aria-live="polite">{legacyClosed
       ? 'Biên bản cũ · ' + audit.items.length + ' dòng tài sản'
-      : groups.length ? `${productRows} dòng sản phẩm · ${audit.items.length} mã tài sản · Còn ${remainingRows} dòng cần kiểm · Ngoài sổ ${extras.length}`
+      : groups.length ? `${productRows} dòng sản phẩm · ${audit.items.length} tài sản · Còn ${remainingRows} dòng cần kiểm · Ngoài sổ ${extras.length}`
         : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
     {open && <>
       <p className="break-words text-sm"><strong>Người kiểm kê</strong> · {inspectors.join(', ') || 'Chưa ghi nhận họ tên'}</p>
@@ -145,7 +165,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
       <section aria-label="Tài sản ngoài sổ" className="space-y-2">
         <h4 className="font-medium">Tài sản ngoài sổ ({extras.length})</h4>
         {extras.map(entry => <div key={entry._id} className="space-y-1 rounded-md border p-3 text-sm">
-          <p className="break-words font-semibold">{entry.equipmentName}{entry.equipmentCode && ' · ' + entry.equipmentCode}</p>
+          <p className="break-words font-semibold">{extraNames.get(entry._id)}</p>
           <p className="whitespace-pre-wrap break-words">{entry.note}</p>
           <p className="break-words">Người kiểm kê: {entry.inspectorName || 'Chưa ghi nhận họ tên'}</p>
           <p className="break-words text-muted-foreground">Ghi nhận trên hệ thống: {inventoryRecorder(entry)} · {dateTime(entry.checkedAt)}</p>
@@ -161,7 +181,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
             body: { ...data, expectedRevision: editor.revision }, message: 'Đã lưu dòng ngoài sổ',
           })} />}
         {editable && editor?.kind === 'remove' && <div className="space-y-2 rounded border p-3">
-          <p>Bỏ dòng ngoài sổ “{editor.entry.equipmentName}” khỏi biên bản?</p>
+          <p>Bỏ dòng ngoài sổ “{extraNames.get(editor.entry._id)}” khỏi biên bản?</p>
           <button type="button" className={countButton} disabled={busy || outdated} onClick={() => mutation.mutate({
             method: 'post', suffix: '/extras/' + encodeURIComponent(editor.entry._id) + '/remove', body: { expectedRevision: editor.revision },
             message: 'Đã bỏ dòng ngoài sổ',
@@ -202,7 +222,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         Chốt biên bản
       </button>}
       {canManage && editor?.kind === 'close' && <div className="space-y-2 rounded-md border border-emerald-300 p-3">
-        <p>Chốt biên bản gồm {audit.items.length} mã tài sản, {extras.length} dòng ngoài sổ và {quantities.length} dòng đối chiếu số lượng? Sau khi chốt, kết quả chỉ còn được xem và in.</p>
+        <p>Chốt biên bản gồm {audit.items.length} tài sản, {extras.length} dòng ngoài sổ và {quantities.length} dòng đối chiếu số lượng? Sau khi chốt, kết quả chỉ còn được xem và in.</p>
         <button type="button" className={saveButton} disabled={busy || outdated || closeDisabled} onClick={() => mutation.mutate({
           method: 'put', body: { status: 'Hoàn tất', expectedRevision: editor.revision },
           message: 'Đã chốt biên bản kiểm kê', closes: true,

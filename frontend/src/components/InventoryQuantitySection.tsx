@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { inventoryQuantityCoverage, inventoryQuantityTotals, quantityLineStatus } from '../lib/inventoryQuantityReport';
+import { inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import type { AuthUser, InventoryAudit, InventoryQuantityDefinition, InventoryQuantityLine } from '../lib/types';
 import { countButton, countInput } from './InventoryCountForms';
 import { InventoryQuantityCountForm, InventoryQuantityDefinitionForm } from './InventoryQuantityForms';
@@ -34,8 +35,9 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
   const slice = shown.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const free = !blocked && !editor;
   const items = new Map(audit.items.map(item => [item.equipmentCode, item]));
+  const itemNames = inventoryDeviceNames(audit.items);
   const countedInGroup = new Set((audit.productGroups ?? []).filter(group => group.count).flatMap(group => group.equipmentCodes));
-  const extras = new Map((audit.extras ?? []).map(extra => [extra._id, extra]));
+  const extraNames = inventoryExtraNames(audit.extras ?? []);
   const base = '/quantity-lines';
   function saveLedger(data: InventoryQuantityDefinition) {
     if (editor?.action !== 'ledger') return;
@@ -62,7 +64,7 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
       onSave={definitions => onSave({ method: 'post', suffix: base + '/import', body: { lines: definitions }, message: 'Đã nhập các dòng sổ kế toán' })} />}
     {!lines.length && <p className="text-sm text-muted-foreground">Biên bản chưa có dòng sổ kế toán để đối chiếu số lượng.</p>}
     {lines.length > 0 && <>
-      <p className="text-sm text-muted-foreground">Mã tài sản chưa gắn dòng sổ: {coverage.unlinkedItems} · Dòng ngoài sổ chưa gắn: {coverage.unlinkedExtras}</p>
+      <p className="text-sm text-muted-foreground">Tài sản chưa gắn dòng sổ: {coverage.unlinkedItems} · Dòng ngoài sổ chưa gắn: {coverage.unlinkedExtras}</p>
       <label className="block max-w-md text-sm">Tìm dòng sổ kế toán
         <input type="search" disabled={!free} value={search} onChange={event => { setSearch(event.target.value); setPage(1); }}
           placeholder="Mã dòng hoặc tên tài sản" className={countInput} />
@@ -95,13 +97,10 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
                   {line.equipmentCodes.map(code => {
                     const item = items.get(code);
                     const result = item?.presence === 'found' ? 'Đã thấy' : item?.presence === 'missing' ? 'Không tìm thấy'
-                      : countedInGroup.has(code) ? 'Đã đếm theo nhóm · chưa xác định riêng mã này' : 'Chưa kiểm';
-                    return <li key={code}>{[code, item?.equipmentName, result].filter(Boolean).join(' · ')}</li>;
+                      : countedInGroup.has(code) ? 'Đã đếm theo nhóm · chưa kiểm riêng' : 'Chưa kiểm';
+                    return <li key={code}>{itemNames.get(code) ?? 'Chưa có tên tài sản'} · {result}</li>;
                   })}
-                  {line.extraIds.map(id => {
-                    const extra = extras.get(id);
-                    return <li key={id}>{[extra?.equipmentCode, extra?.equipmentName || id, 'Ngoài sổ'].filter(Boolean).join(' · ')}</li>;
-                  })}
+                  {line.extraIds.map(id => <li key={id}>{extraNames.get(id) ?? 'Chưa có tên tài sản'} · Ngoài sổ</li>)}
                 </ul>}
                 {line.note && <p className="whitespace-pre-wrap break-words">Ghi chú: {line.note}</p>}
               </details>

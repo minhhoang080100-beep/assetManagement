@@ -14,6 +14,12 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
     optimizeDeps: { noDiscovery: true, include: [] } });
   t.after(() => vite.close());
   const { default: Card } = await vite.ssrLoadModule('/src/components/InventoryAuditCard.tsx');
+  const { exactInventoryCodes } = await vite.ssrLoadModule('/src/lib/inventoryDeviceNames.ts');
+  const tags = ['GHE-1', 'GHE-10', 'ghe-1'];
+  assert.deepEqual([...exactInventoryCodes(tags, ' GHE-1 ')], ['GHE-1']);
+  assert.deepEqual([...exactInventoryCodes(tags, 'ghe-1')], ['ghe-1']);
+  assert.deepEqual([...exactInventoryCodes(tags, 'Ghe-1')], ['GHE-1', 'ghe-1']);
+  assert.equal(exactInventoryCodes(tags, '').size, 0);
   const { default: CounterForm } = await vite.ssrLoadModule('/src/components/InventoryCounterForm.tsx');
   const { InventoryObservationForm, InventoryExtraForm } = await vite.ssrLoadModule('/src/components/InventoryCountForms.tsx');
   const { default: TopNav } = await vite.ssrLoadModule('/src/components/TopNav.tsx');
@@ -33,7 +39,8 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.match(reader, /href="\/inventory"/);
   assert.doesNotMatch(reader, /Ghi kết quả cho|Phân công người kiểm đếm|Chốt biên bản/);
   const counter = render('USER', { canRecord: true });
-  assert.match(counter, /Ghi kết quả cho TB1/);
+  assert.match(counter, /Ghi kết quả cho Máy đo/);
+  assert.doesNotMatch(counter, /TB1/);
   assert.match(counter, /Ghi tài sản ngoài sổ/);
   assert.doesNotMatch(counter, /Phân công người kiểm đếm|Chốt biên bản/);
   assert.doesNotMatch(render('USER', { canRecord: true }, false), /Ghi kết quả cho/);
@@ -41,10 +48,11 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   const recorded = render('USER', {
     items: [{ ...audit.items[0], checkedByName: 'Nhân viên nhập liệu', checkedBy: 'nv_nhap', inspectorName: 'Nguyễn An' },
       { ...audit.items[0], equipmentCode: 'TB2', presence: 'missing', checkedBy: 'tai_khoan_cu' }],
-    extras: [{ _id: 'e1', equipmentName: 'Quạt', inspectorName: 'Lê Bình', checkedBy: 'hcth', checkedAt: '2026-12-07' }],
+    extras: [{ _id: 'e1', equipmentName: 'Quạt', equipmentCode: 'TEM-QUAT-001', inspectorName: 'Lê Bình', checkedBy: 'hcth', checkedAt: '2026-12-07' }],
   });
   assert.match(recorded, /Người kiểm kê: Nguyễn An/);
   assert.match(recorded, /Người kiểm kê: Lê Bình/);
+  assert.doesNotMatch(recorded, /TB1|TB2|TEM-QUAT-001/);
   assert.match(recorded, /Người kiểm kê: Chưa ghi nhận họ tên/);
   assert.match(recorded, /Ghi nhận trên hệ thống: Nhân viên nhập liệu \(nv_nhap\)/);
   assert.doesNotMatch(recorded, /Người kiểm kê: (tai_khoan_cu|Nhân viên nhập liệu|hcth)/);
@@ -71,16 +79,16 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
     individualFound: 0, individualMissing: 0 };
   const chairAudit = { items: [...audit.items, ...chairs], productGroups: [chairGroup] };
   const initialChairPage = render('HCTH', chairAudit);
-  assert.match(initialChairPage, /2 dòng sản phẩm · 60 mã tài sản · Còn 1 dòng cần kiểm/);
+  assert.match(initialChairPage, /2 dòng sản phẩm · 60 tài sản · Còn 1 dòng cần kiểm/);
   assert.match(initialChairPage, /Ghi số lượng cho Ghế xếp Hòa Phát/);
-  assert.match(initialChairPage, /aria-expanded="false"[^>]*>Xem 59 mã tài sản/);
+  assert.match(initialChairPage, /aria-expanded="false"[^>]*>Xem 59 thiết bị/);
   assert.doesNotMatch(initialChairPage, /GHE-1|Trang 1\/3/);
   assert.match(initialChairPage, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
   assert.doesNotMatch(render('USER', chairAudit), /Ghi số lượng cho Ghế/);
   assert.match(render('USER', { ...chairAudit, canRecord: true }), /Ghi số lượng cho Ghế/);
   const countedChairs = { ...chairAudit, productGroups: [{ ...chairGroup, count: { actualQuantity: 0, inspectorName: 'Phạm Hà' } }] };
   const countedChairPage = render('HCTH', countedChairs);
-  assert.match(countedChairPage, /2 dòng sản phẩm · 60 mã tài sản · Còn 0 dòng cần kiểm/);
+  assert.match(countedChairPage, /2 dòng sản phẩm · 60 tài sản · Còn 0 dòng cần kiểm/);
   assert.match(countedChairPage, /Thực kiểm: <b>0<\/b>/);
   assert.match(countedChairPage, /Ít hơn danh mục 59/);
   assert.match(countedChairPage, /Người kiểm kê: Phạm Hà/);
@@ -89,17 +97,18 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   const blockedClose = render('HCTH', missingName);
   assert.match(blockedClose, /Còn 0 dòng cần kiểm/);
   assert.match(blockedClose, /Cần bổ sung họ tên người trực tiếp kiểm kê cho 1 kết quả trước khi chốt/);
-  assert.match(blockedClose, />Mã GHE-1</);
+  assert.match(blockedClose, />Ghế xếp Hòa Phát \(dòng 1\)</);
+  assert.doesNotMatch(blockedClose, /GHE-1/);
   assert.match(blockedClose, />Bổ sung họ tên</);
   assert.match(blockedClose, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
   assert.doesNotMatch(render('USER', { ...missingName, canRecord: true }), />Bổ sung họ tên</);
   assert.doesNotMatch(render('HCTH', { ...missingName, status: 'Hoàn tất' }), />Bổ sung họ tên</);
   assert.doesNotMatch(render('HCTH', { ...countedChairs, status: 'Hoàn tất' }), /Ghi số lượng cho Ghế/);
   const partialChairs = render('HCTH', { ...chairAudit, productGroups: [{ ...chairGroup, individualFound: 1 }] });
-  assert.match(partialChairs, /Thực kiểm: <b>Đang kiểm từng mã<\/b>/);
+  assert.match(partialChairs, /Thực kiểm: <b>Đang kiểm từng thiết bị<\/b>/);
   assert.doesNotMatch(partialChairs, /Ít hơn danh mục/);
   const hcth = render('HCTH');
-  assert.match(hcth, /Ghi kết quả cho TB1/);
+  assert.match(hcth, /Ghi kết quả cho Máy đo/);
   assert.match(hcth, /Phân công người kiểm đếm/);
   assert.match(hcth, /Chốt biên bản/);
   for (const role of ['USER', 'HCTH']) {
@@ -146,14 +155,15 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   const definition = (a, existing) => renderToStaticMarkup(createElement(InventoryQuantityDefinitionForm, {
     audit: a, line: existing, disabled: false, onCancel() {}, onSave() {},
   }));
-  assert.match(definition(caseSensitive), /tb1 · Tài sản thứ hai/);
-  assert.doesNotMatch(definition(caseSensitive), /TB1 · Máy đo/);
-  assert.match(definition(caseSensitive, line), /<input type="checkbox" checked=""\/>TB1 · Máy đo/);
-  assert.match(definition(caseSensitive, line), /<input type="checkbox"\/>tb1 · Tài sản thứ hai/);
-  assert.match(definition(chairAudit), /Chọn cả nhóm Ghế xếp Hòa Phát \(59 mã\)/);
-  assert.match(definition(chairAudit), /Chọn từng mã \(0 đã chọn\)/);
+  assert.match(definition(caseSensitive), /Tài sản thứ hai/);
+  assert.doesNotMatch(definition(caseSensitive), /Máy đo|tb1/i);
+  assert.match(definition(caseSensitive, line), /<input type="checkbox" checked=""\/>Máy đo/);
+  assert.match(definition(caseSensitive, line), /<input type="checkbox"\/>Tài sản thứ hai/);
+  assert.doesNotMatch(definition(caseSensitive, line), /tb1/i);
+  assert.match(definition(chairAudit), /Chọn cả nhóm Ghế xếp Hòa Phát \(59 tài sản\)/);
+  assert.match(definition(chairAudit), /Chọn từng tài sản \(0 đã chọn\)/);
   assert.match(definition(countedChairs), /Liên kết cả nhóm để dùng số thực kiểm 0/);
-  assert.doesNotMatch(definition(countedChairs), /Chọn từng mã/);
+  assert.doesNotMatch(definition(countedChairs), /Chọn từng tài sản/);
   assert.doesNotMatch(definition({ ...caseSensitive, creationScope: 'selection' }), /value="bulk"/);
   const client = new QueryClient();
   const person = { _id: 'u1', username: 'fixture', fullName: 'Nhân viên', department: 'Kho', identityVersion: 2 };
