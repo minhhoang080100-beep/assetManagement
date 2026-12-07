@@ -93,6 +93,12 @@ test('CL workbook reconciles quantity evidence once and retains department, unit
   assert.ok(findRow('A', 'Các thành phần tham gia cùng ký'));
   const single = await inventoryClWorkbook(audit);
   assert.ok(single.getWorksheet('CL'));
+  const selectedOne = new ExcelJS.Workbook();
+  await selectedOne.xlsx.load(await (await inventoryClWorkbook([audit])).xlsx.writeBuffer());
+  const selectedSheet = selectedOne.getWorksheet('CL');
+  assert.deepEqual(selectedSheet.getColumn('A').values.filter(value => typeof value === 'string' && value.startsWith('Kiểm kê bộ phận:')),
+    ['Kiểm kê bộ phận: ' + department]);
+  assert.ok(selectedSheet.getColumn('B').values.includes('Điều hòa'));
   const note = 'Bổ sung số đếm tại hiện trường. '.repeat(57).trim();
   const long = await inventoryClWorkbook({ ...audit, items: [], productGroups: [], extras: [],
     quantityLines: [{ ...audit.quantityLines[0], equipmentCodes: [], note }] });

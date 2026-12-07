@@ -29,6 +29,18 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
     _id: 'A1', title: 'Kiểm kê', period: '2026', department: 'Kho', status: 'Đang kiểm kê', createdAt: '2026-11-25',
     items: [{ equipmentCode: 'TB1', equipmentName: 'Máy đo', department: 'Kho', presence: 'found' }],
   };
+  const { default: PeriodExport } = await vite.ssrLoadModule('/src/components/InventoryPeriodExport.tsx');
+  const { clExportFilename } = await vite.ssrLoadModule('/src/lib/inventoryExport.ts');
+  const completed = { ...audit, _id: 'A2', title: 'Kiểm kê đã chốt', status: 'Hoàn tất', completedDate: '2026-12-07' };
+  const exportPanel = audits => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+    createElement(PeriodExport, { audits })));
+  assert.match(exportPanel([audit]), /Chưa có biên bản đã chốt/);
+  const unselected = exportPanel([audit, completed]);
+  assert.equal(unselected.match(/type="checkbox"/g)?.length, 1);
+  assert.match(unselected, /Kho · Kiểm kê đã chốt/);
+  assert.doesNotMatch(unselected, /<input[^>]*(?:checked=""|disabled="")/);
+  assert.match(unselected, /<button[^>]*disabled=""/);
+  assert.equal(clExportFilename([completed]), 'Kiểm kê - 2026 - Kho - CL.xlsx');
   function render(role, changes = {}, isNamedAccount = true) {
     const user = { role, username: 'fixture', fullName: 'Người kiểm', department: 'Kho', isNamedAccount };
     const page = createElement(Card, { audit: { ...audit, ...changes }, user, open: true, onToggle() {} });
