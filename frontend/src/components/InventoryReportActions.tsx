@@ -6,7 +6,8 @@ import { Download, Printer } from 'lucide-react';
 import toast from 'react-hot-toast';
 import type { InventoryAudit } from '../lib/types';
 import { formatStoredDate } from '../lib/storedDate';
-import { inventoryReport, inventoryReportFilename, inventoryWorkbook } from '../lib/inventoryReport';
+import { inventoryRecorder, inventoryReport, inventoryReportFilename, inventoryWorkbook } from '../lib/inventoryReport';
+import { inventoryQuantityCoverage, inventoryQuantityTotals, quantityLineStatus } from '../lib/inventoryQuantityReport';
 import { assertPageSession } from '../lib/pageSession';
 import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
@@ -22,6 +23,34 @@ const pageStyle = `
   .inventory-paper tr { break-inside:avoid; }
   .inventory-paper footer { display:flex; justify-content:space-around; text-align:center; margin-top:5mm; min-height:24mm; break-inside:avoid; }
 `;
+
+function QuantityPaper({ audit }: { audit: InventoryAudit }) {
+  const lines = audit.quantityLines ?? [];
+  if (!lines.length) return null;
+  const coverage = inventoryQuantityCoverage(audit);
+  return <section aria-label="Đối chiếu số lượng">
+    <h2><b>Đối chiếu số lượng theo sổ kế toán và thực kiểm</b></h2>
+    <p>Mã tài sản chưa gắn dòng sổ: {coverage.unlinkedItems} · Dòng ngoài sổ chưa gắn: {coverage.unlinkedExtras}</p>
+    <table>
+      <colgroup>{[23, 7, 7, 8, 6, 6, 16, 13, 14].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
+      <thead><tr>{['Dòng sổ / tên tài sản', 'ĐVT', 'Theo sổ', 'Thực kiểm', 'Thừa', 'Thiếu', 'Kết quả / cách kiểm', 'Họ tên người kiểm kê', 'Người nhập / ngày'].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+      <tbody>{lines.map(line => <tr key={line._id}>
+        <th scope="row">{line.reference}<br />{line.name}{line.note && <><br />Ghi chú: {line.note}</>}</th>
+        <td>{line.unit || '—'}</td><td>{line.bookQuantity ?? '—'}</td><td>{line.actualQuantity ?? '—'}</td>
+        <td>{(line.confirmed ? line.surplus : null) ?? '—'}</td><td>{(line.confirmed ? line.shortage : null) ?? '—'}</td>
+        <td>{quantityLineStatus(line)}<br />{line.mode === 'coded' ? 'Theo mã' : 'Theo lô'}</td>
+        <td>{line.inspectorName}</td><td>{[inventoryRecorder(line), formatStoredDate(line.checkedAt, '')].filter(Boolean).join('\n')}</td>
+      </tr>)}</tbody>
+    </table>
+    <table><caption>Tổng theo đơn vị tính</caption>
+      <thead><tr>{['ĐVT', 'Theo sổ', 'Thực kiểm', 'Thừa', 'Thiếu', 'Dòng đã xác nhận'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+      <tbody>{inventoryQuantityTotals(lines).map(group => <tr key={group.unit}><th scope="row">{group.unit}</th>
+        {[group.book, group.actual, group.surplus, group.shortage].map((n, i) => <td key={i}>{n ?? '—'}</td>)}
+        <td>{group.completed}/{group.lines}</td></tr>)}</tbody>
+    </table>
+    <p>Dấu — là chưa đủ số liệu. Số thực kiểm của dòng đang kiểm là số tạm. Thừa và thiếu được cộng riêng theo từng dòng cùng ĐVT.</p>
+  </section>;
+}
 
 function Paper({ audit }: { audit: InventoryAudit }) {
   const { rows, closed, kind, summary, inspectors } = inventoryReport(audit);
@@ -40,12 +69,13 @@ function Paper({ audit }: { audit: InventoryAudit }) {
       <colgroup>{[4, 17, 12, 10, 10, 14, 14, 19].map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}</colgroup>
       <thead><tr>{['STT', 'Mã / tên tài sản', 'Kết quả kiểm đếm', 'Theo sổ', 'Thực tế', 'Họ tên người kiểm kê', 'Người nhập / ngày ghi nhận', 'Ghi chú, đề xuất và chênh lệch'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
       <tbody>{rows.map((row, i) => <tr key={i}>
-        <td>{i + 1}</td><td>{[row.code, row.name, row.department !== audit.department && row.department].filter(Boolean).join('\n')}</td>
+        <td>{i + 1}</td><td>{[row.code, row.name, row.department !== audit.department && row.department, row.ledger && 'Dòng sổ ' + row.ledger].filter(Boolean).join('\n')}</td>
         <td>{row.result}</td><td>{condition(row.book, row.bookCondition)}</td><td>{condition(row.actual, row.condition)}</td>
         <td>{row.inspector}</td><td>{[row.by, row.date].filter(Boolean).join('\n')}</td>
         <td>{[row.note, row.recommendation && row.recommendation !== 'Không' && `Đề xuất: ${row.recommendation}`, row.exception].filter(Boolean).join('\n')}</td>
       </tr>)}</tbody>
     </table>
+    <QuantityPaper audit={audit} />
     {closed && <footer>{['Đại diện đơn vị', 'Người kiểm kê', 'Đại diện HCTH'].map(label =>
       <div key={label}><strong>{label}</strong><br /><i>(Ký, ghi rõ họ tên)</i></div>)}</footer>}
   </article>;

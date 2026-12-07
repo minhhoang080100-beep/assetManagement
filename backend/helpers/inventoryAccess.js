@@ -2,6 +2,7 @@ import { departmentScopedQuery, isHcth } from './accessControl.js';
 import { passwordVersionFilter } from './passwordVersion.js';
 import { archivedRecordView, custodyReadScope } from './inventoryCustody.js';
 import User from '../models/User.js';
+import { quantityLineViews } from './inventoryQuantities.js';
 
 const counterRoles = ['USER', 'MANAGER'];
 export const inventoryCandidateFilter = {
@@ -48,8 +49,23 @@ export function inventoryReportView(report, user) {
   );
   return {
     ...archivedRecordView(record, user, 'Hoàn tất', 5),
+    quantityLines: quantityLineViews(record),
     ...(hcth && { counters: counters || [] }),
     canRecord: record.status === 'Đang kiểm kê' && !completionToken && Boolean(hcth || assigned),
+  };
+}
+
+export function inventoryAttribution(user, submittedName, previousName) {
+  let inspectorName = submittedName ?? previousName;
+  if (!isHcth(user)) {
+    inspectorName = user.fullName.trim();
+    if (submittedName !== undefined && submittedName !== inspectorName) {
+      throw Object.assign(new Error('Người kiểm kê phải khớp với họ tên của tài khoản được phân công.'), { statusCode: 403 });
+    }
+  }
+  return {
+    ...(inspectorName && { inspectorName }),
+    checkedBy: user.username, checkedById: user.id, checkedByName: user.fullName, checkedAt: new Date(),
   };
 }
 

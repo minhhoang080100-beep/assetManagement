@@ -73,6 +73,50 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
     assert.doesNotMatch(closed, /Ghi kết quả cho|Phân công người kiểm đếm|Chốt biên bản/);
     assert.match(closed, /In biên bản để ký/);
   }
+  const line = {
+    _id: 'd1', reference: 'SỔ-01', name: 'Máy đo', unit: 'cái', mode: 'coded',
+    bookQuantity: null, actualQuantity: 0, equipmentCodes: ['TB1'], extraIds: [],
+    countReady: true, confirmed: false, surplus: null, shortage: null, inspectorName: 'Trần Minh',
+  };
+  const ledger = { creationScope: 'department', quantityLines: [line] };
+  const writable = render('HCTH', ledger);
+  assert.match(writable, /Thêm dòng sổ/);
+  assert.match(writable, /Nhập sổ từ Excel/);
+  assert.match(writable, /Ghi thực kiểm cho SỔ-01/);
+  assert.match(writable, /Bỏ dòng sổ SỔ-01/);
+  assert.match(writable, /Cần xác nhận thực kiểm 1 dòng sổ/);
+  assert.match(writable, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
+  assert.match(writable, /<td[^>]*>—<\/td><td[^>]*>0<\/td><td[^>]*>—<\/td><td[^>]*>—<\/td>/);
+  const confirmed = render('HCTH', { ...ledger, quantityLines: [{ ...line, confirmed: true }] });
+  assert.match(confirmed, /Đã kiểm · chưa có số sổ/);
+  assert.doesNotMatch(confirmed, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
+  const assignedLedger = render('USER', { ...ledger, canRecord: true });
+  assert.match(assignedLedger, /Ghi thực kiểm cho SỔ-01/);
+  assert.doesNotMatch(assignedLedger, /Thêm dòng sổ|Nhập sổ từ Excel|Sửa dòng sổ SỔ-01|Bỏ dòng sổ SỔ-01/);
+  assert.doesNotMatch(render('USER', ledger), /Ghi thực kiểm cho SỔ-01/);
+  assert.doesNotMatch(render('HCTH', { ...ledger, status: 'Hoàn tất' }), /Thêm dòng sổ|Ghi thực kiểm cho SỔ-01/);
+  assert.doesNotMatch(render('HCTH', { ...ledger, creationScope: 'selection' }), /Nhập sổ từ Excel/);
+  assert.doesNotMatch(render('HCTH', { ...ledger, department: 'Đơn vị khác' }), /Thêm dòng sổ|Ghi thực kiểm cho SỔ-01/);
+  assert.doesNotMatch(render('HCTH', { ...ledger, creationScope: undefined }), /Thêm dòng sổ|Ghi thực kiểm cho SỔ-01/);
+
+  const { InventoryQuantityDefinitionForm, InventoryQuantityCountForm } = await vite.ssrLoadModule('/src/components/InventoryQuantityForms.tsx');
+  const renderCount = (changes, user = operator) => renderToStaticMarkup(createElement(InventoryQuantityCountForm,
+    { line: { ...line, ...changes }, user, inspectorNames: [], disabled: false, onCancel() {}, onSave() {} }));
+  assert.doesNotMatch(renderCount({}), /name="countedQuantity"/);
+  const disabledConfirmation = /<input(?=[^>]*name="confirmed")(?=[^>]*disabled="")[^>]*>/;
+  assert.match(renderCount({ countReady: false }), disabledConfirmation);
+  assert.doesNotMatch(renderCount({}), disabledConfirmation);
+  assert.match(renderCount({ mode: 'bulk', countedQuantity: 0 }), /<input(?=[^>]*name="countedQuantity")(?=[^>]*value="0")[^>]*>/);
+  assert.match(renderCount({}, individual), /<input(?=[^>]*name="inspectorName")(?=[^>]*readOnly="")(?=[^>]*value="Lê Bình")[^>]*>/i);
+  const caseSensitive = { ...audit, ...ledger, items: [audit.items[0], { ...audit.items[0], equipmentCode: 'tb1', equipmentName: 'Tài sản thứ hai' }] };
+  const definition = (a, existing) => renderToStaticMarkup(createElement(InventoryQuantityDefinitionForm, {
+    audit: a, line: existing, disabled: false, onCancel() {}, onSave() {},
+  }));
+  assert.match(definition(caseSensitive), /tb1 · Tài sản thứ hai/);
+  assert.doesNotMatch(definition(caseSensitive), /TB1 · Máy đo/);
+  assert.match(definition(caseSensitive, line), /<input type="checkbox" checked=""\/>TB1 · Máy đo/);
+  assert.match(definition(caseSensitive, line), /<input type="checkbox"\/>tb1 · Tài sản thứ hai/);
+  assert.doesNotMatch(definition({ ...caseSensitive, creationScope: 'selection' }), /value="bulk"/);
   const client = new QueryClient();
   const person = { _id: 'u1', username: 'fixture', fullName: 'Nhân viên', department: 'Kho', identityVersion: 2 };
   client.setQueryData(['inventory-counter-candidates'], [person]);

@@ -32,6 +32,25 @@ export const inventoryExtraSchema = z.object({
 
 export const inventoryRevisionSchema = z.object({ expectedRevision });
 
+const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const ledgerLineSchema = z.object({
+  reference: nonEmptyString.max(200),
+  name: nonEmptyString.max(500),
+  unit: z.string().trim().max(100).optional(),
+  bookQuantity: quantity.nullable(),
+  mode: z.enum(['coded', 'bulk']),
+  equipmentCodes: z.array(nonEmptyString.max(200)).default([]),
+  extraIds: z.array(z.string().regex(/^[a-f\d]{24}$/i).transform(value => value.toLowerCase())).default([]),
+}).strict();
+
+export const editQuantityLineSchema = ledgerLineSchema.extend({ expectedRevision }).strict();
+export const importQuantityLedgerSchema = z.object({
+  expectedRevision, lines: z.array(ledgerLineSchema).min(1).max(1000),
+}).strict();
+export const countQuantityLineSchema = z.object({
+  expectedRevision, confirmed: z.boolean(), countedQuantity: quantity.optional(), inspectorName, note: optionalNote,
+}).strict();
+
 export const assignInventoryCountersSchema = z.object({
   expectedRevision,
   reason: nonEmptyString.max(500),

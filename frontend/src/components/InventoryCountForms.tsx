@@ -18,7 +18,7 @@ interface EditControls {
   onCancel: () => void;
 }
 
-function InspectorField({ user, savedName, inspectorNames }: Pick<EditControls, 'user' | 'inspectorNames'> & { savedName?: string }) {
+export function InspectorField({ user, savedName, inspectorNames }: Pick<EditControls, 'user' | 'inspectorNames'> & { savedName?: string }) {
   const listId = useId();
   const canEnterName = isHcthRole(user.role);
   return <label className="block text-sm sm:col-span-2">Họ tên người kiểm kê{canEnterName && ' (bắt buộc)'}

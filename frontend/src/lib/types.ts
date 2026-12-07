@@ -365,6 +365,31 @@ export interface InventoryArchive {
   };
 }
 
+export interface InventoryQuantityDefinition {
+  reference: string;
+  name: string;
+  unit?: string;
+  bookQuantity: number | null;
+  mode: 'coded' | 'bulk';
+  equipmentCodes: string[];
+  extraIds: string[];
+}
+
+export interface InventoryQuantityLine extends InventoryQuantityDefinition {
+  _id: string;
+  countedQuantity?: number | null;
+  confirmed: boolean;
+  countReady: boolean;
+  inspectorName?: string;
+  note?: string;
+  actualQuantity: number | null;
+  surplus: number | null;
+  shortage: number | null;
+  checkedBy?: string;
+  checkedByName?: string;
+  checkedAt?: string;
+}
+
 export interface InventoryAudit extends InventoryArchive {
   _id: string;
   title: string;
@@ -373,6 +398,7 @@ export interface InventoryAudit extends InventoryArchive {
   createdBy?: string;
   items: InventoryItem[];
   extras?: InventoryExtra[];
+  quantityLines?: InventoryQuantityLine[];
   inventoryVersion?: number;
   canRecord?: boolean;
   counters?: InventoryCounter[];

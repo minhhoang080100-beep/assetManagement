@@ -1,6 +1,6 @@
-import type { Cell, Row } from 'exceljs';
+import type { Row } from 'exceljs';
 import type { Equipment } from './types';
-import { writeWorkbook } from './excel.ts';
+import { readWorkbookCell, writeWorkbook } from './excel.ts';
 
 const headers = {
   code: 'Mã Thiết Bị', name: 'Tên Thiết Bị', specs: 'Cấu hình/Thông số',
@@ -28,23 +28,6 @@ export function exportEquipmentWorkbook(items: Equipment[]) {
     [15, 25, 40, 25, 15, 15, 15, 18], Object.values(headers));
 }
 
-function cellValue(cell: Cell, where: string): string | number | null {
-  let value = cell.value;
-  if (value && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) {
-    // The ExcelJS value object omits falsy results. The cell accessor preserves a cached 0.
-    value = cell.result;
-    if (value == null) throw new Error(`${where} có công thức chưa có kết quả. Hãy tính lại và lưu file trong Excel.`);
-  }
-  if (value == null) return null;
-  if (typeof value === 'string') return value.trim() || null;
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'object') {
-    if ('richText' in value) return value.richText.map(part => part.text).join('').trim() || null;
-    if ('text' in value && typeof value.text === 'string') return value.text.trim() || null;
-  }
-  throw new Error(`${where} chứa giá trị lỗi hoặc không đọc được. Hãy kiểm tra ô trong Excel.`);
-}
-
 export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
   const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
@@ -66,7 +49,7 @@ export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
     const where = (field: Field) => `Dòng ${row.number}, cột “${headers[field]}”`;
     const read = (field: Field) => {
       const col = columns.get(field);
-      return col === undefined ? null : cellValue(row.getCell(col), where(field));
+      return col === undefined ? null : readWorkbookCell(row.getCell(col), where(field));
     };
     const text = (field: Field, required = false) => {
       const value = read(field);

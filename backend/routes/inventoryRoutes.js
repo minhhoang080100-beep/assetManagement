@@ -13,12 +13,15 @@ import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposal
 import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
 import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from '../helpers/inventoryResults.js';
 import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
-import { inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { inventoryAttribution, inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { FLAT_DEPARTMENTS } from '../helpers/departments.js';
+import { quantityLineViews, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
 import { departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustody.js';
 import { registerCustodyRoutes } from './inventoryCustody.js';
+import { registerInventoryQuantityRoutes } from './inventoryQuantityRoutes.js';
 import { addRetentionYears } from '../helpers/procurementNotice.js';
 import {
   EQUIPMENT_WORKFLOW_TYPES,
@@ -32,6 +35,7 @@ import {
 } from '../helpers/equipmentWorkflowReservation.js';
 
 const router = Router();
+registerInventoryQuantityRoutes(router);
 registerCustodyRoutes(router, '/audits', InventoryAudit, 'Hoàn tất', 5, 'Biên bản kiểm kê');
 registerCustodyRoutes(router, '/disposals', DisposalRequest, 'Đã thanh lý', 10, 'Hồ sơ thanh lý');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
@@ -44,20 +48,6 @@ function inaccessibleCount(user) {
   return isHcth(user)
     ? workflowError(404, 'Không tìm thấy biên bản kiểm kê.')
     : workflowError(403, 'Bạn chưa được phân công ghi kết quả trên biên bản này.');
-}
-
-function inventoryAttribution(user, submittedName, previousName) {
-  let inspectorName = submittedName ?? previousName;
-  if (!isHcth(user)) {
-    inspectorName = user.fullName.trim();
-    if (submittedName !== undefined && submittedName !== inspectorName) {
-      throw workflowError(403, 'Người kiểm kê phải khớp với họ tên của tài khoản được phân công.');
-    }
-  }
-  return {
-    ...(inspectorName && { inspectorName }),
-    checkedBy: user.username, checkedById: user.id, checkedByName: user.fullName, checkedAt: new Date(),
-  };
 }
 
 function inspectorAuditDetail(name, previousName) {
@@ -196,7 +186,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
           department, archivedAt: null, status: { $ne: 'Thanh lý' },
           ...(equipmentCodes && { code: { $in: equipmentCodes } }),
         }).select('code name department status condition updatedAt').sort({ code: 1 }).session(session).lean();
-        if (!assets.length || (equipmentCodes && assets.length !== equipmentCodes.length)) {
+        if (equipmentCodes ? assets.length !== equipmentCodes.length : !assets.length && !FLAT_DEPARTMENTS.includes(department)) {
           throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
         }
         const created = new InventoryAudit({
@@ -252,7 +242,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
       await lockInventoryActor(req.user, session);
       const audit = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select({
-        status: 1, inventoryVersion: 1, completionToken: 1, items: { $elemMatch: { equipmentCode } },
+        status: 1, inventoryVersion: 1, completionToken: 1, quantityLines: 1, items: { $elemMatch: { equipmentCode } },
       }).session(session).lean();
       if (!audit) throw inaccessibleCount(req.user);
       if (audit.status !== 'Đang kiểm kê') throw workflowError(400, 'Biên bản kiểm kê đã hoàn tất, không thể sửa kết quả.');
@@ -278,6 +268,12 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
         if (req.body.presence === 'found') set[prefix + field] = req.body[field];
         else unset[prefix + field] = 1;
       }
+      const update = {
+        $set: set,
+        ...(req.body.presence === 'missing' && { $unset: unset }),
+        $inc: { revision: 1 },
+      };
+      const reopened = reopenLinkedQuantity(update, audit.quantityLines, 'equipmentCodes', equipmentCode);
       const updated = await InventoryAudit.findOneAndUpdate(
         {
           _id: audit._id,
@@ -287,11 +283,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
           'items.equipmentCode': equipmentCode,
           ...inventoryRevisionFilter(req.body.expectedRevision),
         },
-        {
-          $set: set,
-          ...(req.body.presence === 'missing' && { $unset: unset }),
-          $inc: { revision: 1 },
-        },
+        update,
         {
           returnDocument: 'after',
           runValidators: true,
@@ -308,7 +300,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
         details: (req.body.presence === 'missing'
           ? `Kiểm kê ${equipmentCode}: không tìm thấy.`
           : `Kiểm kê ${equipmentCode}: đã thấy, ${req.body.actualStatus}, đề xuất ${req.body.recommendation}.`)
-          + inspectorAuditDetail(observation.inspectorName, item.inspectorName),
+          + inspectorAuditDetail(observation.inspectorName, item.inspectorName) + reopened,
       });
       return updated;
     });
@@ -327,7 +319,7 @@ async function recordInventoryExtra(req, res, next) {
     const writer = inventoryCounterWriteScope(req.user);
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
       await lockInventoryActor(req.user, session);
-      const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('status items.equipmentCode extras').session(session).lean();
+      const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('status items.equipmentCode extras quantityLines').session(session).lean();
       if (!report) throw inaccessibleCount(req.user);
       if (report.status !== 'Đang kiểm kê') throw workflowError(409, 'Biên bản đã chốt.');
       const existing = extraId && report.extras?.find((entry) => String(entry._id) === extraId);
@@ -349,6 +341,7 @@ async function recordInventoryExtra(req, res, next) {
           ? { $set: { 'extras.$[extra]': { ...entry, _id: existing._id } } }
           : { $push: { extras: entry } };
       }
+      const reopened = existing ? reopenLinkedQuantity(update, report.quantityLines, 'extraIds', String(existing._id), remove) : '';
       const updated = await InventoryAudit.findOneAndUpdate({
         _id: report._id, ...writer, status: 'Đang kiểm kê', completionToken: { $exists: false },
         ...(existing && { 'extras._id': existing._id }),
@@ -362,7 +355,7 @@ async function recordInventoryExtra(req, res, next) {
         action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(updated._id),
         user: req.user.username,
         details: `${remove ? 'Xóa' : existing ? 'Sửa' : 'Ghi'} dòng ngoài sổ ${recorded._id}: ${recorded.equipmentName} ${recorded.equipmentCode || ''}`
-          + inspectorAuditDetail(recorded.inspectorName, existing?.inspectorName),
+          + inspectorAuditDetail(recorded.inspectorName, existing?.inspectorName) + reopened,
       });
       return updated;
     });
@@ -403,6 +396,12 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
 
       if (audit.items.some((item) => !hasVerifiedObservation(item))) {
         throw workflowError(409, 'Cần ghi nhận kết quả thực địa cho từng tài sản trước khi chốt biên bản.');
+      }
+      if (!audit.items.length && !audit.extras?.length && !audit.quantityLines?.length) {
+        throw workflowError(409, 'Biên bản chưa có tài sản hoặc dòng đối chiếu để chốt.');
+      }
+      if (audit.quantityLines?.length && quantityLineViews(audit.toObject()).some(line => !line.confirmed)) {
+        throw workflowError(409, 'Cần xác nhận số lượng thực kiểm của từng dòng đối chiếu trước khi chốt biên bản.');
       }
       const equipmentCodes = audit.items.map((item) => item.equipmentCode);
       if (new Set(equipmentCodes).size !== equipmentCodes.length) {

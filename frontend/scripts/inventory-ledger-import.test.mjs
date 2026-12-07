@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import ExcelJS from 'exceljs';
+import { cleanDepartmentName, FLAT_DEPARTMENTS } from '../../backend/helpers/departments.js';
+import { ledgerTemplate, readLedgerWorkbook } from '../src/lib/inventoryLedgerImport.ts';
+
+const department = 'Cửa Lò - Phòng Kỹ thuật';
+const audit = {
+  period: 'Cuối năm 2026', department, creationScope: 'department',
+  items: ['A01', 'A02'].map(equipmentCode => ({ equipmentCode, department })),
+};
+const fileFor = async workbook => new File([await workbook.xlsx.writeBuffer()], 'so-ke-toan.xlsx');
+
+test('the report template round-trips missing, zero and positive book figures and the exact coded asset identifiers', async () => {
+  const book = await ledgerTemplate(audit);
+  const sheet = book.getWorksheet('Sổ kế toán');
+  sheet.addRows([
+    ['01', 'Ghế phòng họp', 'cái', null, 'Theo lô'],
+    ['02', 'Máy in', 'cái', { formula: '2-2', result: 0 }, 'Theo mã', 'A01;\n A02'],
+    ['03', 'Bộ bàn', 'bộ', 5],
+  ]);
+  const file = await fileFor(book);
+  const result = await readLedgerWorkbook(file, audit);
+  assert.equal(result.referenceOnly, false);
+  assert.equal(result.historicalCounts, undefined);
+  assert.deepEqual(result.lines.map(row => [row.reference, row.name, row.unit, row.bookQuantity, row.mode, row.equipmentCodes]), [
+    ['01', 'Ghế phòng họp', 'cái', null, 'bulk', []], ['02', 'Máy in', 'cái', 0, 'coded', ['A01', 'A02']],
+    ['03', 'Bộ bàn', 'bộ', 5, 'coded', []],
+  ]);
+  for (const fields of [{ period: 'Quý I/2026' }, { department: 'Bến Thủy - Phòng Kỹ thuật' }]) {
+    await assert.rejects(readLedgerWorkbook(file, { ...audit, ...fields }), /Kỳ kiểm kê hoặc đơn vị/);
+  }
+  await assert.rejects(readLedgerWorkbook(file, { ...audit, quantityLines: [{ reference: '02', equipmentCodes: [] }] }), /Trùng tham chiếu/);
+});
+
+test('quantity import identifies the worksheet cell or row when the ledger cannot be safely appended', async () => {
+  const book = await ledgerTemplate(audit);
+  const sheet = book.getWorksheet('Sổ kế toán');
+  sheet.addRow(['S1', 'Ghế', 'cái', 1, 'Theo mã', 'A01']);
+  const testRow = async (values, expected) => {
+    sheet.getRow(6).values = values;
+    await assert.rejects(readLedgerWorkbook(await fileFor(book), audit), expected);
+  };
+  await testRow(['S2', 'Bàn', 'cái', -1, 'Theo lô'], /D6/);
+  await testRow(['S2', 'Bàn', 'cái', 1.5, 'Theo lô'], /D6/);
+  await testRow(['S2', 'Bàn', 'cái', { formula: '2+2' }, 'Theo lô'], /D6/);
+  await testRow(['s1', 'Bàn', 'cái', 0], /Trùng tham chiếu/);
+  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo lô', 'A02'], /Dòng 6 theo lô/);
+  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo mã', 'A01'], /Mã A01 đã thuộc/);
+  await testRow(['S2', 'Bàn', 'cái', 0, 'Theo mã', 'X'], /Mã X không thuộc/);
+  await testRow(['S2', 'Đ'.repeat(501), 'cái', 0], /tên tối đa 500/);
+  const unknown = new ExcelJS.Workbook();
+  unknown.addWorksheet('CL').getCell('A1').value = 'Sổ khác';
+  await assert.rejects(readLedgerWorkbook(await fileFor(unknown), audit), /khác sổ gốc/);
+});
+
+test('the template detects when long Vietnamese names exceed the API request size within a 1000-line batch', async () => {
+  const book = await ledgerTemplate(audit);
+  const sheet = book.getWorksheet('Sổ kế toán');
+  const name = 'ế'.repeat(490);
+  for (let i = 1; i <= 1000; i++) sheet.addRow([String(i), name, 'cái', 2, 'Theo lô']);
+  await assert.rejects(readLedgerWorkbook(await fileFor(book), audit), /1 MiB/);
+});
+
+const original = new URL('../../Kiểm kê 2024.xlsx', import.meta.url);
+test('the 2024 workbook matches all source groups, departments and coded assets while annual counts stay historical', {
+  skip: !existsSync(original) && 'Sổ gốc kiểm kê 2024 được lưu riêng tại đơn vị.',
+}, async () => {
+  const bytes = await readFile(original);
+  const file = new File([bytes], 'Kiểm kê 2024.xlsx');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes);
+  const sheet = workbook.getWorksheet('CL');
+  const byDepartment = new Map(FLAT_DEPARTMENTS.map(unit => [unit, []]));
+  const totals = { groups: 0, book: 0, actual: 0, surplus: 0, shortage: 0, bookOnly: 0 };
+  sheet.eachRow((row, index) => {
+    if (index < 4 || row.getCell('G').value === null) return;
+    const book = row.getCell('G').value, actual = row.getCell('I').value;
+    const unit = row.getCell('A').text + ' - ' + cleanDepartmentName(row.getCell('B').text);
+    const codes = Array.from({ length: actual }, (_, i) =>
+      'KK24-' + String(index).padStart(4, '0') + '-' + String(i + 1).padStart(3, '0'));
+    byDepartment.get(unit).push({ reference: 'CL!G' + index, book, actual, codes, name: row.getCell('C').text.trim() });
+    totals.groups++; totals.book += book; totals.actual += actual;
+    totals.surplus += Math.max(0, actual - book); totals.shortage += Math.max(0, book - actual);
+    if (actual === 0) totals.bookOnly++;
+  });
+  assert.equal(byDepartment.size, 41);
+  assert.deepEqual(totals, { groups: 535, book: 972, actual: 955, surplus: 120, shortage: 137, bookOnly: 15 });
+  for (const [unit, groups] of byDepartment) {
+    assert.ok(groups.length > 0, unit);
+    const items = groups.flatMap(group => group.codes.map(equipmentCode => ({ equipmentCode, department: unit })));
+    const result = await readLedgerWorkbook(file, { ...audit, department: unit, items, period: 'Kiểm kê cuối năm 2024' });
+    assert.equal(result.referenceOnly, false, unit);
+    assert.deepEqual(result.historicalCounts, groups.map(group => group.actual), unit);
+    assert.deepEqual(result.lines, groups.map(group => ({
+      reference: group.reference, name: group.name, bookQuantity: group.book, mode: 'coded', unit: '', equipmentCodes: group.codes, extraIds: [],
+    })), unit);
+  }
+  for (const period of ['2026', '2024 – 2026', 'Quý I/2024']) {
+    const result = await readLedgerWorkbook(file, { ...audit, items: [], period });
+    assert.equal(result.referenceOnly, true, period);
+    assert.ok(result.lines.length > 0);
+    assert.ok(result.lines.every(line => !('countedQuantity' in line) && !('confirmed' in line)));
+  }
+});

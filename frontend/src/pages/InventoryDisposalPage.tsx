@@ -5,6 +5,7 @@ import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
+import { FLAT_DEPARTMENTS } from '../lib/constants';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
 import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
@@ -116,7 +117,8 @@ export default function InventoryDisposalPage() {
 
   const selectedEquipment = equipments.find((eq) => eq.code === selectedCode);
   const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
-  const departments = [...new Set(activeEquipments.map(eq => eq.department).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'));
+  const departments = [...new Set([...FLAT_DEPARTMENTS, ...activeEquipments.map(eq => eq.department).filter(Boolean)])]
+    .sort((a, b) => a.localeCompare(b, 'vi'));
   const departmentCount = activeEquipments.filter(eq => eq.department === auditDepartment).length;
   const samePeriod = audits.filter(report => report.department === auditDepartment
     && normalizePeriod(report.period || '') === normalizePeriod(auditPeriod));
@@ -124,7 +126,7 @@ export default function InventoryDisposalPage() {
   const superseded = new Set(departmentReports.map(report => report.recountOf));
   const currentReport = departmentReports.find(report => !superseded.has(report._id));
   const oldReports = samePeriod.filter(report => !report.creationScope);
-  const canStart = Boolean(departmentCount && auditTitle.trim() && auditPeriod.trim());
+  const canStart = Boolean(auditDepartment && auditTitle.trim() && auditPeriod.trim());
   const metadata = { title: auditTitle.trim(), period: auditPeriod.trim(), department: auditDepartment };
 
   const createDisposal = () => {
