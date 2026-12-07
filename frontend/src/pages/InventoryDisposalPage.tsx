@@ -8,6 +8,7 @@ import { canApproveScope, isHcthRole } from '../lib/access';
 import { FLAT_DEPARTMENTS } from '../lib/constants';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
+import InventoryDepartmentPreview from '../components/InventoryDepartmentPreview';
 import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
 import { getErrorMessage } from '../lib/errors';
 import QueryErrorState from '../components/QueryErrorState';
@@ -119,7 +120,6 @@ export default function InventoryDisposalPage() {
   const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
   const departments = [...new Set([...FLAT_DEPARTMENTS, ...activeEquipments.map(eq => eq.department).filter(Boolean)])]
     .sort((a, b) => a.localeCompare(b, 'vi'));
-  const departmentCount = activeEquipments.filter(eq => eq.department === auditDepartment).length;
   const samePeriod = audits.filter(report => report.department === auditDepartment
     && normalizePeriod(report.period || '') === normalizePeriod(auditPeriod));
   const departmentReports = samePeriod.filter(report => report.creationScope === 'department');
@@ -187,7 +187,8 @@ export default function InventoryDisposalPage() {
             </label>
             <label className="block text-sm">Tên biên bản<input required={!currentReport} maxLength={500} value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
             <label className="block text-sm">Kỳ kiểm kê<input required maxLength={100} value={auditPeriod} onChange={e => setAuditPeriod(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
-            {auditDepartment && <p role="status" className="text-sm text-muted-foreground">{departmentCount} tài sản trong danh mục của đơn vị.</p>}
+            {auditDepartment && (loadingAudits ? <p role="status" className="text-sm text-muted-foreground">Đang tải biên bản của đơn vị…</p> :
+              <InventoryDepartmentPreview key={auditDepartment + (currentReport?._id ?? '')} department={auditDepartment} report={currentReport} />)}
             {currentReport && <p className="text-sm">Biên bản của đơn vị trong kỳ này: {currentReport.title} · {currentReport.status}</p>}
             {!currentReport && oldReports.length > 0 && <div className="space-y-1 text-sm">
               <p>Kỳ này đã có biên bản cũ. Mở để đối chiếu phạm vi trước khi lập thêm.</p>
