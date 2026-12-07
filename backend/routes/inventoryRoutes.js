@@ -46,6 +46,26 @@ function inaccessibleCount(user) {
     : workflowError(403, 'Bạn chưa được phân công ghi kết quả trên biên bản này.');
 }
 
+function inventoryAttribution(user, submittedName, previousName) {
+  let inspectorName = submittedName ?? previousName;
+  if (!isHcth(user)) {
+    inspectorName = user.fullName.trim();
+    if (submittedName !== undefined && submittedName !== inspectorName) {
+      throw workflowError(403, 'Người kiểm kê phải khớp với họ tên của tài khoản được phân công.');
+    }
+  }
+  return {
+    ...(inspectorName && { inspectorName }),
+    checkedBy: user.username, checkedById: user.id, checkedByName: user.fullName, checkedAt: new Date(),
+  };
+}
+
+function inspectorAuditDetail(name, previousName) {
+  if (!name) return '';
+  if (previousName && previousName !== name) return ` Người kiểm kê: ${previousName} → ${name}.`;
+  return ` Người kiểm kê: ${name}.`;
+}
+
 async function findActiveEquipmentWorkflow(equipment, session) {
   // MongoDB transactions do not support parallel operations on one session.
   const repair = await RepairRequest.exists({
@@ -241,10 +261,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
       if (!item) throw workflowError(404, 'Tài sản không có trong biên bản kiểm kê.');
       const observation = {
         presence: req.body.presence,
-        checkedBy: req.user.username,
-        checkedById: req.user.id,
-        checkedByName: req.user.fullName,
-        checkedAt: new Date(),
+        ...inventoryAttribution(req.user, req.body.inspectorName, item.inspectorName),
         note: req.body.note || '',
       };
       // Open reports created before version 2 have no reliable checked flag
@@ -288,9 +305,10 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
         entity: 'Biên bản kiểm kê',
         entityId: updated._id.toString(),
         user: req.user.username,
-        details: req.body.presence === 'missing'
+        details: (req.body.presence === 'missing'
           ? `Kiểm kê ${equipmentCode}: không tìm thấy.`
-          : `Kiểm kê ${equipmentCode}: đã thấy, ${req.body.actualStatus}, đề xuất ${req.body.recommendation}.`,
+          : `Kiểm kê ${equipmentCode}: đã thấy, ${req.body.actualStatus}, đề xuất ${req.body.recommendation}.`)
+          + inspectorAuditDetail(observation.inspectorName, item.inspectorName),
       });
       return updated;
     });
@@ -320,14 +338,17 @@ async function recordInventoryExtra(req, res, next) {
         || report.extras?.some((row) => String(row._id) !== extraId && row.equipmentCode?.toLowerCase() === code))) {
         throw workflowError(409, 'Mã này đã có trong biên bản; vui lòng đối chiếu dòng đã ghi.');
       }
-      const entry = {
-        equipmentName, equipmentCode, note, checkedBy: req.user.username,
-        checkedById: req.user.id, checkedByName: req.user.fullName, checkedAt: new Date(),
-      };
       let update;
       if (remove) update = { $pull: { extras: { _id: existing._id } } };
-      else if (existing) update = { $set: { 'extras.$[extra]': { ...entry, _id: existing._id } } };
-      else update = { $push: { extras: entry } };
+      else {
+        const entry = {
+          equipmentName, equipmentCode, note,
+          ...inventoryAttribution(req.user, req.body.inspectorName, existing?.inspectorName),
+        };
+        update = existing
+          ? { $set: { 'extras.$[extra]': { ...entry, _id: existing._id } } }
+          : { $push: { extras: entry } };
+      }
       const updated = await InventoryAudit.findOneAndUpdate({
         _id: report._id, ...writer, status: 'Đang kiểm kê', completionToken: { $exists: false },
         ...(existing && { 'extras._id': existing._id }),
@@ -340,7 +361,8 @@ async function recordInventoryExtra(req, res, next) {
       await enqueueAudit({
         action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(updated._id),
         user: req.user.username,
-        details: `${remove ? 'Xóa' : existing ? 'Sửa' : 'Ghi'} dòng ngoài sổ ${recorded._id}: ${recorded.equipmentName} ${recorded.equipmentCode || ''}`,
+        details: `${remove ? 'Xóa' : existing ? 'Sửa' : 'Ghi'} dòng ngoài sổ ${recorded._id}: ${recorded.equipmentName} ${recorded.equipmentCode || ''}`
+          + inspectorAuditDetail(recorded.inspectorName, existing?.inspectorName),
       });
       return updated;
     });

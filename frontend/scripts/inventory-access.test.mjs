@@ -15,14 +15,15 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   t.after(() => vite.close());
   const { default: Card } = await vite.ssrLoadModule('/src/components/InventoryAuditCard.tsx');
   const { default: CounterForm } = await vite.ssrLoadModule('/src/components/InventoryCounterForm.tsx');
+  const { InventoryObservationForm, InventoryExtraForm } = await vite.ssrLoadModule('/src/components/InventoryCountForms.tsx');
   const { default: TopNav } = await vite.ssrLoadModule('/src/components/TopNav.tsx');
   const audit = {
     _id: 'A1', title: 'Kiểm kê', period: '2026', department: 'Kho', status: 'Đang kiểm kê', createdAt: '2026-11-25',
     items: [{ equipmentCode: 'TB1', equipmentName: 'Máy đo', department: 'Kho', presence: 'found' }],
   };
-  function render(role, changes = {}) {
-    const user = { role, username: 'fixture', fullName: 'Người kiểm', department: 'Kho' };
-    const page = createElement(Card, { audit: { ...audit, ...changes }, isHcth: role === 'HCTH', open: true, onToggle() {} });
+  function render(role, changes = {}, isNamedAccount = true) {
+    const user = { role, username: 'fixture', fullName: 'Người kiểm', department: 'Kho', isNamedAccount };
+    const page = createElement(Card, { audit: { ...audit, ...changes }, user, open: true, onToggle() {} });
     return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
       createElement(MemoryRouter, null, createElement(TopNav, { user, onLogout() {} }),
         createElement(Routes, null, createElement(Route, { element: createElement(Outlet, { context: { user } }) },
@@ -35,6 +36,32 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.match(counter, /Ghi kết quả cho TB1/);
   assert.match(counter, /Ghi tài sản ngoài sổ/);
   assert.doesNotMatch(counter, /Phân công người kiểm đếm|Chốt biên bản/);
+  assert.doesNotMatch(render('USER', { canRecord: true }, false), /Ghi kết quả cho/);
+
+  const recorded = render('USER', {
+    items: [{ ...audit.items[0], checkedByName: 'Nhân viên nhập liệu', checkedBy: 'nv_nhap', inspectorName: 'Nguyễn An' },
+      { ...audit.items[0], equipmentCode: 'TB2', presence: 'missing', checkedBy: 'tai_khoan_cu' }],
+    extras: [{ _id: 'e1', equipmentName: 'Quạt', inspectorName: 'Lê Bình', checkedBy: 'hcth', checkedAt: '2026-12-07' }],
+  });
+  assert.match(recorded, /Người kiểm kê: Nguyễn An/);
+  assert.match(recorded, /Người kiểm kê: Lê Bình/);
+  assert.match(recorded, /Người kiểm kê: Chưa ghi nhận họ tên/);
+  assert.match(recorded, /Ghi nhận trên hệ thống: Nhân viên nhập liệu \(nv_nhap\)/);
+  assert.doesNotMatch(recorded, /Người kiểm kê: (tai_khoan_cu|Nhân viên nhập liệu|hcth)/);
+
+  const operator = { role: 'HCTH', username: 'hcth', fullName: 'Phòng HCTH' };
+  const individual = { role: 'USER', username: 'binh', fullName: 'Lê Bình', isNamedAccount: true };
+  for (const [Form, props] of [[InventoryObservationForm, { item: { ...audit.items[0], inspectorName: 'Nguyễn An' } }],
+    [InventoryExtraForm, { entry: { equipmentName: 'Quạt', inspectorName: 'Nguyễn An' } }]]) {
+    const formFor = user => renderToStaticMarkup(createElement(Form, { ...props, user, inspectorNames: ['Phạm Hà'], onCancel() {}, onSave() {} }));
+    assert.match(formFor(operator), /<input(?=[^>]*name="inspectorName")(?=[^>]*maxLength="200")(?=[^>]*required="")(?=[^>]*value="Nguyễn An")[^>]*>/i);
+    assert.match(formFor(operator), /list="([^"]+)"[^>]*\/><datalist id="\1"><option value="Phạm Hà"/);
+    assert.match(formFor(individual), /<input(?=[^>]*name="inspectorName")(?=[^>]*readOnly="")(?=[^>]*value="Lê Bình")[^>]*>/i);
+    assert.doesNotMatch(formFor(individual), /<datalist/);
+  }
+  const newExtra = renderToStaticMarkup(createElement(InventoryExtraForm, { user: operator, inspectorNames: ['Phạm Hà'], onCancel() {}, onSave() {} }));
+  assert.match(newExtra, /<input(?=[^>]*name="inspectorName")(?=[^>]*value="")[^>]*>/);
+  assert.doesNotMatch(newExtra, /value="Phòng HCTH"/);
   const admin = render('ADMIN');
   assert.doesNotMatch(admin, /Ghi kết quả cho|Phân công người kiểm đếm|Chốt biên bản/);
   const hcth = render('HCTH');

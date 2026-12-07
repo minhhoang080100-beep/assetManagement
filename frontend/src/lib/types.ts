@@ -410,6 +410,7 @@ export interface InventoryItem {
   condition?: number;
   note?: string;
   recommendation?: 'Không' | 'Sửa chữa' | 'Thanh lý';
+  inspectorName?: string;
   checkedBy?: string;
   checkedByName?: string;
   checkedAt?: string;
@@ -421,6 +422,7 @@ export interface InventoryExtra {
   equipmentName: string;
   equipmentCode?: string;
   note: string;
+  inspectorName?: string;
   checkedBy: string;
   checkedByName?: string;
   checkedAt: string;

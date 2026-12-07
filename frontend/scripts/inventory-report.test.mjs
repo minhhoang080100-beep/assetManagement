@@ -17,11 +17,11 @@ test('inventory workbook preserves unknowns, counts, exceptions and the saved re
     _id: 'audit-1', title: 'Cuối năm', period: '2026', inventoryVersion: 2,
     revision: 8, department: 'Kho', status: 'Đang kiểm kê', createdAt: '2026-11-25',
     items: [
-      { ...base, presence: 'found', actualStatus: 'Kém phẩm chất', condition: 0, checkedBy: 'nv1', checkedByName: 'Người kiểm đếm' },
-      { ...base, equipmentCode: 'A2', presence: 'missing', note: 'Chờ xác minh', actualStatus: 'Tốt', condition: 100 },
+      { ...base, presence: 'found', actualStatus: 'Kém phẩm chất', condition: 0, inspectorName: 'Trần Thu Hà', checkedBy: 'nv1', checkedByName: 'Người nhập hộ' },
+      { ...base, equipmentCode: 'A2', presence: 'missing', inspectorName: 'Trần Thu Hà', note: 'Chờ xác minh', actualStatus: 'Tốt', condition: 100 },
       { ...base, equipmentCode: 'A3', presence: 'unchecked', actualStatus: 'Tốt', condition: 100 },
     ],
-    extras: [{ _id: 'x', equipmentName: '=1+1', note: 'Phát hiện ở kệ 2', checkedBy: 'hcth' }],
+    extras: [{ _id: 'x', equipmentName: '=1+1', note: 'Phát hiện ở kệ 2', inspectorName: 'Ngô Văn An', checkedBy: 'hcth' }],
   };
   const workbook = await inventoryWorkbook(audit);
   const reopened = new ExcelJS.Workbook();
@@ -29,7 +29,13 @@ test('inventory workbook preserves unknowns, counts, exceptions and the saved re
   const details = reopened.getWorksheet('Kết quả');
   assert.equal(details.rowCount, 5);
   assert.equal(details.getCell('H2').value, 0);
-  assert.equal(details.getCell('L2').value, 'Người kiểm đếm (nv1)');
+  assert.equal(details.getCell('L2').value, 'Người nhập hộ (nv1)');
+  assert.equal(details.getCell('N1').value, 'Họ tên người kiểm kê');
+  assert.deepEqual(['N2', 'N3', 'N4', 'N5'].map(cell => details.getCell(cell).value),
+    ['Trần Thu Hà', 'Trần Thu Hà', '', 'Ngô Văn An']);
+  const inspectorRows = reopened.getWorksheet('Thông tin').getSheetValues()
+    .filter(row => row?.[1] === 'Họ tên người kiểm kê');
+  assert.deepEqual(inspectorRows.map(row => row[2]), ['Trần Thu Hà', 'Ngô Văn An']);
   assert.equal(details.getCell('D3').value, 'Không tìm thấy');
   assert.equal(details.getCell('H3').value, null);
   assert.equal(details.getCell('D4').value, 'Chưa kiểm');
@@ -40,9 +46,11 @@ test('inventory workbook preserves unknowns, counts, exceptions and the saved re
   assert.equal(reopened.worksheets[0].getCell('B3').value, audit._id);
   assert.match(inventoryReport(audit).summary, /Đã thấy: 1 · Không tìm thấy: 1 · Chưa kiểm: 1 · Ngoài sổ: 1/);
   const legacy = inventoryReport({ ...audit, inventoryVersion: undefined, status: 'Hoàn tất',
-    items: [{ ...base, actualStatus: 'Tốt', condition: 75 }], extras: [] });
+    items: [{ ...base, actualStatus: 'Tốt', condition: 75, checkedBy: 'hcth', checkedByName: 'Hành chính tổng hợp' }], extras: [] });
   assert.equal(legacy.rows[0].result, 'Kết quả lưu trước đây');
   assert.equal(legacy.rows[0].condition, 75);
+  assert.equal(legacy.rows[0].inspector, '');
+  assert.deepEqual(legacy.inspectors, []);
   const recounted = inventoryReport({ ...audit, inventoryVersion: undefined, status: 'Hoàn tất',
     items: [audit.items[0]], extras: [] });
   assert.match(recounted.summary, /Đã thấy: 1/);

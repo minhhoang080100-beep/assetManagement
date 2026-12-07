@@ -222,7 +222,7 @@ export default function InventoryDisposalPage() {
         <section className="rounded-xl border bg-card" aria-labelledby="inventory-audits-heading">
           <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê</h2>
           {loadingAudits && <p className="p-4" role="status">Đang tải biên bản…</p>}
-          {audits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} isHcth={isHcth}
+          {audits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} user={user}
             open={openedAuditId === audit._id} onToggle={() => setOpenedAuditId(openedAuditId === audit._id ? null : audit._id)} />)}
           {!loadingAudits && audits.length === 0 && <p className="p-4 text-muted-foreground">Chưa có biên bản kiểm kê.</p>}
         </section>

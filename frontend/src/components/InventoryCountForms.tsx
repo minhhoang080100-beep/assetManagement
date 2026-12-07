@@ -1,21 +1,39 @@
-import { useState, type FormEvent } from 'react';
-import type { InventoryActualStatus, InventoryExtra, InventoryItem } from '../lib/types';
+import { useId, useState, type FormEvent } from 'react';
+import { isHcthRole } from '../lib/access';
+import type { AuthUser, InventoryActualStatus, InventoryExtra, InventoryItem } from '../lib/types';
 
 export const countInput = 'mt-1 min-h-11 w-full rounded-md border bg-white px-3 text-sm';
 export const countButton = 'min-h-11 rounded-md border bg-white px-3 text-sm font-medium hover:bg-slate-50 disabled:opacity-50';
 export const saveButton = 'min-h-11 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50';
 
-type Observation =
+type Observation = { inspectorName: string } & (
   | { presence: 'missing'; note: string }
-  | { presence: 'found'; actualStatus: InventoryActualStatus; condition: number; recommendation: NonNullable<InventoryItem['recommendation']>; note: string };
-export type ExtraEntry = Pick<InventoryExtra, 'equipmentName' | 'equipmentCode' | 'note'>;
+  | { presence: 'found'; actualStatus: InventoryActualStatus; condition: number; recommendation: NonNullable<InventoryItem['recommendation']>; note: string });
+export type ExtraEntry = Pick<InventoryExtra, 'equipmentName' | 'equipmentCode' | 'note'> & { inspectorName: string };
 
 interface EditControls {
+  user: AuthUser;
+  inspectorNames: string[];
   disabled: boolean;
   onCancel: () => void;
 }
 
-export function InventoryObservationForm({ item, disabled, onCancel, onSave }: EditControls & {
+function InspectorField({ user, savedName, inspectorNames }: Pick<EditControls, 'user' | 'inspectorNames'> & { savedName?: string }) {
+  const listId = useId();
+  const canEnterName = isHcthRole(user.role);
+  return <label className="block text-sm sm:col-span-2">Họ tên người kiểm kê{canEnterName && ' (bắt buộc)'}
+    {canEnterName
+      ? <><input name="inspectorName" required maxLength={200} pattern=".*\S.*" autoComplete="off"
+          defaultValue={savedName ?? ''} list={inspectorNames.length ? listId : undefined}
+          placeholder="Họ tên người trực tiếp kiểm kê" className={countInput} />
+          {inspectorNames.length > 0 && <datalist id={listId}>
+            {inspectorNames.map(name => <option key={name} value={name} />)}
+          </datalist>}</>
+      : <input name="inspectorName" readOnly value={user.isNamedAccount ? user.fullName : ''} className={countInput + ' bg-slate-100'} />}
+  </label>;
+}
+
+export function InventoryObservationForm({ item, user, inspectorNames, disabled, onCancel, onSave }: EditControls & {
   item: InventoryItem;
   onSave: (result: Observation) => void;
 }) {
@@ -25,6 +43,8 @@ export function InventoryObservationForm({ item, disabled, onCancel, onSave }: E
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    const inspectorName = String(data.get('inspectorName') ?? '').trim();
+    if (!inspectorName) return;
     const trimmedNote = note.trim();
     if (presence === 'missing') {
       if (!trimmedNote) {
@@ -33,10 +53,10 @@ export function InventoryObservationForm({ item, disabled, onCancel, onSave }: E
         field.reportValidity();
         return;
       }
-      onSave({ presence, note: trimmedNote });
+      onSave({ inspectorName, presence, note: trimmedNote });
     } else if (presence === 'found') {
       onSave({
-        presence, note: trimmedNote,
+        inspectorName, presence, note: trimmedNote,
         actualStatus: data.get('actualStatus') as InventoryActualStatus,
         condition: Number(data.get('condition')),
         recommendation: data.get('recommendation') as NonNullable<InventoryItem['recommendation']>,
@@ -47,6 +67,7 @@ export function InventoryObservationForm({ item, disabled, onCancel, onSave }: E
     <form onSubmit={submit} className="my-2 rounded-lg border bg-slate-50 p-3">
       <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
         <legend className="mb-2 font-semibold">Ghi kết quả thực địa · {item.equipmentCode}</legend>
+        <InspectorField user={user} savedName={item.inspectorName} inspectorNames={inspectorNames} />
         <label className="block text-sm sm:col-span-2">Kết quả kiểm đếm
           <select required autoFocus className={countInput} value={presence} onChange={e => setPresence(e.target.value)}>
             <option value="">Chọn kết quả</option>
@@ -85,7 +106,7 @@ export function InventoryObservationForm({ item, disabled, onCancel, onSave }: E
   );
 }
 
-export function InventoryExtraForm({ entry, disabled, onCancel, onSave }: EditControls & {
+export function InventoryExtraForm({ entry, user, inspectorNames, disabled, onCancel, onSave }: EditControls & {
   entry?: InventoryExtra;
   onSave: (data: ExtraEntry) => void;
 }) {
@@ -93,13 +114,15 @@ export function InventoryExtraForm({ entry, disabled, onCancel, onSave }: EditCo
     <form className="rounded-lg border bg-slate-50 p-3" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
+      const inspectorName = String(form.get('inspectorName') ?? '').trim();
       const equipmentName = String(form.get('equipmentName')).trim();
       const equipmentCode = String(form.get('equipmentCode')).trim();
       const note = String(form.get('note')).trim();
-      if (equipmentName && note) onSave({ equipmentName, equipmentCode, note });
+      if (inspectorName && equipmentName && note) onSave({ inspectorName, equipmentName, equipmentCode, note });
     }}>
       <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
         <legend className="mb-2 font-semibold">{entry ? 'Sửa dòng ngoài sổ' : 'Ghi nhận tài sản ngoài sổ'}</legend>
+        <InspectorField user={user} savedName={entry?.inspectorName} inspectorNames={inspectorNames} />
         <label className="text-sm">Tên tài sản
           <input autoFocus required pattern=".*\S.*" name="equipmentName" maxLength={500} defaultValue={entry?.equipmentName} className={countInput} />
         </label>

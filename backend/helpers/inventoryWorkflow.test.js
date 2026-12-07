@@ -8,7 +8,7 @@ import {
   createInventoryAuditSchema,
   updateEquipmentSchema,
 } from './schemas.js';
-import { completeInventoryAuditSchema, updateInventoryItemResultSchema } from './inventorySchemas.js';
+import { completeInventoryAuditSchema, inventoryExtraSchema, updateInventoryItemResultSchema } from './inventorySchemas.js';
 import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from './inventoryResults.js';
 import { inventoryCreationIdentity } from './inventoryCreation.js';
 
@@ -118,6 +118,21 @@ test('missing requires a field note and cannot submit catalog edits', () => {
   });
   assert.equal(updateInventoryItemResultSchema.safeParse({ ...body, note: '  ' }).success, false);
   assert.equal(updateInventoryItemResultSchema.safeParse({ ...body, expectedRevision: null }).success, false);
+});
+
+test('optional inspector names are trimmed, bounded and validated for all types of observations', () => {
+  for (const [schema, fields] of [
+    [updateInventoryItemResultSchema, { presence: 'found', actualStatus: 'Tốt', condition: 90, recommendation: 'Không' }],
+    [updateInventoryItemResultSchema, { presence: 'missing', note: 'Đã đối chiếu' }],
+    [inventoryExtraSchema, { equipmentName: 'Tủ hồ sơ', note: 'Trong kho' }],
+  ]) {
+    const base = { ...fields, expectedRevision: 0 };
+    assert.equal(schema.parse(base).inspectorName, undefined);
+    assert.equal(schema.parse({ ...base, inspectorName: ' Nguyễn Thị An ' }).inspectorName, 'Nguyễn Thị An');
+    for (const invalid of ['   ', null, 'a'.repeat(201), 'An\nBình']) {
+      assert.equal(schema.safeParse({ ...base, inspectorName: invalid }).success, false);
+    }
+  }
 });
 
 test('inventory completion claims one revision and uses an idempotent history source', () => {

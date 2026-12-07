@@ -24,7 +24,7 @@ const pageStyle = `
 `;
 
 function Paper({ audit }: { audit: InventoryAudit }) {
-  const { rows, closed, kind, summary } = inventoryReport(audit);
+  const { rows, closed, kind, summary, inspectors } = inventoryReport(audit);
   const condition = (status: string, percent: number | null) =>
     [status, percent == null ? '' : `${percent}%`].filter(Boolean).join(' · ');
   return <article className="inventory-paper" lang="vi">
@@ -34,14 +34,15 @@ function Paper({ audit }: { audit: InventoryAudit }) {
     <p>Đơn vị: {audit.department || '—'} · Kỳ kiểm kê: {audit.period} · Trạng thái: {audit.status}</p>
     <p>Mã biên bản: {audit._id} · Phiên bản: {audit.revision ?? 0} · Ngày lập: {formatStoredDate(audit.createdAt)}</p>
     {closed && <p>Ngày chốt: {formatStoredDate(audit.completedDate)}{audit.completedBy && ` · Người chốt: ${audit.completedBy}`}</p>}
+    <p><b>Họ tên người kiểm kê</b> {inspectors.length ? inspectors.join(', ') : 'Chưa ghi nhận'}</p>
     <p>{summary}</p>
     <table>
-      <colgroup>{[4, 20, 14, 12, 12, 13, 25].map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}</colgroup>
-      <thead><tr>{['STT', 'Mã / tên tài sản', 'Kết quả kiểm đếm', 'Theo sổ', 'Thực tế', 'Người / ngày ghi nhận', 'Ghi chú, đề xuất và chênh lệch'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+      <colgroup>{[4, 17, 12, 10, 10, 14, 14, 19].map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}</colgroup>
+      <thead><tr>{['STT', 'Mã / tên tài sản', 'Kết quả kiểm đếm', 'Theo sổ', 'Thực tế', 'Họ tên người kiểm kê', 'Người nhập / ngày ghi nhận', 'Ghi chú, đề xuất và chênh lệch'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
       <tbody>{rows.map((row, i) => <tr key={i}>
         <td>{i + 1}</td><td>{[row.code, row.name, row.department !== audit.department && row.department].filter(Boolean).join('\n')}</td>
         <td>{row.result}</td><td>{condition(row.book, row.bookCondition)}</td><td>{condition(row.actual, row.condition)}</td>
-        <td>{[row.by, row.date].filter(Boolean).join('\n')}</td>
+        <td>{row.inspector}</td><td>{[row.by, row.date].filter(Boolean).join('\n')}</td>
         <td>{[row.note, row.recommendation && row.recommendation !== 'Không' && `Đề xuất: ${row.recommendation}`, row.exception].filter(Boolean).join('\n')}</td>
       </tr>)}</tbody>
     </table>

@@ -6,6 +6,15 @@ export function inventoryRecorder(row: { checkedBy?: string; checkedByName?: str
   return row.checkedBy || row.checkedByName || '';
 }
 
+export function inventoryInspectorNames(audit: InventoryAudit): string[] {
+  const names = new Set<string>();
+  for (const row of [...audit.items, ...(audit.extras ?? [])]) {
+    const name = row.inspectorName?.trim().normalize('NFC');
+    if (name) names.add(name);
+  }
+  return [...names];
+}
+
 export function inventoryReport(audit: InventoryAudit) {
   const closed = audit.status === 'Hoàn tất';
   const legacy = closed && audit.inventoryVersion !== 2
@@ -23,6 +32,7 @@ export function inventoryReport(audit: InventoryAudit) {
       condition: found || historical ? item.condition ?? null : null,
       recommendation: found || historical ? item.recommendation ?? '' : '',
       note: item.note ?? '', exception: item.reconciliationNote ?? '',
+      inspector: item.inspectorName ?? '',
       by: inventoryRecorder(item), date: formatStoredDate(item.checkedAt, ''),
     };
   });
@@ -30,7 +40,7 @@ export function inventoryReport(audit: InventoryAudit) {
     rows.push({
       code: extra.equipmentCode ?? '', name: extra.equipmentName, department: audit.department ?? '',
       result: 'Ngoài sổ', book: '', bookCondition: null, actual: '', condition: null,
-      recommendation: '', note: extra.note, exception: '', by: inventoryRecorder(extra),
+      recommendation: '', note: extra.note, exception: '', inspector: extra.inspectorName ?? '', by: inventoryRecorder(extra),
       date: formatStoredDate(extra.checkedAt, ''),
     });
   }
@@ -39,7 +49,7 @@ export function inventoryReport(audit: InventoryAudit) {
   const summary = legacy
     ? `Hồ sơ cũ · ${audit.items.length} tài sản trong sổ`
     : `Trong sổ: ${audit.items.length} · Đã thấy: ${found} · Không tìm thấy: ${missing} · Chưa kiểm: ${audit.items.length - found - missing} · Ngoài sổ: ${extras}`;
-  return { kind, summary, rows, closed };
+  return { kind, summary, rows, closed, inspectors: inventoryInspectorNames(audit) };
 }
 
 export const inventoryReportFilename = (audit: InventoryAudit) =>
@@ -48,7 +58,7 @@ export const inventoryReportFilename = (audit: InventoryAudit) =>
 export async function inventoryWorkbook(audit: InventoryAudit) {
   const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
-  const { kind, rows, summary } = inventoryReport(audit);
+  const { kind, rows, summary, inspectors } = inventoryReport(audit);
   const info = workbook.addWorksheet('Thông tin');
   info.columns = [{ width: 24 }, { width: 92 }];
   info.addRows([
@@ -58,6 +68,11 @@ export async function inventoryWorkbook(audit: InventoryAudit) {
     ['Người lập', audit.createdBy ?? ''], ['Ngày chốt', formatStoredDate(audit.completedDate, '')],
     ['Người chốt', audit.completedBy ?? ''], ['Tổng hợp', summary],
   ]);
+  if (inspectors.length) {
+    for (const name of inspectors) info.addRow(['Họ tên người kiểm kê', name]);
+  } else {
+    info.addRow(['Họ tên người kiểm kê', 'Chưa ghi nhận']);
+  }
   info.getColumn(1).font = { bold: true };
   const sheet = workbook.addWorksheet('Kết quả', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }] });
   sheet.columns = [
@@ -66,10 +81,10 @@ export async function inventoryWorkbook(audit: InventoryAudit) {
     ['Phẩm chất theo sổ (%)', 'bookCondition', 23], ['Tình trạng thực tế', 'actual', 23],
     ['Phẩm chất thực tế (%)', 'condition', 23], ['Đề xuất', 'recommendation', 19],
     ['Ghi chú', 'note', 42], ['Chênh lệch cần xử lý', 'exception', 42],
-    ['Người ghi nhận', 'by', 22], ['Ngày ghi nhận', 'date', 18],
+    ['Người nhập kết quả', 'by', 25], ['Ngày ghi nhận', 'date', 18], ['Họ tên người kiểm kê', 'inspector', 28],
   ].map(([header, key, width]) => ({ header: String(header), key: String(key), width: Number(width) }));
   sheet.addRows(rows);
-  sheet.autoFilter = 'A1:M1';
+  sheet.autoFilter = 'A1:N1';
   sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14534E' } };
   sheet.eachRow(row => { row.alignment = { vertical: 'top', wrapText: true }; });

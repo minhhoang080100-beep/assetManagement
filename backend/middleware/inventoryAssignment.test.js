@@ -81,8 +81,9 @@ test('inventory assignments govern report reads and draft edits without granting
     request(actor, 'PUT', url + '/counters', {
       expectedRevision, counters: counterIds.map(userId => ({ userId, identityVersion: 0 })), reason: counterIds.length ? assignReason : revokeReason,
     }, status);
-  const count = (actor, expectedRevision, status) => request(actor, 'PATCH', url + '/items/TS-1', {
+  const count = (actor, expectedRevision, status, inspectorName) => request(actor, 'PATCH', url + '/items/TS-1', {
     expectedRevision, presence: 'found', actualStatus: 'Tốt', condition: 81, recommendation: 'Không',
+    inspectorName,
   }, status);
   let rev = report.revision;
   assert.equal(report.canRecord, true);
@@ -90,6 +91,18 @@ test('inventory assignments govern report reads and draft edits without granting
   await read(visitor, 404);
   await read(deputy, 404);
   await count(local, rev, 403);
+  const oldClient = (await count(hcth, rev, 200)).json;
+  assert.equal(oldClient.items[0].inspectorName, undefined);
+  assert.equal(oldClient.items[0].checkedBy, 'hcth');
+  const fieldInspector = 'Nguyễn Thị An';
+  const delegated = (await request(hcth, 'PATCH', url + '/items/TS-1', {
+    expectedRevision: oldClient.revision, presence: 'missing', note: 'Đang đối chiếu tại kho', inspectorName: ' ' + fieldInspector + ' ',
+  }, 200)).json;
+  assert.equal(delegated.items[0].inspectorName, fieldInspector);
+  assert.equal(delegated.items[0].checkedById, hcth.id);
+  const correction = (await count(hcth, delegated.revision, 200)).json;
+  assert.equal(correction.items[0].inspectorName, fieldInspector);
+  rev = correction.revision;
   await assign(rev, [disabled.id], 409);
   await assign(rev, [unmarked.id], 409);
   await assign(rev, [shared.id], 409);
@@ -115,8 +128,10 @@ test('inventory assignments govern report reads and draft edits without granting
   assert.equal(Object.hasOwn(await read(local, 200), 'counters'), false);
   assert.equal((await request(visitor, 'GET', audits, null, 200)).json.length, 1);
   assert.deepEqual((await request(visitor, 'GET', '/equipments', null, 200)).json, []);
+  await count(visitor, rev, 403, fieldInspector);
   const line = (await count(visitor, rev, 200)).json;
   rev = line.revision;
+  assert.equal(line.items[0].inspectorName, 'visitor');
   assert.equal(line.items[0].checkedBy, 'visitor');
   assert.equal(line.items[0].checkedById, visitor.id);
   assert.equal(line.items[0].checkedByName, 'visitor');
@@ -124,12 +139,22 @@ test('inventory assignments govern report reads and draft edits without granting
   assert.equal(Object.hasOwn(line, 'counters'), false);
   assert.equal((await db.collection('equipment').findOne({ code: 'TS-1' })).condition, 100);
   const extra = { equipmentName: 'Tài sản ngoài sổ', note: 'Đã đối chiếu' };
+  await request(visitor, 'POST', url + '/extras', { ...extra, inspectorName: fieldInspector, expectedRevision: rev }, 403);
   const withExtra = (await request(visitor, 'POST', url + '/extras', { ...extra, expectedRevision: rev }, 201)).json;
   const extraUrl = url + '/extras/' + withExtra.extras[0]._id;
   assert.equal(withExtra.extras[0].checkedById, visitor.id);
   assert.equal(withExtra.extras[0].checkedByName, 'visitor');
-  const editedExtra = await request(visitor, 'PATCH', extraUrl, { ...extra, note: 'Đối chiếu lại', expectedRevision: withExtra.revision }, 200);
-  rev = (await request(visitor, 'POST', extraUrl + '/remove', { expectedRevision: editedExtra.json.revision }, 200)).json.revision;
+  assert.equal(withExtra.extras[0].inspectorName, 'visitor');
+  const editedExtra = (await request(hcth, 'PATCH', extraUrl, {
+    ...extra, note: 'Đối chiếu lại', inspectorName: fieldInspector, expectedRevision: withExtra.revision,
+  }, 200)).json;
+  assert.equal(editedExtra.extras[0].inspectorName, fieldInspector);
+  assert.equal(editedExtra.extras[0].checkedById, hcth.id);
+  const oldClientExtra = (await request(hcth, 'PATCH', extraUrl, { ...extra, expectedRevision: editedExtra.revision }, 200)).json;
+  assert.equal(oldClientExtra.extras[0].inspectorName, fieldInspector);
+  rev = (await request(visitor, 'POST', extraUrl + '/remove', { expectedRevision: oldClientExtra.revision }, 200)).json.revision;
+  assert.ok(await assignmentLogs.findOne({ entityId: report._id, user: 'hcth', details: /Người kiểm kê: Nguyễn Thị An\./ }));
+  assert.ok(await assignmentLogs.findOne({ entityId: report._id, user: 'hcth', details: /Người kiểm kê: visitor → Nguyễn Thị An\./ }));
   await request(visitor, 'PUT', url, { status: 'Hoàn tất', expectedRevision: rev }, 403);
   await db.collection('users').updateOne({ username: 'visitor' }, { $set: { isNamedAccount: false } });
   await read(visitor, 404);
