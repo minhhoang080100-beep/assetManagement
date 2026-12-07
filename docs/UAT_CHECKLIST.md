@@ -90,13 +90,12 @@ thử BM.HCTH.05.05 và kiểm tra bản in lý lịch BM.HCTH.05.06.
 - [ ] Trong danh mục thử nghiệm, xuất rồi nhập lại Excel với mã mới. Kiểm tra ô phẩm chất trống, phẩm chất 0%, năm trống và đơn giá có số tiền. Thử một dòng thiếu mã và xác nhận toàn bộ file được giữ lại để sửa.
 - [ ] Hai tài khoản cùng lập kiểm kê cho một đơn vị và kỳ. So mã của biên bản hai bên, mở lại sau tải trang và xác nhận chỉ một biên bản được tạo. Sau khi chốt, lập lần kiểm kê lại và đối chiếu mã biên bản trước.
 - [ ] HCTH chọn một đơn vị, tạo biên bản và so mã/số dòng với danh mục chưa thanh lý của đơn vị tại thời điểm lập.
-- [ ] Ban đầu tất cả dòng đều chưa kiểm. Ghi một dòng đã thấy với phẩm chất 0%, một dòng không tìm thấy kèm lý do và một tài sản phát hiện ngoài sổ.
-- [ ] Khi còn dòng chưa kiểm, thử chốt và kiểm tra biên bản vẫn mở. Sau khi ghi hết, so tổng đã thấy + không tìm thấy với số tài sản theo sổ. Tài sản ngoài sổ được đếm riêng.
-- [ ] Đối chiếu danh mục sau chốt: tài sản không tìm thấy giữ nguyên trạng thái, tài sản ngoài sổ chờ xác minh; đọc phần chênh lệch đối với tài sản đã thay đổi hoặc đang trong quy trình khác.
-- [ ] Mở lại biên bản đã chốt, xuất Excel và in để ký. Đối chiếu tổng, người ghi nhận, ngày chốt và ít nhất một dòng chênh lệch giữa giao diện và bản xuất.
-- [ ] Có thể lưu tình trạng, chất lượng, ghi chú và đề xuất sửa chữa/thanh lý.
+- [ ] Khi lập biên bản, số thực kiểm của mỗi sản phẩm để trống. Ghi một dòng đếm được 0, một dòng nhiều hơn danh mục và một dòng ngoài sổ có số lượng lớn hơn 1.
+- [ ] Thử chốt khi còn sản phẩm chưa đếm. Nhập đủ số lượng và họ tên rồi chốt. Nếu có dòng sổ, đối chiếu số đã liên kết, xác nhận số thực kiểm và kiểm tra thừa, thiếu theo từng ĐVT.
+- [ ] Mở biên bản đã chốt, in để ký và xuất Excel theo mẫu CL. Kiểm tra số 0, số sổ chưa có và một dòng chênh lệch giữa giao diện và Excel.
+- [ ] Xuất chung hai bộ phận cùng kỳ. Kiểm tra mỗi bộ phận có bảng riêng và mỗi kết quả liên kết với sổ chỉ xuất hiện một lần. Thử chọn thêm một lần kiểm kê lại của cùng bộ phận.
 - [ ] Revision cũ bị từ chối, không ghi đè kết quả của người khác.
-- [ ] Hoàn tất kiểm kê cập nhật tài sản đúng một lần.
+- [ ] So sánh danh mục và lịch sử thiết bị trước, sau khi chốt. Việc chốt kiểm kê số lượng chỉ ghi biên bản và nhật ký nghiệp vụ.
 - [ ] Đề xuất thanh lý không tự chuyển tài sản sang trạng thái Thanh lý.
 - [ ] Một tài sản không có hai hồ sơ thanh lý đang hoạt động.
 - [ ] Chỉ HCTH hoàn tất thanh lý sau khi TGĐ/PTGĐ phê duyệt.

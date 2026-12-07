@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { inventoryQuantityCoverage, inventoryQuantityTotals, quantityLineStatus } from '../lib/inventoryQuantityReport';
+import { inventoryQuantityCoverage, inventoryQuantityTotals, productActualQuantity, quantityLineStatus } from '../lib/inventoryQuantityReport';
 import { inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import type { AuthUser, InventoryAudit, InventoryQuantityDefinition, InventoryQuantityLine } from '../lib/types';
 import { countButton, countInput } from './InventoryCountForms';
@@ -36,8 +36,9 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
   const free = !blocked && !editor;
   const items = new Map(audit.items.map(item => [item.equipmentCode, item]));
   const itemNames = inventoryDeviceNames(audit.items);
-  const countedInGroup = new Set((audit.productGroups ?? []).filter(group => group.count).flatMap(group => group.equipmentCodes));
+  const products = new Map((audit.productGroups ?? []).flatMap(group => group.equipmentCodes.map(code => [code, group] as const)));
   const extraNames = inventoryExtraNames(audit.extras ?? []);
+  const extrasById = new Map(audit.extras?.map(extra => [extra._id, extra]));
   const base = '/quantity-lines';
   function saveLedger(data: InventoryQuantityDefinition) {
     if (editor?.action !== 'ledger') return;
@@ -95,12 +96,22 @@ export default function InventoryQuantitySection({ audit, user, canManage, canRe
                   'Tài sản liên kết (' + (line.equipmentCodes.length + line.extraIds.length) + ')'}</summary>
                 {line.mode === 'bulk' ? <p>Đếm số lượng trực tiếp theo lô.</p> : <ul className="list-inside list-disc">
                   {line.equipmentCodes.map(code => {
+                    const product = products.get(code);
+                    if (product && audit.inventoryMode === 'quantity') {
+                      if (product.equipmentCodes[0] !== code) return null;
+                      const actual = productActualQuantity(product);
+                      const unit = product.count?.unit || line.unit;
+                      return <li key={product.key}>{product.name}{product.specs && ' · ' + product.specs} · Thực kiểm: {actual ?? 'Chưa kiểm'}{actual != null && unit && ' ' + unit}</li>;
+                    }
                     const item = items.get(code);
                     const result = item?.presence === 'found' ? 'Đã thấy' : item?.presence === 'missing' ? 'Không tìm thấy'
-                      : countedInGroup.has(code) ? 'Đã đếm theo nhóm · chưa kiểm riêng' : 'Chưa kiểm';
+                      : product?.count ? 'Đã đếm theo nhóm · chưa kiểm riêng' : 'Chưa kiểm';
                     return <li key={code}>{itemNames.get(code) ?? 'Chưa có tên tài sản'} · {result}</li>;
                   })}
-                  {line.extraIds.map(id => <li key={id}>{extraNames.get(id) ?? 'Chưa có tên tài sản'} · Ngoài sổ</li>)}
+                  {line.extraIds.map(id => {
+                    const extra = extrasById.get(id);
+                    return <li key={id}>{extraNames.get(id) ?? 'Chưa có tên tài sản'} · Ngoài sổ{extra && ' · ' + (extra.actualQuantity ?? 1) + (extra.unit ? ' ' + extra.unit : '')}</li>;
+                  })}
                 </ul>}
                 {line.note && <p className="whitespace-pre-wrap break-words">Ghi chú: {line.note}</p>}
               </details>

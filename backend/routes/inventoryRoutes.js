@@ -11,7 +11,7 @@ import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
 import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryInspectorCorrectionSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
-import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter, missingInventoryInspectors } from '../helpers/inventoryResults.js';
+import { hasVerifiedObservation, inventoryBookValues, inventoryRevisionFilter, missingInventoryInspectors } from '../helpers/inventoryResults.js';
 import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
 import { inventoryAttribution, inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { FLAT_DEPARTMENTS } from '../helpers/departments.js';
@@ -32,7 +32,6 @@ import {
   releaseEquipmentReservation,
   reservationOwnerFilter,
   reserveEquipment,
-  unreservedEquipmentFilter,
   workflowConflictError,
 } from '../helpers/equipmentWorkflowReservation.js';
 
@@ -201,6 +200,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
           period: req.body.period,
           department,
           inventoryVersion: 2,
+          inventoryMode: 'quantity',
           extras: [],
           items: assets.map((asset) => ({
             equipmentCode: asset.code,
@@ -331,7 +331,7 @@ async function recordInventoryExtra(req, res, next) {
       if (report.status !== 'Đang kiểm kê') throw workflowError(409, 'Biên bản đã chốt.');
       const existing = extraId && report.extras?.find((entry) => String(entry._id) === extraId);
       if (extraId && !existing) throw workflowError(404, 'Không tìm thấy dòng phát hiện ngoài sổ.');
-      const { equipmentName, equipmentCode = '', note, expectedRevision } = req.body;
+      const { equipmentName, equipmentCode = existing?.equipmentCode ?? '', note = existing?.note, expectedRevision } = req.body;
       const code = equipmentCode.toLowerCase();
       if (!remove && code && (report.items.some((row) => row.equipmentCode.toLowerCase() === code)
         || report.extras?.some((row) => String(row._id) !== extraId && row.equipmentCode?.toLowerCase() === code))) {
@@ -340,8 +340,10 @@ async function recordInventoryExtra(req, res, next) {
       let update;
       if (remove) update = { $pull: { extras: { _id: existing._id } } };
       else {
+        const actualQuantity = req.body.actualQuantity ?? existing?.actualQuantity ?? 1;
+        if (equipmentCode && actualQuantity !== 1) throw workflowError(400, 'Dòng ngoài sổ có mã tem riêng chỉ ghi nhận một tài sản.');
         const entry = {
-          equipmentName, equipmentCode, note,
+          equipmentName, equipmentCode, note, actualQuantity, unit: req.body.unit ?? existing?.unit,
           ...inventoryAttribution(req.user, req.body.inspectorName),
         };
         update = existing
@@ -362,6 +364,7 @@ async function recordInventoryExtra(req, res, next) {
         action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(updated._id),
         user: req.user.username,
         details: `${remove ? 'Xóa' : existing ? 'Sửa' : 'Ghi'} dòng ngoài sổ ${recorded._id}: ${recorded.equipmentName} ${recorded.equipmentCode || ''}`
+          + `. Số lượng: ${remove ? 0 : (recorded.actualQuantity ?? 1)}${existing ? ' (trước: ' + (existing.actualQuantity ?? 1) + ')' : ''}.`
           + inspectorAuditDetail(recorded.inspectorName, existing?.inspectorName) + reopened,
       });
       return updated;
@@ -445,51 +448,9 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
       if (new Set(equipmentCodes).size !== equipmentCodes.length) {
         throw workflowError(400, 'Một tài sản không được lặp trong cùng biên bản kiểm kê.');
       }
-      const sourceId = `inventory:${audit._id}`;
-      const equipments = individualCodes.size ? await Equipment.find({ code: { $in: [...individualCodes] } })
-        .select({ code: 1, department: 1, status: 1, condition: 1, archivedAt: 1, workflowReservation: 1,
-          updatedAt: 1, history: { $elemMatch: { sourceId } } }).session(session).lean() : [];
-      const equipmentByCode = new Map(equipments.map((equipment) => [equipment.code, equipment]));
-      const operations = [];
-      const completedFields = { status: 'Hoàn tất', completedDate: new Date(), completedBy: req.user.username };
-      completedFields.retentionUntil = addRetentionYears(completedFields.completedDate, 5);
-      for (const [index, item] of audit.items.entries()) {
-        // A product count is evidence of a quantity only, never of an individual asset's condition or presence.
-        if (!individualCodes.has(item.equipmentCode)) continue;
-        const equipment = equipmentByCode.get(item.equipmentCode);
-        const exception = equipment?.history?.some((event) => event.sourceId === sourceId)
-          ? 'Lịch sử đã ghi nhận biên bản này trước đó; đối chiếu kết quả đã lưu.'
-          : inventoryReconciliationNote(item, equipment);
-        if (exception) {
-          completedFields[`items.${index}.reconciliationNote`] = exception;
-          continue;
-        }
-        operations.push({ updateOne: {
-          filter: {
-            _id: equipment._id,
-            archivedAt: null,
-            status: equipment.status,
-            department: item.department,
-            'history.sourceId': { $ne: sourceId },
-            ...unreservedEquipmentFilter(),
-          },
-          update: {
-            $set: { status: item.actualStatus, condition: item.condition },
-            $push: {
-              history: {
-                date: completedFields.completedDate,
-                type: 'Kiểm kê',
-                sourceId,
-                description: `Kiểm kê ${audit.period}: ${item.note || item.actualStatus}. Khuyến nghị: ${item.recommendation}`,
-              },
-            },
-          },
-        } });
-      }
-      if (operations.length) {
-        const written = await Equipment.bulkWrite(operations, { session, ordered: true });
-        if (written.matchedCount !== operations.length) throw workflowError(409, 'Danh mục vừa thay đổi; vui lòng chốt lại biên bản.');
-      }
+      const completedDate = new Date();
+      const completedFields = { status: 'Hoàn tất', inventoryMode: 'quantity', completedDate, completedBy: req.user.username,
+        retentionUntil: addRetentionYears(completedDate, 5) };
 
       result = await InventoryAudit.findOneAndUpdate(
         {

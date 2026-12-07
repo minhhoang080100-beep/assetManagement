@@ -380,6 +380,7 @@ export interface InventoryQuantityLine extends InventoryQuantityDefinition {
   countedQuantity?: number | null;
   confirmed: boolean;
   countReady: boolean;
+  unitConflict?: boolean;
   inspectorName?: string;
   note?: string;
   actualQuantity: number | null;
@@ -392,6 +393,7 @@ export interface InventoryQuantityLine extends InventoryQuantityDefinition {
 
 export interface InventoryProductCount {
   actualQuantity: number;
+  unit?: string;
   inspectorName: string;
   checkedBy?: string;
   checkedByName?: string;
@@ -412,6 +414,7 @@ export interface InventoryProductGroup {
 }
 
 export interface InventoryAudit extends InventoryArchive {
+  inventoryMode?: 'quantity';
   _id: string;
   title: string;
   period: string;
@@ -471,6 +474,8 @@ export interface InventoryExtra {
   _id: string;
   equipmentName: string;
   equipmentCode?: string;
+  actualQuantity?: number;
+  unit?: string;
   note: string;
   inspectorName?: string;
   checkedBy: string;

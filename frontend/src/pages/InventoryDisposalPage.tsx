@@ -8,6 +8,8 @@ import { canApproveScope, isHcthRole } from '../lib/access';
 import { FLAT_DEPARTMENTS } from '../lib/constants';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
+import InventoryPeriodExport from '../components/InventoryPeriodExport';
+import { inventoryPeriodKey } from '../lib/inventoryExport';
 import InventoryDepartmentPreview from '../components/InventoryDepartmentPreview';
 import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
 import { getErrorMessage } from '../lib/errors';
@@ -25,7 +27,6 @@ interface CreateInventoryPayload {
   reviewedPreviousReports?: boolean;
 }
 
-const normalizePeriod = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('vi');
 type CreateInventoryResult = InventoryAudit & { creationOutcome: 'created' | 'existing' };
 
 interface CreateDisposalPayload {
@@ -121,7 +122,7 @@ export default function InventoryDisposalPage() {
   const departments = [...new Set([...FLAT_DEPARTMENTS, ...activeEquipments.map(eq => eq.department).filter(Boolean)])]
     .sort((a, b) => a.localeCompare(b, 'vi'));
   const samePeriod = audits.filter(report => report.department === auditDepartment
-    && normalizePeriod(report.period || '') === normalizePeriod(auditPeriod));
+    && inventoryPeriodKey(report.period || '') === inventoryPeriodKey(auditPeriod));
   const departmentReports = samePeriod.filter(report => report.creationScope === 'department');
   const superseded = new Set(departmentReports.map(report => report.recountOf));
   const currentReport = departmentReports.find(report => !superseded.has(report._id));
@@ -225,6 +226,7 @@ export default function InventoryDisposalPage() {
       <div className="space-y-6">
         <section className="rounded-xl border bg-card" aria-labelledby="inventory-audits-heading">
           <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê</h2>
+          {!loadingAudits && <InventoryPeriodExport audits={audits} />}
           {loadingAudits && <p className="p-4" role="status">Đang tải biên bản…</p>}
           {audits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} user={user}
             open={openedAuditId === audit._id} onToggle={() => setOpenedAuditId(openedAuditId === audit._id ? null : audit._id)} />)}

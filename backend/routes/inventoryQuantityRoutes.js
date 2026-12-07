@@ -81,6 +81,9 @@ function countLedgerLine(report, req) {
   const before = describeCount(line, evidence);
   if (line.mode === 'bulk') line.countedQuantity = countedQuantity;
   const after = quantityProgress(line, evidence);
+  if (confirmed && after.unitConflict) {
+    throw quantityError(409, 'Các số lượng liên kết có đơn vị tính khác nhau. Hãy sửa đơn vị tính hoặc tách dòng sổ trước khi xác nhận.');
+  }
   if (confirmed && !after.ready) {
     throw quantityError(409, 'Cần liên kết và kiểm xong tất cả tài sản của dòng sổ trước khi xác nhận.');
   }

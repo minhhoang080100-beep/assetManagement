@@ -5,6 +5,7 @@ import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
 import { inventoryDeviceNames, inventoryExtraNames } from '../lib/inventoryDeviceNames';
 import { hasLegacyInventoryResults, inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
+import { inventoryClInspectorNames } from '../lib/inventoryClWorkbook';
 import { isHcthRole } from '../lib/access';
 import type { AuthUser, InventoryAudit, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
@@ -23,7 +24,7 @@ type Editor = { revision: number } & (
   | { kind: 'close' }
   | QuantityEditor
 );
-type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string; closes?: boolean };
+type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string };
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
 function inspectorTargets(audit: InventoryAudit, extraNames: Map<string, string>) {
@@ -75,7 +76,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const empty = audit.items.length + extras.length + quantities.length === 0;
   const missingInspectors = inspectorTargets(audit, extraNames);
   const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || missingInspectors.length > 0 || empty;
-  const legacyClosed = hasLegacyInventoryResults(audit);
+  const legacyClosed = audit.inventoryMode !== 'quantity' && hasLegacyInventoryResults(audit);
   const revision = audit.revision ?? 0;
   const mutation = useMutation({
     mutationFn: (request: Request) => api[request.method]<InventoryAudit>(
@@ -87,7 +88,6 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
       await queryClient.cancelQueries({ queryKey: ['inventory-audits'], exact: true });
       queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => current.map(old =>
         old._id === updated._id && (old.revision ?? 0) <= (updated.revision ?? 0) ? updated : old));
-      if (request.closes) void queryClient.invalidateQueries({ queryKey: ['equipments'] });
       setEditor(null);
       setError('');
       setStale(false);
@@ -110,7 +110,9 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   }
   const busy = mutation.isPending;
   const outdated = stale || (editor !== null && editor.revision !== revision);
-  const inspectors = open ? inventoryInspectorNames(audit) : [];
+  const inspectorNames = audit.status === 'Đang kiểm kê' || audit.inventoryMode === 'quantity'
+    ? inventoryClInspectorNames : inventoryInspectorNames;
+  const inspectors = open ? inspectorNames(audit) : [];
 
   return <article id={'inventory-audit-' + audit._id} className="space-y-3 border-t p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -124,7 +126,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
     </div>
     <p className="text-sm" aria-live="polite">{legacyClosed
       ? 'Biên bản cũ · ' + audit.items.length + ' dòng tài sản'
-      : groups.length ? `${productRows} dòng sản phẩm · ${audit.items.length} tài sản · Còn ${remainingRows} dòng cần kiểm · Ngoài sổ ${extras.length}`
+      : groups.length || audit.inventoryMode === 'quantity' ? `${productRows} dòng sản phẩm · ${audit.items.length} tài sản · Còn ${remainingRows} dòng cần kiểm · Ngoài sổ ${extras.length} dòng`
         : `Đã kiểm ${checked}/${audit.items.length} · Chưa kiểm ${remaining} · Không tìm thấy ${missing} · Ngoài sổ ${extras.length}`}</p>
     {open && <>
       <p className="break-words text-sm"><strong>Người kiểm kê</strong> · {inspectors.join(', ') || 'Chưa ghi nhận họ tên'}</p>
@@ -149,7 +151,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
           <button type="button" className={countButton} onClick={() => { edit(null); void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] }); }}>Đóng biểu mẫu và tải lại</button></>}
       </div>}
       <InventoryProductList audit={audit} user={user} inspectors={inspectors} editable={editable} legacyClosed={legacyClosed}
-        editor={editor?.kind === 'item' || editor?.kind === 'product' || editor?.kind === 'removeProduct' ? editor : null}
+        editor={editor?.kind === 'product' || editor?.kind === 'removeProduct' ? editor : null}
         blocked={Boolean(editor)} disabled={busy || outdated}
         onEdit={next => edit(next ? { ...next, revision } : null)}
         onSave={request => {
@@ -163,10 +165,11 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
           if (editor?.kind === 'quantity' && !busy && !outdated) mutation.mutate({ ...request, body: { ...request.body, expectedRevision: editor.revision } });
         }} />
       <section aria-label="Tài sản ngoài sổ" className="space-y-2">
-        <h4 className="font-medium">Tài sản ngoài sổ ({extras.length})</h4>
+        <h4 className="font-medium">Tài sản ngoài sổ ({extras.length} dòng)</h4>
         {extras.map(entry => <div key={entry._id} className="space-y-1 rounded-md border p-3 text-sm">
           <p className="break-words font-semibold">{extraNames.get(entry._id)}</p>
-          <p className="whitespace-pre-wrap break-words">{entry.note}</p>
+          <p>Thực kiểm: <b>{entry.actualQuantity ?? 1}</b>{entry.unit && ' ' + entry.unit}</p>
+          {entry.note && <p className="whitespace-pre-wrap break-words">{entry.note}</p>}
           <p className="break-words">Người kiểm kê: {entry.inspectorName || 'Chưa ghi nhận họ tên'}</p>
           <p className="break-words text-muted-foreground">Ghi nhận trên hệ thống: {inventoryRecorder(entry)} · {dateTime(entry.checkedAt)}</p>
           {editable && !editor && <div className="flex flex-wrap gap-2">
@@ -222,10 +225,10 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         Chốt biên bản
       </button>}
       {canManage && editor?.kind === 'close' && <div className="space-y-2 rounded-md border border-emerald-300 p-3">
-        <p>Chốt biên bản gồm {audit.items.length} tài sản, {extras.length} dòng ngoài sổ và {quantities.length} dòng đối chiếu số lượng? Sau khi chốt, kết quả chỉ còn được xem và in.</p>
+        <p>Chốt kết quả kiểm đếm của {productRows} dòng sản phẩm, {extras.length} dòng ngoài sổ và {quantities.length} dòng đối chiếu? Sau khi chốt, bạn có thể xuất biên bản Excel.</p>
         <button type="button" className={saveButton} disabled={busy || outdated || closeDisabled} onClick={() => mutation.mutate({
           method: 'put', body: { status: 'Hoàn tất', expectedRevision: editor.revision },
-          message: 'Đã chốt biên bản kiểm kê', closes: true,
+          message: 'Đã chốt biên bản kiểm kê',
         })}>Xác nhận chốt</button>{' '}
         <button type="button" className={countButton} disabled={busy} onClick={() => edit(null)}>Hủy</button>
       </div>}

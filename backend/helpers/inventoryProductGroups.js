@@ -5,7 +5,7 @@ export function inventoryProductGroups(report) {
   const receipts = new Map((report.productCounts || []).map(count => [count.key, count]));
   const products = [];
   for (const group of snapshotProducts(report)) {
-    if (group.equipmentCodes.length < 2) continue;
+    if (group.equipmentCodes.length === 1 && report.status !== 'Đang kiểm kê' && report.inventoryMode !== 'quantity') continue;
     const key = createHash('sha256').update(JSON.stringify([...group.equipmentCodes].sort())).digest('hex');
     const receipt = receipts.get(key);
     products.push({ ...group, key, ...(receipt && { count: receipt }) });

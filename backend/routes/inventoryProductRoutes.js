@@ -10,7 +10,8 @@ import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 
 function describeCount(count) {
-  return count ? count.actualQuantity + ' (' + quantityCountReceipt({ ...count, confirmed: true }) + ')' : 'chưa đếm theo nhóm';
+  return count ? [count.actualQuantity, count.unit].filter(value => value !== undefined && value !== '').join(' ')
+    + ' (' + quantityCountReceipt({ ...count, confirmed: true }) + ')' : 'chưa đếm theo nhóm';
 }
 
 function recordProduct(remove) {
@@ -29,15 +30,10 @@ function recordProduct(remove) {
         if (remove && !group.count) throw quantityError(409, 'Nhóm chưa có số lượng thực kiểm để bỏ.');
         let receipt;
         if (!remove) {
-          if (group.individualFound + group.individualMissing === group.equipmentCodes.length) {
-            throw quantityError(409, 'Tất cả mã của nhóm đã có kết quả riêng. Hãy sửa mã cần điều chỉnh.');
-          }
-          if (req.body.actualQuantity < group.individualFound) {
-            throw quantityError(400, 'Tổng số lượng thực kiểm không được nhỏ hơn số tài sản đã xác nhận tìm thấy theo mã.');
-          }
+          // This is a fresh count of the entire product, including any units counted previously.
           const attribution = inventoryAttribution(req.user, req.body.inspectorName);
           receipt = { key: group.key, equipmentCodes: group.equipmentCodes, actualQuantity: req.body.actualQuantity,
-            ...attribution, note: req.body.note ?? '' };
+            unit: req.body.unit ?? group.count?.unit, ...attribution, note: req.body.note ?? '' };
         }
         const counts = (report.productCounts || []).filter(count => count.key !== group.key);
         if (receipt) counts.push(receipt);

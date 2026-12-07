@@ -52,13 +52,14 @@ export function inventoryReportView(report, user) {
   return {
     ...archivedRecordView(record, user, 'Hoàn tất', 5),
     ...(record.status === 'Đang kiểm kê' && {
+      inventoryMode: 'quantity',
       missingInspectors: missingInventoryInspectors(report).map(({ kind, key, label }) => ({ kind, key, label })),
     }),
     quantityLines: quantityLineViews(report),
     productGroups: inventoryProductGroups(report).map(group => {
       if (!group.count) return group;
-      const { actualQuantity, inspectorName, checkedBy, checkedByName, checkedAt, note } = group.count;
-      return { ...group, count: { actualQuantity, inspectorName, checkedBy, checkedByName, checkedAt, note } };
+      const { actualQuantity, unit, inspectorName, checkedBy, checkedByName, checkedAt, note } = group.count;
+      return { ...group, count: { actualQuantity, unit, inspectorName, checkedBy, checkedByName, checkedAt, note } };
     }),
     ...(hcth && { counters: counters || [] }),
     canRecord: record.status === 'Đang kiểm kê' && !completionToken && Boolean(hcth || assigned),

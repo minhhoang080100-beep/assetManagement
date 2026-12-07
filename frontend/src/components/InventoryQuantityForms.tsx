@@ -43,7 +43,8 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
   const matches = (choice: typeof available[number]) => exactCodes.size ? exactCodes.has(choice.code)
     : quantityKey(choice.label).includes(term) || quantityKey(choice.code).includes(term);
   const availableItems = new Map(available.filter(choice => !choice.isExtra).map(choice => [choice.id, choice]));
-  const availableGroups = (audit.productGroups ?? []).filter(group => group.equipmentCodes.every(code => !reservedCodes.has(code)));
+  const availableGroups = (audit.productGroups ?? []).filter(group =>
+    group.equipmentCodes.length > 1 && group.equipmentCodes.every(code => !reservedCodes.has(code)));
   const groupedCodes = new Set(availableGroups.flatMap(group => group.equipmentCodes));
   const groups = availableGroups.map(group => {
     const matchesGroup = !exactCodes.size && quantityKey([group.name, group.specs].filter(Boolean).join(' ')).includes(term);
@@ -104,15 +105,15 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
       </label>
       {audit.creationScope === 'department' && <label className="text-sm sm:col-span-2">Cách kiểm đếm
         <select name="mode" value={mode} onChange={event => setMode(event.target.value as typeof mode)} className={countInput}>
-          <option value="coded">Theo kết quả từng mã tài sản</option>
+          <option value="coded">Lấy số đếm từ sản phẩm liên kết</option>
           <option value="bulk">Đếm theo lô (nhập số lượng trực tiếp)</option>
         </select>
       </label>}
       {mode === 'coded' ? <fieldset className="min-w-0 space-y-2 rounded-md border bg-white p-3 sm:col-span-2">
         <legend className="px-1 text-sm font-medium">Tài sản liên kết ({codes.size + extras.size})</legend>
-        <p className="text-sm text-muted-foreground">Mỗi mã hoặc tài sản ngoài sổ chỉ được tính ở một dòng. Số thực kiểm lấy từ kết quả đếm theo nhóm hoặc theo mã.</p>
+        <p className="text-sm text-muted-foreground">Số thực kiểm của dòng sổ được cộng từ số lượng của các sản phẩm đã liên kết.</p>
         {audit.creationScope === 'department' && !codes.size && !extras.size && <p className="text-sm text-muted-foreground">
-          Có thể lưu dòng sổ rồi gắn mã sau. Nếu kiểm trực tiếp một lô chưa có mã, chọn “Đếm theo lô” để ghi số thực tế, kể cả 0.
+          Có thể lưu dòng sổ rồi liên kết sản phẩm sau. Nếu kiểm trực tiếp một lô ngoài danh mục, chọn “Đếm theo lô”.
         </p>}
         <label className="block text-sm">Tìm tài sản để liên kết
           <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Mã hoặc tên tài sản" className={countInput} />
@@ -180,8 +181,10 @@ export function InventoryQuantityCountForm({ line, user, inspectorNames, disable
       {bulk ? <label className="text-sm">Số lượng thực kiểm
         <input required name="countedQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
           value={count} onChange={e => setCount(e.target.value)} className={countInput} />
-      </label> : <p className="text-sm sm:col-span-2">Số lượng thực kiểm theo mã: <strong>{line.actualQuantity ?? 'Chưa có kết quả'}</strong>.
-        {linked === 0 ? ' HCTH cần liên kết tài sản trước khi xác nhận.' : ready ? ' Đã có đủ số thực kiểm để xác nhận.' : ' Hãy kiểm các tài sản liên kết theo nhóm hoặc theo mã trước khi xác nhận.'}</p>}
+      </label> : <p className="text-sm sm:col-span-2">Số lượng từ các sản phẩm liên kết: <strong>{line.actualQuantity ?? 'Chưa có kết quả'}</strong>.
+        {line.unitConflict ? ' Đơn vị tính chưa thống nhất. Hãy đối chiếu đơn vị tính hoặc tách dòng sổ trước khi xác nhận.'
+          : linked === 0 ? ' HCTH cần liên kết tài sản trước khi xác nhận.'
+          : ready ? ' Đã có đủ số thực kiểm để xác nhận.' : ' Hãy ghi số lượng của các sản phẩm liên kết trước khi xác nhận.'}</p>}
       <label className="text-sm sm:col-span-2">Ghi chú kiểm đếm
         <textarea name="note" maxLength={3000} defaultValue={line.note} className={countInput + ' min-h-16 py-2'} />
       </label>

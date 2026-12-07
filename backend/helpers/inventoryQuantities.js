@@ -21,6 +21,11 @@ export function quantityProgress(line, evidence) {
     return { actualQuantity: counted ? line.countedQuantity : null, ready: counted };
   }
   let verified = 0, found = 0;
+  const units = new Set();
+  function recordUnit(unit) {
+    if (unit?.trim()) units.add(unit.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('vi'));
+  }
+  recordUnit(line.unit);
   const groups = new Set();
   const codes = new Set(line.equipmentCodes);
   for (const code of line.equipmentCodes) {
@@ -31,6 +36,7 @@ export function quantityProgress(line, evidence) {
         if (group.equipmentCodes.every(member => codes.has(member))) {
           verified += group.equipmentCodes.length;
           found += group.actualQuantity;
+          recordUnit(group.unit);
         }
       }
       continue;
@@ -44,8 +50,10 @@ export function quantityProgress(line, evidence) {
     const extra = evidence.extras.get(String(id));
     if (!extra?.checkedAt || !extra.checkedBy) continue;
     verified++;
-    found++;
+    found += extra.actualQuantity ?? 1;
+    recordUnit(extra.unit);
   }
+  if (units.size > 1) return { actualQuantity: null, ready: false, unitConflict: true };
   if (!Number.isSafeInteger(found)) return { actualQuantity: null, ready: false };
   return {
     actualQuantity: verified > 0 ? found : null,
@@ -57,10 +65,11 @@ export function quantityLineViews(report) {
   if (!report.quantityLines?.length) return [];
   const evidence = quantityEvidence(report);
   return report.quantityLines.map(line => {
-    const { actualQuantity, ready } = quantityProgress(line, evidence);
+    const { actualQuantity, ready, unitConflict } = quantityProgress(line, evidence);
     const confirmed = line.confirmed === true && ready;
     const difference = confirmed && line.bookQuantity != null ? actualQuantity - line.bookQuantity : null;
     return { ...line, bookQuantity: line.bookQuantity ?? null, actualQuantity, countReady: ready, confirmed,
+      ...(unitConflict && { unitConflict: true }),
       surplus: difference === null ? null : Math.max(0, difference),
       shortage: difference === null ? null : Math.max(0, -difference) };
   });

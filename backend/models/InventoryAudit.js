@@ -25,8 +25,10 @@ const inventoryItemSchema = new mongoose.Schema({
 
 const extraSchema = new mongoose.Schema({
   equipmentName: { type: String, required: true, trim: true },
+  actualQuantity: { type: Number, min: 1, validate: Number.isSafeInteger },
+  unit: { type: String, trim: true, maxlength: 100 },
   equipmentCode: { type: String, trim: true },
-  note: { type: String, required: true, trim: true },
+  note: { type: String, trim: true, maxlength: 3000 },
   inspectorName: { type: String, trim: true, maxlength: 200 },
   checkedBy: { type: String, required: true },
   checkedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -66,6 +68,7 @@ const inventoryAuditSchema = new mongoose.Schema({
   }, { _id: false })], default: undefined },
   items: [inventoryItemSchema],
   inventoryVersion: Number,
+  inventoryMode: { type: String, enum: ['quantity'] },
   creationKey: String,
   creationScope: { type: String, enum: ['department', 'selection'] },
   recountOf: { type: mongoose.Schema.Types.ObjectId, ref: 'InventoryAudit' },
@@ -75,6 +78,7 @@ const inventoryAuditSchema = new mongoose.Schema({
     key: { type: String, required: true },
     equipmentCodes: { type: [String], required: true },
     actualQuantity: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    unit: { type: String, trim: true, maxlength: 100 },
     inspectorName: { type: String, required: true, trim: true, maxlength: 200 },
     checkedBy: { type: String, required: true },
     checkedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },

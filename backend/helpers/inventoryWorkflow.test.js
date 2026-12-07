@@ -9,7 +9,7 @@ import {
   updateEquipmentSchema,
 } from './schemas.js';
 import { completeInventoryAuditSchema, inventoryExtraSchema, updateInventoryItemResultSchema } from './inventorySchemas.js';
-import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from './inventoryResults.js';
+import { hasVerifiedObservation, inventoryBookValues, inventoryRevisionFilter } from './inventoryResults.js';
 import { inventoryCreationIdentity } from './inventoryCreation.js';
 
 const inventoryBase = {
@@ -94,21 +94,14 @@ test('legacy audit revision zero matches missing revision while later revisions 
   assert.throws(() => inventoryRevisionFilter(-1), /không hợp lệ/i);
 });
 
-test('count observations protect changed, missing and workflow-reserved assets', () => {
+test('historical observations count only when individually verified', () => {
   const asset = { _id: 'a1', code: 'TS-001', department: 'HCTH', status: 'Tốt', condition: 90, updatedAt: new Date() };
   const item = { ...inventoryBookValues(asset), equipmentCode: asset.code, department: asset.department,
     actualStatus: 'Tốt', condition: 70, recommendation: 'Không', presence: 'found', checkedBy: 'counter', checkedAt: new Date() };
-  assert.equal(inventoryReconciliationNote(item, asset), '');
   assert.ok(hasVerifiedObservation(item));
   assert.equal(hasVerifiedObservation({ ...item, condition: null }), false);
   assert.equal(hasVerifiedObservation({ ...item, presence: 'missing' }), false);
   assert.ok(hasVerifiedObservation({ ...item, presence: 'missing', note: 'Chưa tìm thấy tại vị trí cũ' }));
-  for (const variant of [null, { ...asset, _id: 'replaced' }, { ...asset, department: 'Mới' },
-    { ...asset, condition: 89 }, { ...asset, updatedAt: new Date(0) }, { ...asset, workflowReservation: { workflowId: 'r1' } }]) {
-    assert.ok(inventoryReconciliationNote(item, variant));
-  }
-  assert.ok(inventoryReconciliationNote({ ...item, actualStatus: 'Đang sửa chữa' }, asset));
-  assert.ok(inventoryReconciliationNote({ ...item, presence: 'missing' }, asset));
 });
 
 test('missing requires a field note and cannot submit catalog edits', () => {
@@ -135,10 +128,11 @@ test('observations accept server-derived names for assigned counters and validat
   }
 });
 
-test('inventory completion claims one revision and uses an idempotent history source', () => {
+test('inventory completion claims one revision and never writes equipment', () => {
   const routeSource = readFileSync(new URL('../routes/inventoryRoutes.js', import.meta.url), 'utf8');
   assert.match(routeSource, /completionToken:\s*\{\s*\$exists:\s*false\s*\}/);
   assert.match(routeSource, /\$inc:\s*\{\s*revision:\s*1\s*\}/);
-  assert.match(routeSource, /sourceId\s*=\s*`inventory:\$\{audit\._id\}`/);
-  assert.match(routeSource, /'history\.sourceId':\s*\{\s*\$ne:\s*sourceId\s*\}/);
+  const close = routeSource.slice(routeSource.indexOf("router.put('/audits/:id',"), routeSource.indexOf("router.get('/disposals',"));
+  assert.match(close, /inventoryMode: 'quantity'/);
+  assert.doesNotMatch(close, /Equipment\./);
 });

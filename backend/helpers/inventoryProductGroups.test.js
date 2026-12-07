@@ -22,8 +22,10 @@ test('all configured departments display repeated products for full and selected
     for (const creationScope of ['department', 'selection']) {
       const snapshot = { department, creationScope, status: 'Đang kiểm kê', items };
       const report = inventoryReportView(snapshot, hcth);
-      assert.equal(report.productGroups.length, 1, department);
+      assert.equal(report.productGroups.length, 2, department);
       assert.deepEqual(report.productGroups[0].equipmentCodes, ['A1', 'A2'], department);
+      assert.deepEqual(report.productGroups[1].equipmentCodes, ['A3'], department);
+      assert.equal(report.inventoryMode, 'quantity');
       assert.deepEqual(inventoryReportView(snapshot, reader).productGroups, report.productGroups, department);
       assert.equal(inventoryReportView(snapshot, reader).canRecord, false);
     }

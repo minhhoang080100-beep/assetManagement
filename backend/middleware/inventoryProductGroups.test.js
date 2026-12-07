@@ -56,7 +56,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
   const create = period => request(hcth, 'POST', '', { department, period, title: 'Hội trường ' + period }, 201);
   const groupFor = (report, code) => report.productGroups.find(g => g.equipmentCodes.includes(code));
   const write = (report, actor, method, path, body, status) =>
-    request(actor, method, '/' + report._id + path, { expectedRevision: report.revision, ...body }, status);
+    request(actor, method, '/' + report._id + path, { expectedRevision: report.revision ?? 0, ...body }, status);
   const groupPath = (group, operation) => '/product-groups/' + encodeURIComponent(group.key) + '/' + operation;
   const counted = (report, group, actor, actualQuantity, status, fields = {}) =>
     write(report, actor, 'PUT', groupPath(group, 'count'), { actualQuantity, ...fields }, status);
@@ -69,7 +69,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
     const group = groupFor(report, codes[0]);
     assert.equal(group.name, chair);
     assert.deepEqual([...group.equipmentCodes].sort(), codes);
-    assert.equal(report.productGroups.length, 1);
+    assert.equal(report.productGroups.length, 2);
     assert.ok(!group.count);
     await counted(report, group, reader, 4, 403);
     report = await write(report, hcth, 'PUT', '/counters', { counters: [{ userId: field.id, identityVersion: 0 }], reason: 'Kiểm kê ghế' }, 200);
@@ -87,7 +87,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
     assert.deepEqual([groupFor(visible, codes[0]).count.inspectorName, groupFor(visible, codes[0]).count.checkedBy], [named.inspectorName, 'office']);
     assert.ok(visible.items.filter(i => codes.includes(i.equipmentCode)).every(i => i.presence === 'unchecked' && !i.checkedAt));
     await write(report, hcth, 'PATCH', '/items/' + codes[0], found, 409);
-    report = await write(report, hcth, 'PATCH', '/items/' + deskCode, found, 200);
+    report = await counted(report, groupFor(report, deskCode), hcth, 2, 200, named);
     const signed = await close(report, 200);
     assert.equal(signed.status, 'Hoàn tất');
     assert.equal(groupFor(signed, codes[0]).count.actualQuantity, 4);
@@ -95,7 +95,9 @@ test('product counts keep anonymous physical quantities separate from evidence a
     await write(signed, hcth, 'POST', groupPath(group, 'remove'), {}, 409);
     const chairs = await db.collection('equipment').find({ code: { $in: codes } }).toArray();
     assert.ok(chairs.every(a => a.status === 'Kém phẩm chất' && a.condition === 70 && !a.history?.length));
-    assert.equal((await db.collection('equipment').findOne({ code: deskCode })).condition, 95);
+    assert.equal(signed.inventoryMode, 'quantity');
+    assert.equal(groupFor(signed, deskCode).count.actualQuantity, 2);
+    assert.equal((await db.collection('equipment').findOne({ code: deskCode })).condition, 70);
     const auditEvents = await db.collection('auditlogs').find({ entityId: report._id }).toArray();
     assert.ok(auditEvents.some(e => e.user === 'field' && e.details.includes(field.fullName)));
   });
@@ -105,7 +107,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
     report = await write(report, hcth, 'PATCH', '/items/' + codes[0], found, 200);
     const fullGroup = groupFor(report, codes[0]);
     assert.equal(fullGroup.individualFound, 1);
-    await counted(report, fullGroup, hcth, 0, 400, named);
+    report = await counted(report, fullGroup, hcth, 0, 200, named);
     report = await counted(report, fullGroup, hcth, 3, 200, named);
     const ledger = { reference: 'SỔ GHẾ', name: chair, unit: 'cái', bookQuantity: 5, mode: 'coded', equipmentCodes: codes.slice(0, 3) };
     await write(report, hcth, 'POST', '/quantity-lines', ledger, 409);
@@ -114,7 +116,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
     assert.equal(report.items.find(i => i.equipmentCode === codes[0]).presence, 'found');
     report = await write(report, hcth, 'POST', '/extras', { equipmentName: chair, note: 'Ghế chưa có mã ở bục', ...named }, 201);
     report = await write(report, hcth, 'POST', '/quantity-lines', { ...ledger, extraIds: [report.extras[0]._id] }, 201);
-    assert.equal(report.productGroups.length, 2);
+    assert.equal(report.productGroups.length, 3);
     const first = groupFor(report, codes[0]);
     const second = groupFor(report, codes[4]);
     assert.notEqual(first.key, second.key);
@@ -151,10 +153,55 @@ test('product counts keep anonymous physical quantities separate from evidence a
     });
     const old = await request(hcth, 'GET', '/' + insertedId, undefined, 200);
     assert.equal(old.items.length, 6);
+    assert.equal(old.inventoryMode, undefined);
+    assert.equal(old.productGroups.length, 1);
     await counted(old, group, hcth, 1, 409, named);
   });
 
-  await t.test('older results require their own inspector before signing and HCTH can fill only the missing names', async () => {
+  await t.test('an open legacy audit can recount one item and record several off-book units without touching the catalog', async () => {
+    const catalog = await db.collection('equipment').findOne({ code: deskCode });
+    const { insertedId } = await db.collection('inventoryaudits').insertOne({
+      title: 'Biên bản dở dang', status: 'Đang kiểm kê', creationScope: 'department', department, period: '2025',
+      items: [{ department, equipmentCode: deskCode, equipmentName: desk, ...found, checkedBy: 'old', checkedAt: new Date() }],
+    });
+    const path = '/' + insertedId;
+    let report = await request(hcth, 'GET', path, undefined, 200);
+    assert.equal(report.inventoryMode, 'quantity');
+    assert.equal(groupFor(report, deskCode).individualFound, 1);
+    report = await counted(report, groupFor(report, deskCode), hcth, 0, 200, { ...named, unit: 'cái' });
+    const extra = { equipmentName: 'Ghế bổ sung', actualQuantity: 3, unit: 'cái', ...named };
+    await write(report, hcth, 'POST', '/extras', { ...extra, equipmentCode: 'TEM-01' }, 400);
+    for (const n of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await write(report, hcth, 'POST', '/extras', { ...extra, actualQuantity: n }, 400);
+    }
+    report = await write(report, hcth, 'POST', '/extras', extra, 201);
+    const extraId = report.extras[0]._id;
+    report = await write(report, hcth, 'POST', '/quantity-lines', {
+      reference: 'SỔ-01', name: extra.equipmentName, unit: ' CÁI ', bookQuantity: 2, mode: 'coded', extraIds: [extraId], equipmentCodes: [deskCode],
+    }, 201);
+    const linePath = '/quantity-lines/' + report.quantityLines[0]._id + '/count';
+    report = await write(report, hcth, 'PUT', linePath, { confirmed: true, ...named }, 200);
+    assert.deepEqual([report.quantityLines[0].actualQuantity, report.quantityLines[0].surplus], [3, 1]);
+    report = await counted(report, groupFor(report, deskCode), hcth, 0, 200, { ...named, unit: 'bộ' });
+    assert.deepEqual([report.quantityLines[0].unitConflict, report.quantityLines[0].actualQuantity, report.quantityLines[0].surplus,
+      report.quantityLines[0].countReady, report.quantityLines[0].confirmed], [true, null, null, false, false]);
+    const refusal = await write(report, hcth, 'PUT', linePath, { confirmed: true, ...named }, 409);
+    assert.match(refusal.message, /đơn vị tính khác nhau/);
+    await close(report, 409);
+    report = await counted(report, groupFor(report, deskCode), hcth, 0, 200, { ...named, unit: 'cái' });
+    report = await counted(report, groupFor(report, deskCode), hcth, 0, 200, named);
+    assert.equal(groupFor(report, deskCode).count.unit, 'cái');
+    report = await write(report, hcth, 'PATCH', '/extras/' + extraId, { equipmentName: extra.equipmentName, note: 'Tại kho', ...named }, 200);
+    assert.deepEqual([report.extras[0].actualQuantity, report.extras[0].unit, report.quantityLines[0].confirmed], [3, 'cái', false]);
+    report = await write(report, hcth, 'PUT', linePath, { confirmed: true, ...named }, 200);
+    report = await close(report, 200);
+    assert.equal(report.inventoryMode, 'quantity');
+    assert.equal(groupFor(report, deskCode).count.actualQuantity, 0);
+    assert.equal(report.items[0].checkedBy, 'old');
+    assert.deepEqual(await db.collection('equipment').findOne({ code: deskCode }), catalog);
+  });
+
+  await t.test('only counts used for the signed quantity require a name, and HCTH can repair them without rewriting evidence', async () => {
     let report = await create('2026-ghi-ten');
     const id = new mongoose.Types.ObjectId(report._id);
     const path = '/' + report._id;
@@ -175,7 +222,7 @@ test('product counts keep anonymous physical quantities separate from evidence a
     await audits.updateOne({ _id: id }, { $unset: Object.fromEntries(paths.map(p => [p, 1])) });
     report = await request(hcth, 'GET', path, undefined, 200);
     assert.deepEqual(report.missingInspectors.map(g => [g.kind, g.key]), [
-      ['item', deskCode], ['item', codes[0]], ['extra', report.extras[0]._id], ['group', groupKey], ['ledger', report.quantityLines[0]._id],
+      ['item', deskCode], ['extra', report.extras[0]._id], ['group', groupKey], ['ledger', report.quantityLines[0]._id],
     ]);
     const deficits = report.missingInspectors;
     const correct = (actor, gap, name, status) => write(report, actor, 'PATCH', '/inspector', {
@@ -197,7 +244,8 @@ test('product counts keep anonymous physical quantities separate from evidence a
       await correct(hcth, gap, 'Người khác', 409);
     }
     const repaired = await audits.findOne({ _id: id });
-    for (const [fieldName, rows] of [['items', [0, 1]], ['extras', [0]], ['productCounts', [0]], ['quantityLines', [0]]]) {
+    assert.equal(repaired.items[1].inspectorName, undefined);
+    for (const [fieldName, rows] of [['items', [0]], ['extras', [0]], ['productCounts', [0]], ['quantityLines', [0]]]) {
       for (const index of rows) {
         assert.deepEqual(repaired[fieldName][index], { ...saved[fieldName][index], inspectorName: correctedName });
       }

@@ -7,8 +7,9 @@ import toast from 'react-hot-toast';
 import type { InventoryAudit } from '../lib/types';
 import { formatStoredDate } from '../lib/storedDate';
 import { inventoryRecorder, inventoryReport, inventoryReportFilename, inventoryWorkbook } from '../lib/inventoryReport';
+import { inventoryClInspectorNames, inventoryClRows, inventoryClWorkbook } from '../lib/inventoryClWorkbook';
+import { clExportFilename, downloadInventoryWorkbook } from '../lib/inventoryExport';
 import { inventoryQuantityCoverage, inventoryQuantityTotals, quantityLineStatus } from '../lib/inventoryQuantityReport';
-import { assertPageSession } from '../lib/pageSession';
 import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
 
@@ -52,7 +53,31 @@ function QuantityPaper({ audit }: { audit: InventoryAudit }) {
   </section>;
 }
 
-function Paper({ audit }: { audit: InventoryAudit }) {
+function CountPaper({ audit }: { audit: InventoryAudit }) {
+  const closed = audit.status === 'Hoàn tất';
+  const inspectors = inventoryClInspectorNames(audit);
+  const rows = inventoryClRows(audit);
+  return <article className="inventory-paper" lang="vi">
+    <p>CÔNG TY CỔ PHẦN CẢNG NGHỆ TĨNH</p>
+    <h1>{closed ? 'BIÊN BẢN KIỂM KÊ SỐ LƯỢNG' : 'PHIẾU KIỂM ĐẾM SỐ LƯỢNG'}</h1>
+    <p><strong>{audit.title}</strong></p>
+    <p>Đơn vị: {audit.department || 'Theo từng dòng bên dưới'} · Kỳ kiểm kê: {audit.period}</p>
+    <p>Ngày lập: {formatStoredDate(audit.createdAt)}{closed && ' · Ngày chốt: ' + formatStoredDate(audit.completedDate)}</p>
+    <p>Người trực tiếp kiểm kê: {inspectors.join(', ') || '........................................................'}</p>
+    <table>
+      <colgroup>{[5, 32, 7, 10, 10, 8, 8, 20].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
+      <thead><tr>{['STT', 'Tên, quy cách tài sản', 'ĐVT', 'Theo sổ kế toán', 'Thực kiểm', 'Thừa', 'Thiếu', 'Ghi chú'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map((row, i) => <tr key={i}>
+        <td>{i + 1}</td><td>{[row.name, row.specs, row.department !== audit.department && row.department].filter(Boolean).join('\n')}</td>
+        <td>{row.unit}</td><td>{row.book}</td><td>{row.actual}</td><td>{row.surplus}</td><td>{row.shortage}</td><td>{row.note}</td>
+      </tr>)}</tbody>
+    </table>
+    <footer>{['Đại diện đơn vị', 'Người kiểm kê', 'Đại diện HCTH'].map(label =>
+      <div key={label}><strong>{label}</strong><br /><i>(Ký, ghi rõ họ tên)</i></div>)}</footer>
+  </article>;
+}
+
+function HistoricalPaper({ audit }: { audit: InventoryAudit }) {
   const { rows, grouped, observedGroupedItems, closed, kind, summary, inspectors } = inventoryReport(audit);
   const condition = (status: string, percent: number | null) =>
     [status, percent == null ? '' : `${percent}%`].filter(Boolean).join(' · ');
@@ -97,13 +122,13 @@ export default function InventoryReportActions({ audit }: { audit: InventoryAudi
   const queryClient = useQueryClient();
   const contentRef = useRef<HTMLDivElement>(null);
   const [printSnapshot, setPrintSnapshot] = useState<InventoryAudit | null>(null);
-  const [preparing, setPreparing] = useState<'print' | 'excel' | null>(null);
+  const [preparing, setPreparing] = useState<'print' | 'excel' | 'historical' | null>(null);
   const print = useReactToPrint({
     contentRef, documentTitle: () => contentRef.current?.dataset.printTitle || inventoryReportFilename(audit), pageStyle,
     onAfterPrint: () => setPrintSnapshot(null),
     onPrintError: () => { setPrintSnapshot(null); toast.error('Không thể mở bản in kiểm kê.'); },
   });
-  async function exportReport(format: 'print' | 'excel') {
+  async function exportReport(format: 'print' | 'excel' | 'historical') {
     setPreparing(format);
     try {
       const current = await api.get<InventoryAudit>('/api/inventory/audits/' + encodeURIComponent(audit._id));
@@ -112,15 +137,12 @@ export default function InventoryReportActions({ audit }: { audit: InventoryAudi
         print();
         return;
       }
-      const workbook = await inventoryWorkbook(current);
-      const buffer = await workbook.xlsx.writeBuffer();
-      assertPageSession();
-      const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = inventoryReportFilename(current) + '.xlsx';
-      a.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (current.status !== 'Hoàn tất') throw new Error('Chốt biên bản trước khi xuất kết quả Excel.');
+      if (format === 'historical') {
+        await downloadInventoryWorkbook(await inventoryWorkbook(current), inventoryReportFilename(current) + '.xlsx');
+      } else {
+        await downloadInventoryWorkbook(await inventoryClWorkbook(current), clExportFilename([current]));
+      }
     } catch (error: unknown) {
       if (error instanceof ApiError && [403, 404].includes(error.status)) {
         void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
@@ -133,11 +155,16 @@ export default function InventoryReportActions({ audit }: { audit: InventoryAudi
     <button type="button" className={button} disabled={!!preparing} onClick={() => void exportReport('print')}>
       <Printer size={16} aria-hidden="true" />{preparing === 'print' ? 'Đang chuẩn bị bản in…' : audit.status === 'Hoàn tất' ? 'In biên bản để ký' : 'In phiếu đang kiểm'}
     </button>
-    <button type="button" className={button} disabled={!!preparing} onClick={() => void exportReport('excel')}>
-      <Download size={16} aria-hidden="true" />{preparing === 'excel' ? 'Đang xuất…' : 'Xuất kết quả Excel'}
-    </button>
+    {audit.status === 'Hoàn tất' && <button type="button" className={button} disabled={!!preparing} onClick={() => void exportReport('excel')}>
+      <Download size={16} aria-hidden="true" />{preparing === 'excel' ? 'Đang xuất…' : 'Xuất Excel theo mẫu CL'}
+    </button>}
+    {audit.status === 'Hoàn tất' && audit.inventoryMode !== 'quantity' && <button type="button" className={button}
+      disabled={!!preparing} onClick={() => void exportReport('historical')}>
+      {preparing === 'historical' ? 'Đang xuất…' : 'Xuất chi tiết biên bản cũ'}
+    </button>}
     {printSnapshot && <div hidden><div ref={contentRef} data-print-title={inventoryReportFilename(printSnapshot)}>
-      <Paper audit={printSnapshot} />
+      {printSnapshot.status !== 'Hoàn tất' || printSnapshot.inventoryMode === 'quantity'
+        ? <CountPaper audit={printSnapshot} /> : <HistoricalPaper audit={printSnapshot} />}
     </div></div>}
   </div>;
 }

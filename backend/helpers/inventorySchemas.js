@@ -28,7 +28,9 @@ export const inventoryExtraSchema = z.object({
   inspectorName,
   equipmentName: nonEmptyString.max(500),
   equipmentCode: z.string().trim().max(200).optional(),
-  note: nonEmptyString.max(3000),
+  actualQuantity: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  unit: z.string().trim().max(100).optional(),
+  note: optionalNote,
 });
 
 export const inventoryRevisionSchema = z.object({ expectedRevision });
@@ -38,7 +40,9 @@ export const inventoryInspectorCorrectionSchema = z.object({
 }).strict();
 
 const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-export const productCountSchema = z.object({ expectedRevision, actualQuantity: quantity, inspectorName, note: optionalNote }).strict();
+export const productCountSchema = z.object({
+  expectedRevision, actualQuantity: quantity, unit: z.string().trim().max(100).optional(), inspectorName, note: optionalNote,
+}).strict();
 const ledgerLineSchema = z.object({
   reference: nonEmptyString.max(200),
   name: nonEmptyString.max(500),

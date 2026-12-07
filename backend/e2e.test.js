@@ -321,33 +321,34 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   expectStatus(await post(audits, { ...meta, recountOf: audit._id }), 409, 'an open count must be resumed before recounting');
   assert.equal(audit.items.length, size);
   assert.equal(audit.inventoryVersion, 2);
+  assert.equal(audit.inventoryMode, 'quantity');
+  assert.equal(audit.productGroups.length, size);
   assert.ok(audit.items.every((item) => item.department === department
     && item.presence === 'unchecked' && !item.checkedAt && item.bookStatus === S.good && item.bookCondition === 92));
   assert.deepEqual(audit.items.map(i => i.equipmentCode).sort(), fixtures.map(i => i.code).sort());
   const url = `${audits}/${audit._id}`;
-  const patch = (code, body, token = hcthToken) => request('PATCH', `${url}/items/${encodeURIComponent(code)}`, { token, body });
+  const count = (group, body, token = hcthToken) => request('PUT', `${url}/product-groups/${group.key}/count`, { token, body });
   const close = (expectedRevision, token = hcthToken) => request('PUT', url, {
     token, body: { expectedRevision, status: S.completed },
   });
   expectStatus(await close(0), 409, 'unfinished count cannot be posted to the ledger');
   assert.equal(await Equipment.countDocuments({ department, 'history.sourceId': `inventory:${audit._id}` }), 0);
   const inspectorName = 'Người kiểm kê E2E';
-  const found = { presence: 'found', actualStatus: S.poor, condition: 64, recommendation: 'Sửa chữa', inspectorName };
-  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, ...found }, userToken), 403,
+  expectStatus(await count(audit.productGroups[0], { expectedRevision: 0, actualQuantity: 1, inspectorName }, userToken), 403,
     'regular account cannot edit the count');
-  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, presence: 'missing', inspectorName }), 400,
-    'missing equipment requires an explanation');
+  expectStatus(await count(audit.productGroups[0], { expectedRevision: 0, actualQuantity: -1, inspectorName }), 400,
+    'negative physical quantities are invalid');
   let revision = audit.revision;
   const [missing, reserved, transferred] = fixtures;
   const checkedAtStart = Date.now();
-  for (const row of fixtures) {
-    const value = row === missing ? { presence: 'missing', note: 'Đã kiểm tra tại kho, chưa tìm thấy', inspectorName } : found;
-    const updated = expectStatus(await patch(row.code, { ...value, expectedRevision: revision }), 200, 'record physical verification');
-    const item = updated.items.find((entry) => entry.equipmentCode === row.code);
-    assert.equal(item.presence, value.presence);
-    assert.equal(item.checkedBy, `${runId}_hcth`);
-    assert.equal(item.inspectorName, inspectorName);
-    assert.ok(Number.isFinite(Date.parse(item.checkedAt)));
+  for (const group of audit.productGroups) {
+    const actualQuantity = group.equipmentCodes[0] === missing.code ? 0 : 1;
+    const updated = expectStatus(await count(group, { actualQuantity, inspectorName, expectedRevision: revision }), 200, 'record physical quantity');
+    const receipt = updated.productGroups.find(entry => entry.key === group.key).count;
+    assert.equal(receipt.actualQuantity, actualQuantity);
+    assert.equal(receipt.checkedBy, `${runId}_hcth`);
+    assert.equal(receipt.inspectorName, inspectorName);
+    assert.ok(Number.isFinite(Date.parse(receipt.checkedAt)));
     assert.equal(updated.revision, ++revision);
   }
   const extra = { equipmentName: 'Màn hình chưa có trên sổ', equipmentCode: `EXTRA-${runId}`, note: 'Tem tại phòng thực hành', inspectorName };
@@ -385,12 +386,12 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   const closed = closeResponses.find(response => response.status === 200).data;
   assert.equal(closed.status, S.completed);
   assert.equal(closed.completedBy, `${runId}_hcth`);
-  assert.ok(closed.items.find((entry) => entry.equipmentCode === reserved.code)?.reconciliationNote);
-  assert.ok(closed.items.find((entry) => entry.equipmentCode === transferred.code)?.reconciliationNote);
+  assert.equal(closed.inventoryMode, 'quantity');
+  assert.ok(closed.items.every(entry => entry.presence === 'unchecked' && !entry.actualStatus));
   assert.equal(closed.extras[0].equipmentCode, extra.equipmentCode);
   const closedMs = Date.now() - closeStart;
   expectStatus(await close(revision), 400, 'cannot apply the same count twice');
-  assert.equal(await Equipment.countDocuments({ department, 'history.sourceId': `inventory:${audit._id}`, condition: 64, status: S.poor }), size - 3);
+  assert.equal(await Equipment.countDocuments({ 'history.sourceId': `inventory:${audit._id}` }), 0);
   assert.equal(await Equipment.countDocuments({ code: { $in: [missing.code, reserved.code] }, condition: 92, status: S.good }), 2);
   assert.equal(await Equipment.countDocuments({ code: extra.equipmentCode }), 0);
   assert.equal(await Equipment.countDocuments({ code: transferred.code, department: deptB, condition: 92 }), 1);
@@ -1725,6 +1726,7 @@ async function run() {
     201,
     'HCTH creates inventory audit',
   );
+  const equipmentBeforeAudit = await Equipment.findOne({ code: equipment.code }).lean();
   const updatedInventoryAudit = expectStatus(
     await request('PATCH', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}`, {
       token: hcthToken,
@@ -1773,9 +1775,7 @@ async function run() {
   );
 
   const equipmentAfterAudit = await Equipment.findOne({ code: equipment.code }).lean();
-  assert.equal(equipmentAfterAudit.status, S.poor, 'inventory audit updates equipment status');
-  assert.equal(equipmentAfterAudit.condition, 32, 'inventory audit updates equipment condition');
-  assert.ok(equipmentAfterAudit.history.some((event) => event.type === 'Kiểm kê'), 'equipment history includes inventory event');
+  assert.deepEqual(equipmentAfterAudit, equipmentBeforeAudit, 'closing preserves the catalog even for a result sent by an older client');
 
   await verifyYearEndInventory(hcthToken, userToken);
 

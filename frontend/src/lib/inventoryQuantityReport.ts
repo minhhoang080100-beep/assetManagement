@@ -1,4 +1,9 @@
-import type { InventoryAudit, InventoryQuantityLine } from './types';
+import type { InventoryAudit, InventoryProductGroup, InventoryQuantityLine } from './types';
+
+export function productActualQuantity(group: InventoryProductGroup) {
+  if (group.count) return group.count.actualQuantity;
+  return group.individualFound + group.individualMissing === group.equipmentCodes.length ? group.individualFound : null;
+}
 
 export function inventoryQuantityLinks(audit: InventoryAudit) {
   const items = new Map<string, string>();
@@ -19,6 +24,7 @@ export function inventoryQuantityCoverage(audit: InventoryAudit) {
 }
 
 export function quantityLineStatus(line: InventoryQuantityLine): string {
+  if (line.unitConflict) return 'Cần đối chiếu đơn vị tính';
   if (!line.confirmed) {
     if (line.mode === 'coded' && !line.equipmentCodes.length && !line.extraIds.length) return 'Chờ gắn mã hoặc tài sản ngoài sổ';
     return line.actualQuantity == null ? 'Chưa kiểm' : 'Đang kiểm · chưa xác nhận';
