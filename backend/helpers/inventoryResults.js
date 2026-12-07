@@ -15,6 +15,35 @@ export function hasVerifiedObservation(item) {
     && ['Không', 'Sửa chữa', 'Thanh lý'].includes(item.recommendation);
 }
 
+// The person who entered a result can differ from the person who counted it.
+// Use only the explicit inspector field, including for codes covered by a group receipt.
+export function missingInventoryInspectors(report) {
+  const gaps = [];
+  const add = (kind, row, key, label, path) => {
+    if (typeof row.inspectorName !== 'string' || !row.inspectorName.trim()) {
+      gaps.push({ kind, key: String(key), label, path });
+    }
+  };
+  const items = report.items || [];
+  for (const [i, item] of items.entries()) {
+    if (hasVerifiedObservation(item)) add('item', item, item.equipmentCode, `Mã ${item.equipmentCode} · ${item.equipmentName}`, `items.${i}.inspectorName`);
+  }
+  for (const [i, extra] of (report.extras || []).entries()) {
+    add('extra', extra, extra._id, `Ngoài sổ · ${[extra.equipmentCode, extra.equipmentName].filter(Boolean).join(' · ')}`, `extras.${i}.inspectorName`);
+  }
+  if (report.productCounts?.length) {
+    const names = new Map(items.map(item => [item.equipmentCode, item.equipmentName]));
+    for (const [i, count] of report.productCounts.entries()) {
+      const firstCode = count.equipmentCodes[0];
+      add('group', count, count.key, `Nhóm ${names.get(firstCode) || firstCode} · ${firstCode}`, `productCounts.${i}.inspectorName`);
+    }
+  }
+  for (const [i, line] of (report.quantityLines || []).entries()) {
+    if (line.confirmed) add('ledger', line, line._id, `Dòng sổ ${line.reference} · ${line.name}`, `quantityLines.${i}.inspectorName`);
+  }
+  return gaps;
+}
+
 export function inventoryBookValues(asset) {
   return {
     equipmentId: asset._id,

@@ -4,6 +4,7 @@ import { archivedRecordView, custodyReadScope } from './inventoryCustody.js';
 import User from '../models/User.js';
 import { quantityLineViews } from './inventoryQuantities.js';
 import { inventoryProductGroups } from './inventoryProductGroups.js';
+import { missingInventoryInspectors } from './inventoryResults.js';
 
 const counterRoles = ['USER', 'MANAGER'];
 export const inventoryCandidateFilter = {
@@ -50,6 +51,9 @@ export function inventoryReportView(report, user) {
   );
   return {
     ...archivedRecordView(record, user, 'Hoàn tất', 5),
+    ...(record.status === 'Đang kiểm kê' && {
+      missingInspectors: missingInventoryInspectors(report).map(({ kind, key, label }) => ({ kind, key, label })),
+    }),
     quantityLines: quantityLineViews(report),
     productGroups: inventoryProductGroups(report).map(group => {
       if (!group.count) return group;
@@ -61,16 +65,19 @@ export function inventoryReportView(report, user) {
   };
 }
 
-export function inventoryAttribution(user, submittedName, previousName) {
-  let inspectorName = submittedName ?? previousName;
+export function inventoryAttribution(user, submittedName) {
+  let inspectorName = submittedName;
   if (!isHcth(user)) {
     inspectorName = user.fullName.trim();
     if (submittedName !== undefined && submittedName !== inspectorName) {
       throw Object.assign(new Error('Người kiểm kê phải khớp với họ tên của tài khoản được phân công.'), { statusCode: 403 });
     }
   }
+  if (!inspectorName?.trim()) {
+    throw Object.assign(new Error('Cần nhập họ tên người trực tiếp kiểm kê.'), { statusCode: 400 });
+  }
   return {
-    ...(inspectorName && { inspectorName }),
+    inspectorName,
     checkedBy: user.username, checkedById: user.id, checkedByName: user.fullName, checkedAt: new Date(),
   };
 }

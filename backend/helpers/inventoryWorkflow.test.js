@@ -120,7 +120,7 @@ test('missing requires a field note and cannot submit catalog edits', () => {
   assert.equal(updateInventoryItemResultSchema.safeParse({ ...body, expectedRevision: null }).success, false);
 });
 
-test('optional inspector names are trimmed, bounded and validated for all types of observations', () => {
+test('observations accept server-derived names for assigned counters and validate explicitly submitted names', () => {
   for (const [schema, fields] of [
     [updateInventoryItemResultSchema, { presence: 'found', actualStatus: 'Tốt', condition: 90, recommendation: 'Không' }],
     [updateInventoryItemResultSchema, { presence: 'missing', note: 'Đã đối chiếu' }],

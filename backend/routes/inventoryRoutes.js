@@ -10,8 +10,8 @@ import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
-import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
-import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter } from '../helpers/inventoryResults.js';
+import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryInspectorCorrectionSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
+import { hasVerifiedObservation, inventoryBookValues, inventoryReconciliationNote, inventoryRevisionFilter, missingInventoryInspectors } from '../helpers/inventoryResults.js';
 import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
 import { inventoryAttribution, inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { FLAT_DEPARTMENTS } from '../helpers/departments.js';
@@ -258,7 +258,7 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
       }
       const observation = {
         presence: req.body.presence,
-        ...inventoryAttribution(req.user, req.body.inspectorName, item.inspectorName),
+        ...inventoryAttribution(req.user, req.body.inspectorName),
         note: req.body.note || '',
       };
       // Open reports created before version 2 have no reliable checked flag
@@ -342,7 +342,7 @@ async function recordInventoryExtra(req, res, next) {
       else {
         const entry = {
           equipmentName, equipmentCode, note,
-          ...inventoryAttribution(req.user, req.body.inspectorName, existing?.inspectorName),
+          ...inventoryAttribution(req.user, req.body.inspectorName),
         };
         update = existing
           ? { $set: { 'extras.$[extra]': { ...entry, _id: existing._id } } }
@@ -375,6 +375,30 @@ async function recordInventoryExtra(req, res, next) {
 router.post('/audits/:id/extras', authMiddleware, validateBody(inventoryExtraSchema), recordInventoryExtra);
 router.patch('/audits/:id/extras/:extraId', authMiddleware, validateBody(inventoryExtraSchema), recordInventoryExtra);
 router.post('/audits/:id/extras/:extraId/remove', authMiddleware, validateBody(inventoryRevisionSchema), recordInventoryExtra);
+
+router.patch('/audits/:id/inspector', authMiddleware, requireHcth, validateBody(inventoryInspectorCorrectionSchema), async (req, res, next) => {
+  try {
+    const { expectedRevision, kind, key, inspectorName } = req.body;
+    const updated = await withTransactionalAudit(async ({ session, audit }) => {
+      await lockInventoryActor(req.user, session);
+      const filter = { _id: req.params.id, status: 'Đang kiểm kê', completionToken: { $exists: false }, ...inventoryRevisionFilter(expectedRevision) };
+      const report = await InventoryAudit.findOne(filter).session(session).lean();
+      if (!report) throw workflowError(409, 'Biên bản đã chốt hoặc vừa thay đổi. Vui lòng tải lại.');
+      const target = missingInventoryInspectors(report).find(row => row.kind === kind && row.key === key);
+      if (!target) throw workflowError(409, 'Dòng đã chọn không có kết quả cần bổ sung tên người kiểm kê.');
+      const saved = await InventoryAudit.findOneAndUpdate(filter, {
+        $set: { [target.path]: inspectorName }, $inc: { revision: 1 },
+      }, { session, runValidators: true, returnDocument: 'after' }).lean();
+      if (!saved) throw workflowError(409, 'Biên bản vừa thay đổi. Vui lòng tải lại.');
+      await audit({
+        action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(saved._id), user: req.user.username,
+        details: `Bổ sung người trực tiếp kiểm kê: ${inspectorName}. ${target.label} (${key}).`,
+      });
+      return saved;
+    });
+    res.json(inventoryReportView(updated, req.user));
+  } catch (error) { next(error); }
+});
 
 router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInventoryAuditSchema), async (req, res, next) => {
   try {
@@ -412,6 +436,10 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
       }
       if (audit.quantityLines?.length && quantityLineViews(snapshot).some(line => !line.confirmed)) {
         throw workflowError(409, 'Cần xác nhận số lượng thực kiểm của từng dòng đối chiếu trước khi chốt biên bản.');
+      }
+      const gaps = missingInventoryInspectors(snapshot);
+      if (gaps.length) {
+        throw workflowError(409, `Cần bổ sung họ tên người trực tiếp kiểm kê cho ${gaps.length} dòng trước khi chốt biên bản. Dòng đầu tiên: ${gaps[0].label}.`);
       }
       const equipmentCodes = audit.items.map((item) => item.equipmentCode);
       if (new Set(equipmentCodes).size !== equipmentCodes.length) {

@@ -143,7 +143,8 @@ test('accounting and physical inventory quantities are reconciled within a singl
     const path = '/' + report._id;
     const lines = path + '/quantity-lines';
     const write = (method, endpoint, data, status) => request(office, method, endpoint, { expectedRevision: report.revision, ...data }, status);
-    report = await write('POST', path + '/extras', { equipmentName: 'Máy in ngoài sổ', note: 'Kiểm tại kho' }, 201);
+    const inspectorName = 'Người kiểm tại kho';
+    report = await write('POST', path + '/extras', { equipmentName: 'Máy in ngoài sổ', note: 'Kiểm tại kho', inspectorName }, 201);
     const extraId = report.extras[0]._id;
     const coded = { ...bulk, mode: 'coded', equipmentCodes: ['T-01', 'T-02'], extraIds: [extraId] };
     await write('POST', lines, { ...bulk, equipmentCodes: ['T-01'] }, 400);
@@ -157,12 +158,12 @@ test('accounting and physical inventory quantities are reconciled within a singl
     await write('POST', lines, { ...coded, reference: 'TRÙNG MÃ', extraIds: [] }, 409);
     await write('POST', lines, { ...coded, reference: 'TRÙNG NGOÀI SỔ', equipmentCodes: [] }, 409);
     report = await write('PATCH', path + '/items/T-01', {
-      presence: 'found', actualStatus: 'Tốt', condition: 85, recommendation: 'Không',
+      presence: 'found', actualStatus: 'Tốt', condition: 85, recommendation: 'Không', inspectorName,
     }, 200);
-    report = await write('PATCH', path + '/items/T-02', { presence: 'missing', note: 'Đã đối chiếu tại kho' }, 200);
+    report = await write('PATCH', path + '/items/T-02', { presence: 'missing', note: 'Đã đối chiếu tại kho', inspectorName }, 200);
     report = await write('PUT', linePath + '/count', confirm, 200);
     assert.deepEqual(comparison(byRef(report, bulk.reference)), [2, 0, 2]);
-    report = await write('PATCH', path + '/items/T-01', { presence: 'missing', note: 'Đối chiếu lại' }, 200);
+    report = await write('PATCH', path + '/items/T-01', { presence: 'missing', note: 'Đối chiếu lại', inspectorName }, 200);
     const reopened = byRef(report, bulk.reference);
     assert.equal(reopened.confirmed, false);
     assert.deepEqual(comparison(reopened), [1, null, null]);

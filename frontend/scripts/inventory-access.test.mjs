@@ -85,6 +85,15 @@ test('inventory navigation, recording, assignment and closing follow distinct pe
   assert.match(countedChairPage, /Ít hơn danh mục 59/);
   assert.match(countedChairPage, /Người kiểm kê: Phạm Hà/);
   assert.doesNotMatch(countedChairPage, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
+  const missingName = { ...countedChairs, missingInspectors: [{ kind: 'item', key: 'GHE-1', label: 'Mã GHE-1' }] };
+  const blockedClose = render('HCTH', missingName);
+  assert.match(blockedClose, /Còn 0 dòng cần kiểm/);
+  assert.match(blockedClose, /Cần bổ sung họ tên người trực tiếp kiểm kê cho 1 kết quả trước khi chốt/);
+  assert.match(blockedClose, />Mã GHE-1</);
+  assert.match(blockedClose, />Bổ sung họ tên</);
+  assert.match(blockedClose, /<button[^>]*disabled=""[^>]*>Chốt biên bản/);
+  assert.doesNotMatch(render('USER', { ...missingName, canRecord: true }), />Bổ sung họ tên</);
+  assert.doesNotMatch(render('HCTH', { ...missingName, status: 'Hoàn tất' }), />Bổ sung họ tên</);
   assert.doesNotMatch(render('HCTH', { ...countedChairs, status: 'Hoàn tất' }), /Ghi số lượng cho Ghế/);
   const partialChairs = render('HCTH', { ...chairAudit, productGroups: [{ ...chairGroup, individualFound: 1 }] });
   assert.match(partialChairs, /Thực kiểm: <b>Đang kiểm từng mã<\/b>/);

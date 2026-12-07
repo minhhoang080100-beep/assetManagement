@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { AuthUser, InventoryAudit, InventoryItem, InventoryPresence, InventoryProductGroup } from '../lib/types';
-import { inventoryRecorder } from '../lib/inventoryReport';
+import { inventoryItemResult, inventoryRecorder } from '../lib/inventoryReport';
 import { countButton, countInput, InspectorField, InventoryObservationForm, saveButton } from './InventoryCountForms';
 
 export type PhysicalEditor =
@@ -28,25 +28,27 @@ const pageSize = 25;
 
 function IndividualItem({ item, groupCounted, controls }: { item: InventoryItem; groupCounted?: boolean; controls: ListProps }) {
   const { audit, editable, legacyClosed, editor, user, inspectors, disabled, blocked, onEdit, onSave } = controls;
-  const presence = item.presence ?? 'unchecked';
+  const result = inventoryItemResult(item, legacyClosed, Boolean(groupCounted));
   return <div className="space-y-1 p-3">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 break-words">
         <p className="font-medium">{item.equipmentCode} · {item.equipmentName}</p>
         {item.specs && <p className="text-sm">{item.specs}</p>}
         {item.department !== audit.department && <p className="text-sm">{item.department}</p>}
-        <p className="text-sm">{legacyClosed && !item.presence ? 'Kết quả lưu trước đây'
-          : groupCounted && presence === 'unchecked' ? 'Đã đếm theo nhóm · chưa xác định riêng mã này' : presenceLabel[presence]}</p>
+        <p className="text-sm">{result === 'group' ? 'Đã đếm theo nhóm · chưa xác định riêng mã này'
+          : result === 'historical' ? 'Kết quả lưu trước đây' : presenceLabel[result]}</p>
       </div>
       {editable && !blocked && !groupCounted && <button type="button" className={countButton}
         onClick={() => onEdit({ kind: 'item', item })} aria-label={'Ghi kết quả cho ' + item.equipmentCode}>Ghi kết quả</button>}
     </div>
     {(item.bookStatus || item.bookCondition != null) && <p className="text-sm text-muted-foreground">Theo sổ: {[item.bookStatus, item.bookCondition != null ? item.bookCondition + '%' : ''].filter(Boolean).join(' · ')}</p>}
-    {(presence === 'found' || (legacyClosed && !item.presence)) && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
-    {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
-    {(presence !== 'unchecked' || legacyClosed) && <p className="break-words text-sm">Người kiểm kê: {item.inspectorName || 'Chưa ghi nhận họ tên'}</p>}
-    {(item.checkedBy || item.checkedByName || item.checkedAt) && <p className="break-words text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(item), item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
-    {item.reconciliationNote && <p className="text-sm text-amber-800">Cần đối chiếu: {item.reconciliationNote}</p>}
+    {(result === 'found' || result === 'historical') && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
+    {result !== 'group' && <>
+      {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
+      {result !== 'unchecked' && <p className="break-words text-sm">Người kiểm kê: {item.inspectorName || 'Chưa ghi nhận họ tên'}</p>}
+      {(item.checkedBy || item.checkedByName || item.checkedAt) && <p className="break-words text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(item), item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
+      {item.reconciliationNote && <p className="text-sm text-amber-800">Cần đối chiếu: {item.reconciliationNote}</p>}
+    </>}
     {editable && !groupCounted && editor?.kind === 'item' && editor.item.equipmentCode === item.equipmentCode && <InventoryObservationForm
       item={editor.item} user={user} inspectorNames={inspectors} disabled={disabled} onCancel={() => onEdit(null)}
       onSave={result => onSave({ method: 'patch', suffix: '/items/' + encodeURIComponent(item.equipmentCode),

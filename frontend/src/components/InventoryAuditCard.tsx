@@ -3,14 +3,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { getErrorMessage } from '../lib/errors';
-import { inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
+import { hasLegacyInventoryResults, inventoryInspectorNames, inventoryRecorder } from '../lib/inventoryReport';
 import { isHcthRole } from '../lib/access';
 import type { AuthUser, InventoryAudit, InventoryExtra } from '../lib/types';
 import InventoryReportActions from './InventoryReportActions';
 import InventoryCustodyPanel from './InventoryCustodyPanel';
 import InventoryCounterForm from './InventoryCounterForm';
 import InventoryQuantitySection, { type QuantityEditor } from './InventoryQuantitySection';
-import { countButton, saveButton, InventoryExtraForm } from './InventoryCountForms';
+import { countButton, countInput, saveButton, InspectorField, InventoryExtraForm } from './InventoryCountForms';
 import InventoryProductList, { type PhysicalEditor } from './InventoryProductList';
 
 type Editor = { revision: number } & (
@@ -18,6 +18,7 @@ type Editor = { revision: number } & (
   | { kind: 'extra'; entry?: InventoryExtra }
   | { kind: 'remove'; entry: InventoryExtra }
   | { kind: 'counters' }
+  | { kind: 'inspector' }
   | { kind: 'close' }
   | QuantityEditor
 );
@@ -36,7 +37,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const editable = audit.status === 'Đang kiểm kê' && (isHcth || (audit.canRecord === true && user.isNamedAccount === true));
   const quantityScope = Boolean(audit.department && (audit.creationScope === 'department' || audit.creationScope === 'selection')
     && audit.items.every(item => item.department === audit.department));
-  const managementEditor = draftEditor?.kind === 'counters' || draftEditor?.kind === 'close'
+  const managementEditor = draftEditor?.kind === 'counters' || draftEditor?.kind === 'close' || draftEditor?.kind === 'inspector'
     || (draftEditor?.kind === 'quantity' && draftEditor.action !== 'count');
   const editor = (managementEditor ? canManage : editable) && (draftEditor?.kind !== 'quantity' || quantityScope) ? draftEditor : null;
   const assigned = audit.counters ?? [];
@@ -52,9 +53,9 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const quantities = audit.quantityLines ?? [];
   const awaitingCounts = quantities.filter(line => !line.confirmed).length;
   const empty = audit.items.length + extras.length + quantities.length === 0;
-  const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || empty;
-  const legacyClosed = audit.inventoryVersion !== 2 && audit.status === 'Hoàn tất'
-    && audit.items.some(item => !item.presence);
+  const missingInspectors = audit.missingInspectors ?? [];
+  const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || missingInspectors.length > 0 || empty;
+  const legacyClosed = hasLegacyInventoryResults(audit);
   const revision = audit.revision ?? 0;
   const mutation = useMutation({
     mutationFn: (request: Request) => api[request.method]<InventoryAudit>(
@@ -170,6 +171,33 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
       </section>
       {canManage && empty && <p className="text-sm text-muted-foreground">Thêm dòng sổ hoặc tài sản thực kiểm để có thể chốt biên bản.</p>}
       {canManage && awaitingCounts > 0 && <p className="text-sm text-amber-900">Cần xác nhận thực kiểm {awaitingCounts} dòng sổ trước khi chốt.</p>}
+      {canManage && missingInspectors.length > 0 && <section aria-label="Bổ sung người kiểm kê" className="space-y-2 rounded-md border border-amber-300 p-3">
+        <p className="text-sm font-medium">Cần bổ sung họ tên người trực tiếp kiểm kê cho {missingInspectors.length} kết quả trước khi chốt.</p>
+        {editor?.kind === 'inspector' ? <form className="space-y-3" onSubmit={event => {
+          event.preventDefault();
+          if (busy || outdated) return;
+          const data = new FormData(event.currentTarget);
+          const target = missingInspectors.find(entry => entry.kind + ':' + entry.key === data.get('target'));
+          const inspectorName = String(data.get('inspectorName') ?? '').trim();
+          if (!target || !inspectorName) return;
+          mutation.mutate({ method: 'patch', suffix: '/inspector',
+            body: { kind: target.kind, key: target.key, inspectorName, expectedRevision: editor.revision },
+            message: 'Đã bổ sung họ tên người kiểm kê' });
+        }}>
+          <fieldset disabled={busy || outdated} className="grid gap-2">
+            <label className="block text-sm">Kết quả cần bổ sung
+              <select name="target" className={countInput}>{missingInspectors.map(entry =>
+                <option key={entry.kind + ':' + entry.key} value={entry.kind + ':' + entry.key}>{entry.label}</option>)}</select>
+            </label>
+            <InspectorField user={user} inspectorNames={inspectors} />
+          </fieldset>
+          <button type="submit" disabled={busy || outdated} className={saveButton}>Lưu họ tên</button>{' '}
+          <button type="button" disabled={busy} className={countButton} onClick={() => edit(null)}>Hủy</button>
+        </form> : <>
+          <p className="break-words text-sm">{missingInspectors.slice(0, 3).map(entry => entry.label).join(' · ')}{missingInspectors.length > 3 && '…'}</p>
+          {!editor && <button type="button" className={countButton} onClick={() => edit({ kind: 'inspector', revision })}>Bổ sung họ tên</button>}
+        </>}
+      </section>}
       {canManage && !editor && <button className={saveButton} disabled={closeDisabled} onClick={() => edit({ kind: 'close', revision })}>
         Chốt biên bản
       </button>}

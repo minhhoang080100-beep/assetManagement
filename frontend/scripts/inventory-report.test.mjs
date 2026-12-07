@@ -97,3 +97,55 @@ test('product reports show one quantity per product and keep any observed serial
   assert.match(withCount(0).exception, /Thiếu 3/);
   assert.match(withCount(4).exception, /Thừa 1/);
 });
+
+test('closing an older audit by quantity preserves only individually documented results per asset code', async t => {
+  const vite = await createServer({ configFile: false, envDir: false, optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { inventoryReport, inventoryWorkbook, hasLegacyInventoryResults } = await vite.ssrLoadModule('/src/lib/inventoryReport.ts');
+  const department = 'Kho';
+  const chair = { equipmentName: 'Ghế', department, bookStatus: 'Kém phẩm chất', bookCondition: 70,
+    actualStatus: 'Tốt', condition: 100, recommendation: 'Không' };
+  const items = [
+    { ...chair, equipmentCode: 'G1', note: 'Ghi chú cũ', checkedBy: 'cu', checkedAt: '2024-12-15', inspectorName: 'Tên cũ' },
+    { ...chair, equipmentCode: 'G2', presence: 'unchecked' },
+    { ...chair, equipmentCode: 'G3', presence: 'found', condition: 55, inspectorName: 'Người kiểm theo mã', checkedBy: 'hcth', checkedAt: '2026-12-07' },
+    { ...chair, equipmentCode: 'G4', presence: 'missing', note: 'Đã đối chiếu nhãn', inspectorName: 'Người kiểm theo mã', checkedBy: 'hcth', checkedAt: '2026-12-07' },
+  ];
+  const group = { key: 'chairs', name: chair.equipmentName, department, equipmentCodes: items.map(item => item.equipmentCode),
+    individualFound: 1, individualMissing: 1, count: { actualQuantity: 2, inspectorName: 'Người đếm nhóm', checkedBy: 'hcth', checkedAt: '2026-12-07' } };
+  const audit = { _id: 'cu', title: 'Kiểm kê', department, period: '2026', status: 'Hoàn tất', items, productGroups: [group] };
+  assert.equal(hasLegacyInventoryResults(audit), false);
+  const counted = inventoryReport(audit);
+  assert.equal(counted.rows[0].verifiedQuantity, 2);
+  assert.match(counted.summary, /Đã đếm theo nhóm: 1 nhóm \(2 mã chưa kiểm riêng\) · Chưa kiểm: 0/);
+  assert.deepEqual(counted.observedGroupedItems.map(row => row.code), ['G3', 'G4']);
+  assert.deepEqual(counted.inspectors, ['Người kiểm theo mã', 'Người đếm nhóm']);
+  const zero = { ...audit, items: items.slice(0, 2),
+    productGroups: [{ ...group, equipmentCodes: ['G1', 'G2'], individualFound: 0, individualMissing: 0, count: { ...group.count, actualQuantity: 0 } }] };
+  assert.equal(hasLegacyInventoryResults(zero), false);
+  assert.equal(inventoryReport(zero).rows[0].verifiedQuantity, 0);
+  assert.deepEqual(inventoryReport(zero).observedGroupedItems, []);
+
+  const prior = ['B1', 'B2'].map(equipmentCode => ({
+    ...chair, equipmentCode, equipmentName: 'Bàn', condition: 65, note: 'Sổ kiểm kê cũ', checkedBy: 'canbo',
+  }));
+  const mixed = { ...audit, items: [...items, ...prior], productGroups: [...audit.productGroups,
+    { key: 'tables', name: 'Bàn', department, equipmentCodes: ['B1', 'B2'], individualFound: 0, individualMissing: 0 }] };
+  assert.equal(hasLegacyInventoryResults(mixed), true);
+  const report = inventoryReport(mixed);
+  assert.deepEqual(report.observedGroupedItems.map(row => row.code), ['G3', 'G4', 'B1', 'B2']);
+  const copy = new ExcelJS.Workbook();
+  await copy.xlsx.load(await (await inventoryWorkbook(mixed)).xlsx.writeBuffer());
+  const summary = copy.getWorksheet('Kết quả');
+  assert.deepEqual(['D2', 'O2', 'P2'].map(cell => summary.getCell(cell).value), ['Đã đếm theo nhóm', 4, 2]);
+  const details = copy.getWorksheet('Chi tiết theo mã');
+  for (const i of [2, 3]) {
+    assert.deepEqual(['D', 'E', 'F', 'G', 'H', 'I', 'J', 'L', 'M', 'N'].map(col => details.getCell(col + i).value),
+      ['Đã đếm theo nhóm', 'Kém phẩm chất', 70, '', null, '', '', '', '', '']);
+  }
+  assert.deepEqual(['D4', 'H4', 'N4', 'D5', 'H5', 'J5'].map(cell => details.getCell(cell).value),
+    ['Đã thấy', 55, 'Người kiểm theo mã', 'Không tìm thấy', null, 'Đã đối chiếu nhãn']);
+  assert.deepEqual(['D6', 'H6', 'J6', 'L6'].map(cell => details.getCell(cell).value),
+    ['Kết quả lưu trước đây', 65, 'Sổ kiểm kê cũ', 'canbo']);
+});

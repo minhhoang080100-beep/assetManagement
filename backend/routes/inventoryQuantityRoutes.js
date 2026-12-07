@@ -77,7 +77,6 @@ function countLedgerLine(report, req) {
     throw quantityError(400, line.mode === 'bulk' ? 'Cần nhập số lượng đếm theo lô, có thể bằng 0.' : 'Dòng theo mã tự tính số thực kiểm từ các tài sản liên kết.');
   }
   const attribution = inventoryAttribution(req.user, inspectorName);
-  if (!attribution.inspectorName) throw quantityError(400, 'Cần nhập họ tên người trực tiếp kiểm kê.');
   const evidence = quantityEvidence(report);
   const before = describeCount(line, evidence);
   if (line.mode === 'bulk') line.countedQuantity = countedQuantity;

@@ -1,4 +1,4 @@
-import type { InventoryAudit, InventoryProductGroup } from './types';
+import type { InventoryAudit, InventoryItem, InventoryProductGroup } from './types';
 import { formatStoredDate } from './storedDate';
 import { inventoryQuantityCoverage, inventoryQuantityLinks, inventoryQuantityTotals, quantityLineStatus } from './inventoryQuantityReport';
 
@@ -7,9 +7,25 @@ export function inventoryRecorder(row: { checkedBy?: string; checkedByName?: str
   return row.checkedBy || row.checkedByName || '';
 }
 
-export function inventoryInspectorNames(audit: InventoryAudit): string[] {
+function productGroupsByCode(audit: InventoryAudit) {
+  return new Map((audit.productGroups ?? []).flatMap(group => group.equipmentCodes.map(code => [code, group] as const)));
+}
+
+export function inventoryItemResult(item: InventoryItem, legacyClosed: boolean, groupCounted: boolean) {
+  if (item.presence === 'found' || item.presence === 'missing') return item.presence;
+  if (groupCounted) return 'group';
+  return legacyClosed ? 'historical' : 'unchecked';
+}
+
+export function hasLegacyInventoryResults(audit: InventoryAudit, byCode = productGroupsByCode(audit)) {
+  return audit.status === 'Hoàn tất' && audit.inventoryVersion !== 2 && audit.items.some(item =>
+    inventoryItemResult(item, true, Boolean(byCode.get(item.equipmentCode)?.count)) === 'historical');
+}
+
+export function inventoryInspectorNames(audit: InventoryAudit, byCode = productGroupsByCode(audit)): string[] {
   const names = new Set<string>();
-  for (const row of [...audit.items, ...(audit.extras ?? []), ...(audit.quantityLines ?? [])]) {
+  const items = audit.items.filter(item => inventoryItemResult(item, false, Boolean(byCode.get(item.equipmentCode)?.count)) !== 'group');
+  for (const row of [...items, ...(audit.extras ?? []), ...(audit.quantityLines ?? [])]) {
     const name = row.inspectorName?.trim().normalize('NFC');
     if (name) names.add(name);
   }
@@ -53,29 +69,30 @@ function productReportRow(group: InventoryProductGroup, members: PhysicalRow[], 
 
 export function inventoryReport(audit: InventoryAudit) {
   const closed = audit.status === 'Hoàn tất';
-  const legacy = closed && audit.inventoryVersion !== 2
-    && audit.items.some(item => !item.presence || item.presence === 'unchecked');
   const kind = closed ? 'Biên bản kết quả kiểm kê' : 'Phiếu kiểm kê đang thực hiện';
   const links = inventoryQuantityLinks(audit);
   const groups = audit.productGroups ?? [];
-  const byCode = new Map(groups.flatMap(group => group.equipmentCodes.map(code => [code, group] as const)));
+  const byCode = productGroupsByCode(audit);
+  const legacy = hasLegacyInventoryResults(audit, byCode);
   const itemRows: PhysicalRow[] = audit.items.map(item => {
-    const historical = legacy && (!item.presence || item.presence === 'unchecked');
-    const found = item.presence === 'found';
-    const missing = item.presence === 'missing';
+    const result = inventoryItemResult(item, legacy, Boolean(byCode.get(item.equipmentCode)?.count));
+    const historical = result === 'historical';
+    const found = result === 'found';
+    const missing = result === 'missing';
+    const groupOnly = result === 'group';
     return {
       code: item.equipmentCode, name: item.equipmentName, department: item.department, specs: item.specs,
       result: historical ? 'Kết quả lưu trước đây' : found ? 'Đã thấy' : missing ? 'Không tìm thấy'
-        : byCode.get(item.equipmentCode)?.count ? 'Đã đếm theo nhóm' : 'Chưa kiểm',
+        : groupOnly ? 'Đã đếm theo nhóm' : 'Chưa kiểm',
       catalogQuantity: 1, verifiedQuantity: found ? 1 : missing ? 0 : null,
       book: item.bookStatus ?? '', bookCondition: item.bookCondition ?? null,
       actual: found || historical ? item.actualStatus ?? '' : '',
       condition: found || historical ? item.condition ?? null : null,
       recommendation: found || historical ? item.recommendation ?? '' : '',
-      note: item.note ?? '', exception: item.reconciliationNote ?? '',
-      inspector: item.inspectorName ?? '',
+      note: groupOnly ? '' : item.note ?? '', exception: groupOnly ? '' : item.reconciliationNote ?? '',
+      inspector: groupOnly ? '' : item.inspectorName ?? '',
       ledger: links.items.get(item.equipmentCode) ?? '',
-      by: inventoryRecorder(item), date: formatStoredDate(item.checkedAt, ''),
+      by: groupOnly ? '' : inventoryRecorder(item), date: groupOnly ? '' : formatStoredDate(item.checkedAt, ''),
     };
   });
   const detailsByCode = new Map(itemRows.map(row => [row.code, row]));
@@ -103,14 +120,15 @@ export function inventoryReport(audit: InventoryAudit) {
   const countedGroups = groups.filter(group => group.count);
   const covered = audit.items.filter(item => byCode.get(item.equipmentCode)?.count
     && item.presence !== 'found' && item.presence !== 'missing').length;
+  const groupSummary = countedGroups.length ? ` · Đã đếm theo nhóm: ${countedGroups.length} nhóm (${covered} mã chưa kiểm riêng)` : '';
   const summary = legacy
-    ? `Hồ sơ cũ · ${audit.items.length} mã tài sản trong danh mục`
+    ? `Hồ sơ cũ · ${audit.items.length} mã tài sản trong danh mục` + groupSummary
     : `Mã tài sản trong danh mục: ${audit.items.length} · Đã thấy: ${found} · Không tìm thấy: ${missing}`
-      + (countedGroups.length ? ` · Đã đếm theo nhóm: ${countedGroups.length} nhóm (${covered} mã chưa kiểm riêng)` : '')
+      + groupSummary
       + ` · Chưa kiểm: ${audit.items.length - found - missing - covered} · Ngoài sổ: ${extras}`;
   const observedGroupedItems = itemRows.filter(row => byCode.has(row.code) &&
     (row.verifiedQuantity != null || row.result === 'Kết quả lưu trước đây'));
-  return { kind, summary, rows, itemRows, observedGroupedItems, grouped: groups.length > 0, closed, inspectors: inventoryInspectorNames(audit) };
+  return { kind, summary, rows, itemRows, observedGroupedItems, grouped: groups.length > 0, closed, inspectors: inventoryInspectorNames(audit, byCode) };
 }
 
 export const inventoryReportFilename = (audit: InventoryAudit) =>

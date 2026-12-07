@@ -154,6 +154,69 @@ test('product counts keep anonymous physical quantities separate from evidence a
     await counted(old, group, hcth, 1, 409, named);
   });
 
+  await t.test('older results require their own inspector before signing and HCTH can fill only the missing names', async () => {
+    let report = await create('2026-ghi-ten');
+    const id = new mongoose.Types.ObjectId(report._id);
+    const path = '/' + report._id;
+    const audits = db.collection('inventoryaudits');
+    report = await write(report, hcth, 'PUT', '/counters', { counters: [{ userId: field.id, identityVersion: 0 }], reason: 'Đếm tại hội trường' }, 200);
+    report = await write(report, field, 'PATCH', '/items/' + codes[0], { ...found, inspectorName: field.fullName }, 200);
+    report = await write(report, hcth, 'PATCH', '/items/' + deskCode, { presence: 'missing', note: 'Đã kiểm tra tại chỗ', ...named }, 200);
+    report = await write(report, hcth, 'POST', '/extras', { equipmentName: 'Tủ', note: 'Sau sân khấu', ...named }, 201);
+    report = await write(report, hcth, 'POST', '/quantity-lines', {
+      reference: 'SỔ 1', name: chair, mode: 'coded', bookQuantity: 5, equipmentCodes: codes,
+    }, 201);
+    const groupKey = groupFor(report, codes[0]).key;
+    report = await counted(report, groupFor(report, codes[0]), hcth, 4, 200, named);
+    report = await write(report, hcth, 'PUT', '/quantity-lines/' + report.quantityLines[0]._id + '/count', { confirmed: true, ...named }, 200);
+    assert.deepEqual(report.missingInspectors, []);
+    const saved = await audits.findOne({ _id: id });
+    const paths = ['items.0.inspectorName', 'items.1.inspectorName', 'extras.0.inspectorName', 'productCounts.0.inspectorName', 'quantityLines.0.inspectorName'];
+    await audits.updateOne({ _id: id }, { $unset: Object.fromEntries(paths.map(p => [p, 1])) });
+    report = await request(hcth, 'GET', path, undefined, 200);
+    assert.deepEqual(report.missingInspectors.map(g => [g.kind, g.key]), [
+      ['item', deskCode], ['item', codes[0]], ['extra', report.extras[0]._id], ['group', groupKey], ['ledger', report.quantityLines[0]._id],
+    ]);
+    const deficits = report.missingInspectors;
+    const correct = (actor, gap, name, status) => write(report, actor, 'PATCH', '/inspector', {
+      kind: gap.kind, key: gap.key, inspectorName: name,
+    }, status);
+    await correct(field, deficits[1], field.fullName, 403);
+    await correct(hcth, deficits[1], ' ', 400);
+    const correctedName = 'Trần Hải An';
+    for (const [i, gap] of deficits.entries()) {
+      const blocked = await close(report, 409);
+      assert.match(blocked.message, /họ tên người trực tiếp kiểm kê/);
+      const previousRevision = report.revision;
+      report = await correct(hcth, gap, correctedName, 200);
+      assert.equal(report.revision, previousRevision + 1);
+      assert.deepEqual(report.missingInspectors, deficits.slice(i + 1));
+      await write(report, hcth, 'PATCH', '/inspector', {
+        expectedRevision: previousRevision, kind: gap.kind, key: gap.key, inspectorName: correctedName,
+      }, 409);
+      await correct(hcth, gap, 'Người khác', 409);
+    }
+    const repaired = await audits.findOne({ _id: id });
+    for (const [fieldName, rows] of [['items', [0, 1]], ['extras', [0]], ['productCounts', [0]], ['quantityLines', [0]]]) {
+      for (const index of rows) {
+        assert.deepEqual(repaired[fieldName][index], { ...saved[fieldName][index], inspectorName: correctedName });
+      }
+    }
+    assert.equal(await db.collection('auditlogs').countDocuments({ entityId: report._id, user: 'office', details: /Bổ sung người trực tiếp kiểm kê: Trần Hải An/ }), deficits.length);
+    assert.equal(report.quantityLines[0].confirmed, true);
+    report = await close(report, 200);
+    assert.equal(report.status, 'Hoàn tất');
+    assert.equal(report.missingInspectors, undefined);
+    // A signed historical report may legitimately predate the inspector field.
+    await audits.updateOne({ _id: id }, { $unset: { 'items.1.inspectorName': 1 } });
+    const frozen = await audits.findOne({ _id: id });
+    await correct(hcth, deficits[1], correctedName, 409);
+    const closed = await request(hcth, 'GET', path, undefined, 200);
+    assert.equal(closed.missingInspectors, undefined);
+    assert.equal(closed.items[1].inspectorName, undefined);
+    assert.deepEqual(await audits.findOne({ _id: id }), frozen);
+  });
+
   await t.test('same names with different specifications stay separate, using the report snapshot after a catalog edit', async () => {
     const name = 'Ghế văn phòng', variants = [['VP-01', 'Có tay vịn'], ['VP-02', 'Có tay vịn'], ['VP-03', 'Không tay vịn'], ['VP-04', 'Không tay vịn']];
     await db.collection('equipment').insertMany(variants.map(([code, specs]) => ({ ...baseline(code, name), specs })));

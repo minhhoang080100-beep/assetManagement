@@ -331,24 +331,26 @@ async function verifyYearEndInventory(hcthToken, userToken) {
   });
   expectStatus(await close(0), 409, 'unfinished count cannot be posted to the ledger');
   assert.equal(await Equipment.countDocuments({ department, 'history.sourceId': `inventory:${audit._id}` }), 0);
-  const found = { presence: 'found', actualStatus: S.poor, condition: 64, recommendation: 'Sửa chữa' };
+  const inspectorName = 'Người kiểm kê E2E';
+  const found = { presence: 'found', actualStatus: S.poor, condition: 64, recommendation: 'Sửa chữa', inspectorName };
   expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, ...found }, userToken), 403,
     'regular account cannot edit the count');
-  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, presence: 'missing' }), 400,
+  expectStatus(await patch(fixtures[0].code, { expectedRevision: 0, presence: 'missing', inspectorName }), 400,
     'missing equipment requires an explanation');
   let revision = audit.revision;
   const [missing, reserved, transferred] = fixtures;
   const checkedAtStart = Date.now();
   for (const row of fixtures) {
-    const value = row === missing ? { presence: 'missing', note: 'Đã kiểm tra tại kho, chưa tìm thấy' } : found;
+    const value = row === missing ? { presence: 'missing', note: 'Đã kiểm tra tại kho, chưa tìm thấy', inspectorName } : found;
     const updated = expectStatus(await patch(row.code, { ...value, expectedRevision: revision }), 200, 'record physical verification');
     const item = updated.items.find((entry) => entry.equipmentCode === row.code);
     assert.equal(item.presence, value.presence);
     assert.equal(item.checkedBy, `${runId}_hcth`);
+    assert.equal(item.inspectorName, inspectorName);
     assert.ok(Number.isFinite(Date.parse(item.checkedAt)));
     assert.equal(updated.revision, ++revision);
   }
-  const extra = { equipmentName: 'Màn hình chưa có trên sổ', equipmentCode: `EXTRA-${runId}`, note: 'Tem tại phòng thực hành' };
+  const extra = { equipmentName: 'Màn hình chưa có trên sổ', equipmentCode: `EXTRA-${runId}`, note: 'Tem tại phòng thực hành', inspectorName };
   expectStatus(await post(`${url}/extras`, { ...extra, expectedRevision: 0 }), 409, 'stale extra row cannot overwrite the count');
   const withExtra = expectStatus(await post(`${url}/extras`, { ...extra, expectedRevision: revision }), 201, 'record an unlisted asset');
   assert.equal(withExtra.extras.length, 1);
@@ -1728,6 +1730,7 @@ async function run() {
       token: hcthToken,
       body: {
         expectedRevision: inventoryAudit.revision ?? 0,
+        inspectorName: 'Người kiểm kê E2E',
         actualStatus: S.poor,
         condition: 32,
         note: 'Đã kiểm tra thực tế, thiết bị xuống cấp',
@@ -1743,6 +1746,7 @@ async function run() {
       token: hcthToken,
       body: {
         expectedRevision: inventoryAudit.revision ?? 0,
+        inspectorName: 'Người kiểm kê E2E',
         actualStatus: S.good,
         condition: 100,
         recommendation: S.no,

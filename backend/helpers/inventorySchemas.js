@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 const nonEmptyString = z.string().trim().min(1);
-const inspectorName = nonEmptyString.max(200).regex(/^[^\r\n]+$/).optional();
+const requiredInspectorName = nonEmptyString.max(200).regex(/^[^\r\n]+$/);
+const inspectorName = requiredInspectorName.optional();
 const optionalNote = z.string().trim().max(3000).optional().or(z.literal(''));
 const expectedRevision = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(z.number().int().min(0));
 
@@ -31,6 +32,10 @@ export const inventoryExtraSchema = z.object({
 });
 
 export const inventoryRevisionSchema = z.object({ expectedRevision });
+export const inventoryInspectorCorrectionSchema = z.object({
+  expectedRevision, kind: z.enum(['item', 'extra', 'group', 'ledger']), key: nonEmptyString.max(200),
+  inspectorName: requiredInspectorName,
+}).strict();
 
 const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const productCountSchema = z.object({ expectedRevision, actualQuantity: quantity, inspectorName, note: optionalNote }).strict();

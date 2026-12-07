@@ -36,7 +36,6 @@ function recordProduct(remove) {
             throw quantityError(400, 'Tổng số lượng thực kiểm không được nhỏ hơn số tài sản đã xác nhận tìm thấy theo mã.');
           }
           const attribution = inventoryAttribution(req.user, req.body.inspectorName);
-          if (!attribution.inspectorName) throw quantityError(400, 'Cần nhập họ tên người trực tiếp kiểm kê.');
           receipt = { key: group.key, equipmentCodes: group.equipmentCodes, actualQuantity: req.body.actualQuantity,
             ...attribution, note: req.body.note ?? '' };
         }

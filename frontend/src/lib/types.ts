@@ -421,6 +421,7 @@ export interface InventoryAudit extends InventoryArchive {
   extras?: InventoryExtra[];
   quantityLines?: InventoryQuantityLine[];
   productGroups?: InventoryProductGroup[];
+  missingInspectors?: { kind: 'item' | 'extra' | 'group' | 'ledger'; key: string; label: string }[];
   inventoryVersion?: number;
   canRecord?: boolean;
   counters?: InventoryCounter[];

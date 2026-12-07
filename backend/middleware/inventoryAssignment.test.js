@@ -91,16 +91,16 @@ test('inventory assignments govern report reads and draft edits without granting
   await read(visitor, 404);
   await read(deputy, 404);
   await count(local, rev, 403);
-  const oldClient = (await count(hcth, rev, 200)).json;
-  assert.equal(oldClient.items[0].inspectorName, undefined);
-  assert.equal(oldClient.items[0].checkedBy, 'hcth');
+  await count(hcth, rev, 400);
+  assert.equal((await read(hcth, 200)).revision, rev);
   const fieldInspector = 'Nguyễn Thị An';
   const delegated = (await request(hcth, 'PATCH', url + '/items/TS-1', {
-    expectedRevision: oldClient.revision, presence: 'missing', note: 'Đang đối chiếu tại kho', inspectorName: ' ' + fieldInspector + ' ',
+    expectedRevision: rev, presence: 'missing', note: 'Đang đối chiếu tại kho', inspectorName: ' ' + fieldInspector + ' ',
   }, 200)).json;
   assert.equal(delegated.items[0].inspectorName, fieldInspector);
   assert.equal(delegated.items[0].checkedById, hcth.id);
-  const correction = (await count(hcth, delegated.revision, 200)).json;
+  await count(hcth, delegated.revision, 400);
+  const correction = (await count(hcth, delegated.revision, 200, fieldInspector)).json;
   assert.equal(correction.items[0].inspectorName, fieldInspector);
   rev = correction.revision;
   await assign(rev, [disabled.id], 409);
@@ -139,6 +139,7 @@ test('inventory assignments govern report reads and draft edits without granting
   assert.equal(Object.hasOwn(line, 'counters'), false);
   assert.equal((await db.collection('equipment').findOne({ code: 'TS-1' })).condition, 100);
   const extra = { equipmentName: 'Tài sản ngoài sổ', note: 'Đã đối chiếu' };
+  await request(hcth, 'POST', url + '/extras', { ...extra, expectedRevision: rev }, 400);
   await request(visitor, 'POST', url + '/extras', { ...extra, inspectorName: fieldInspector, expectedRevision: rev }, 403);
   const withExtra = (await request(visitor, 'POST', url + '/extras', { ...extra, expectedRevision: rev }, 201)).json;
   const extraUrl = url + '/extras/' + withExtra.extras[0]._id;
@@ -150,9 +151,8 @@ test('inventory assignments govern report reads and draft edits without granting
   }, 200)).json;
   assert.equal(editedExtra.extras[0].inspectorName, fieldInspector);
   assert.equal(editedExtra.extras[0].checkedById, hcth.id);
-  const oldClientExtra = (await request(hcth, 'PATCH', extraUrl, { ...extra, expectedRevision: editedExtra.revision }, 200)).json;
-  assert.equal(oldClientExtra.extras[0].inspectorName, fieldInspector);
-  rev = (await request(visitor, 'POST', extraUrl + '/remove', { expectedRevision: oldClientExtra.revision }, 200)).json.revision;
+  await request(hcth, 'PATCH', extraUrl, { ...extra, expectedRevision: editedExtra.revision }, 400);
+  rev = (await request(visitor, 'POST', extraUrl + '/remove', { expectedRevision: editedExtra.revision }, 200)).json.revision;
   assert.ok(await assignmentLogs.findOne({ entityId: report._id, user: 'hcth', details: /Người kiểm kê: Nguyễn Thị An\./ }));
   assert.ok(await assignmentLogs.findOne({ entityId: report._id, user: 'hcth', details: /Người kiểm kê: visitor → Nguyễn Thị An\./ }));
   await request(visitor, 'PUT', url, { status: 'Hoàn tất', expectedRevision: rev }, 403);
