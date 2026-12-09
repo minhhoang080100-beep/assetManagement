@@ -23,7 +23,7 @@ const presenceLabel = { unchecked: 'Chưa kiểm', found: 'Đã thấy', missing
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 const searchText = (text: string) => text.trim().normalize('NFKC').toLocaleLowerCase('vi');
 const tagContains = (item: InventoryItem, term: string) =>
-  searchText(item.equipmentCode).includes(term) || Boolean(item.importedCode && searchText(item.importedCode).includes(term));
+  searchText(item.equipmentCode).includes(term) || [item.legacyCode, item.currentCode, item.importedCode].some(code => code && searchText(code).includes(term));
 const pageSize = 25;
 
 function IndividualItem({ item, displayName, groupCounted, controls }: {

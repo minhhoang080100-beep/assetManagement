@@ -86,7 +86,7 @@ async function collectSnapshot(connection, databaseName, maxTimeMS, disposalRevi
     // MongoDB drivers do not support parallel operations in one transaction.
     // Keep these reads sequential so every collection belongs to one snapshot.
     const equipment = await readDocuments(db, collectionsPresent, AUDIT_COLLECTIONS.equipment, {}, {
-      _id: 1, code: 1, name: 1, department: 1, status: 1, archivedAt: 1,
+      _id: 1, code: 1, legacyCode: 1, importedCode: 1, name: 1, department: 1, status: 1, archivedAt: 1,
       'history.type': 1,
       ...(!disposalReview && { procurementSource: 1, workflowReservation: 1 }),
     }, maxTimeMS, session);

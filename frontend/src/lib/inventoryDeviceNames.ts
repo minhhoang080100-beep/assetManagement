@@ -27,12 +27,12 @@ export function inventoryTagCode(value: string): string {
   } catch { return ''; }
 }
 
-type ItemTag = Pick<InventoryItem, 'equipmentCode' | 'importedCode'>;
+type ItemTag = Pick<InventoryItem, 'equipmentCode' | 'importedCode' | 'legacyCode' | 'currentCode'>;
 
 export const normalizeTag = (code: string) => code.trim().normalize('NFKC').toLocaleLowerCase('vi');
 
 export function matchesInventoryTag(item: ItemTag, tag: string): boolean {
-  return Boolean(tag && (item.equipmentCode === tag || (item.importedCode && normalizeTag(item.importedCode) === normalizeTag(tag))));
+  return Boolean(tag && ([item.equipmentCode, item.legacyCode, item.currentCode].includes(tag) || (item.importedCode && normalizeTag(item.importedCode) === normalizeTag(tag))));
 }
 
 export function exactInventoryCodes(items: ItemTag[], search: string): Set<string> {

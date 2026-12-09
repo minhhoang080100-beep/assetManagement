@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import InventoryAudit from '../models/InventoryAudit.js';
 import { isHcth, requireHcth } from '../helpers/accessControl.js';
-import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportResponse, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { quantityCountReceipt, quantityError, quantityEvidence, quantityProgress, validateLedger } from '../helpers/inventoryQuantities.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
 import { checkGroupedLedgerLinks } from '../helpers/inventoryProductGroups.js';
@@ -119,7 +119,7 @@ function writeQuantity(operation, { count = false, created = false } = {}) {
         await audit({ action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(saved._id), user: req.user.username, details });
         return saved;
       });
-      return res.status(created ? 201 : 200).json(inventoryReportView(updated, req.user));
+      return res.status(created ? 201 : 200).json(await inventoryReportResponse(updated, req.user));
     } catch (error) { return next(error); }
   };
 }

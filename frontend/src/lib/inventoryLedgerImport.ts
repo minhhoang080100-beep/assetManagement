@@ -90,7 +90,7 @@ function historicalLines(sheet: Worksheet, audit: InventoryAudit): InventoryLedg
   const unit = normalize(audit.department ?? '');
   const codesByRow = new Map<number, string[]>();
   for (const item of audit.items) {
-    const source = /^KK24-(\d{4})-\d{3}$/i.exec(item.importedCode || item.equipmentCode);
+    const source = /^KK24-(\d{4})-\d{3}$/i.exec(item.importedCode || item.legacyCode || item.equipmentCode);
     if (source && item.department === audit.department) {
       const row = Number(source[1]);
       const codes = codesByRow.get(row) ?? [];
@@ -132,6 +132,7 @@ export async function readLedgerWorkbook(file: File, audit: InventoryAudit): Pro
   if (!preview.referenceOnly) {
     const refs = new Set((audit.quantityLines ?? []).map(line => referenceKey(line.reference)));
     const available = new Set(audit.items.map(item => item.equipmentCode));
+    const officialCodes = new Map(audit.items.flatMap(item => [item.legacyCode, item.currentCode].flatMap(code => code ? [[code, item.equipmentCode] as const] : [])));
     const sourceCodes = new Map(audit.items.flatMap(item => item.importedCode
       ? [[normalizeTag(item.importedCode), item.equipmentCode] as const] : []));
     const used = new Set((audit.quantityLines ?? []).flatMap(line => line.equipmentCodes));
@@ -142,7 +143,7 @@ export async function readLedgerWorkbook(file: File, audit: InventoryAudit): Pro
       if (refs.has(referenceKey(line.reference))) throw new Error('Trùng tham chiếu dòng sổ “' + line.reference + '”.');
       refs.add(referenceKey(line.reference));
       line.equipmentCodes = line.equipmentCodes.map(tag => {
-        const code = available.has(tag) ? tag : sourceCodes.get(normalizeTag(tag));
+        const code = available.has(tag) ? tag : officialCodes.get(tag) ?? sourceCodes.get(normalizeTag(tag));
         if (!code) throw new Error(line.reference + ': Mã ' + tag + ' không thuộc biên bản này.');
         if (used.has(code)) throw new Error(line.reference + ': Mã ' + tag + ' đã thuộc một dòng sổ.');
         used.add(code);

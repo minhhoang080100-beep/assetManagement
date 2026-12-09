@@ -149,7 +149,7 @@ export default function MaintenancePlanPage() {
       latePlanningReason: plan.latePlanningReason || '',
     });
     setDraftItems(plan.items.map((item) => ({
-      equipmentId: String(item.equipmentId || choices.find((equipmentItem) => equipmentItem.code === item.equipmentCode)?._id || ''),
+      equipmentId: String(item.equipmentId || choices.find((equipmentItem) => [equipmentItem.code, equipmentItem.legacyCode].includes(item.equipmentCode))?._id || ''),
       content: item.content,
       scheduledDate: item.scheduledDate ? new Date(item.scheduledDate).toISOString().slice(0, 10) : '',
       manufacturerRecommendation: item.manufacturerRecommendation || '',

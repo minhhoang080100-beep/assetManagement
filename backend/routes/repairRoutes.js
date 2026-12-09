@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { registerDepartmentConfirmation } from './departmentConfirmation.js';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
+import { officialCodeFilter } from '../helpers/equipmentIdentity.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
 import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
 import DisposalRequest from '../models/DisposalRequest.js';
@@ -202,7 +203,7 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
       if (repair.equipmentId) {
         equipment = await Equipment.findOne({
           _id: repair.equipmentId,
-          code: repair.equipmentCode,
+          ...officialCodeFilter(repair.equipmentCode),
           archivedAt: null,
           status: { $ne: 'Thanh lý' },
         }).session(session);
@@ -210,7 +211,7 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
         // Safe legacy backfill: equipment.code is globally unique and the
         // department must still match the original repair request.
         equipment = await Equipment.findOne({
-          code: repair.equipmentCode,
+          ...officialCodeFilter(repair.equipmentCode),
           department: repair.department,
           archivedAt: null,
           status: { $ne: 'Thanh lý' },

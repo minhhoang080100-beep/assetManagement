@@ -46,7 +46,7 @@ export async function prepareEquipmentImport(items, importId, session) {
   const ids = equipmentImportRowIds(items, importId);
   const sources = items.map(item => item.code?.normalize('NFKC')).filter(Boolean);
   const existing = await Equipment.find({ $or: [
-    { _id: { $in: ids } }, { code: { $in: sources } }, { importedCode: { $in: sources } },
+    { _id: { $in: ids } }, { code: { $in: sources } }, { importedCode: { $in: sources } }, { legacyCode: { $in: sources } },
   ] }).collation({ locale: 'vi', strength: 2 }).select('code importedCode').limit(10).session(session).lean();
   if (existing.length) {
     const codes = existing.map(item => item.importedCode ? `${item.code} (mã nguồn ${item.importedCode})` : item.code);

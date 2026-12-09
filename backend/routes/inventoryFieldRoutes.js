@@ -6,9 +6,10 @@ import AttachmentUpload from '../models/AttachmentUpload.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { isHcth, requireHcth } from '../helpers/accessControl.js';
-import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportResponse, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
 import { equipmentTagFilter, matchesEquipmentTag } from '../helpers/equipmentIdentity.js';
+import { addCurrentInventoryCodes } from '../helpers/inventoryEquipmentCodes.js';
 import { fieldItemSchema, fieldObservationSchema, roomCountRevisionSchema, resolveFieldObservationSchema } from '../helpers/inventorySchemas.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
 import { quantityError, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
@@ -40,13 +41,14 @@ function fieldWrite(operation) {
         const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('+completionToken').session(session).lean();
         if (!report) throw quantityError(isHcth(req.user) ? 404 : 403, 'Không thể ghi nhận trên biên bản này.');
         requireDraft(report, req.body.expectedRevision);
+        await addCurrentInventoryCodes([report], session);
         if (req.body.location && report.fieldLocations?.length && !report.fieldLocations.includes(req.body.location)) {
           throw quantityError(400, 'Vị trí ghi nhận phải nằm trong phạm vi được giao.');
         }
         const recordEvent = (id, details) => audit({ action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(id), user: req.user.username, details });
         return operation(req, report, session, recordEvent);
       });
-      res.json(inventoryReportView(saved, req.user));
+      res.json(await inventoryReportResponse(saved, req.user));
     } catch (error) { next(error); }
   };
 }
@@ -72,10 +74,10 @@ function observedItemUpdate(report, code, fields) {
 
 async function recordItem(req, report, session, log) {
   const { method, location, tag, evidence, note = '' } = req.body;
-  const item = report.items.find(row => matchesEquipmentTag(row.equipmentCode, row.importedCode, req.params.equipmentCode));
+  const item = report.items.find(row => matchesEquipmentTag(row, req.params.equipmentCode));
   if (!item) throw quantityError(409, 'Chọn một thiết bị cần kiểm theo chiếc trong biên bản.');
   const code = item.equipmentCode;
-  if (method === 'tag' && !matchesEquipmentTag(code, item.importedCode, tag)) throw quantityError(400, 'Mã trên tem không trùng với thiết bị đang kiểm.');
+  if (method === 'tag' && !matchesEquipmentTag(item, tag)) throw quantityError(400, 'Mã trên tem không trùng với thiết bị đang kiểm.');
   const fields = { ...receipt(req.user), presence: method === 'missing' ? 'missing' : 'found', observedLocation: location,
     identificationMethod: method, identityEvidence: tag ?? evidence, note };
   const { update, reopened } = observedItemUpdate(report, code, fields);
@@ -89,9 +91,9 @@ async function observe(req, report, session, log) {
   if (photo && !(await AttachmentUpload.exists({ path: photo, uploadedById: req.user.id, contentType: /^image\// }).session(session))) {
     throw quantityError(400, 'Ảnh phải được tải lên từ tài khoản đang ghi nhận.');
   }
-  const taggedItem = tag && report.items.find(item => matchesEquipmentTag(item.equipmentCode, item.importedCode, tag));
+  const taggedItem = tag && report.items.find(item => matchesEquipmentTag(item, tag));
   if (tag && report.fieldObservations?.some(row => row.status === 'pending' && (sameTag(row.tag, tag)
-    || (taggedItem && matchesEquipmentTag(taggedItem.equipmentCode, taggedItem.importedCode, row.tag))))) {
+    || (taggedItem && matchesEquipmentTag(taggedItem, row.tag))))) {
     throw quantityError(409, 'Tem này đã có một ghi nhận chờ đối chiếu trong biên bản.');
   }
   const observation = { ...receipt(req.user), _id: new mongoose.Types.ObjectId(), status: 'pending', equipmentName, location, tag, evidence, photo };
@@ -113,6 +115,7 @@ async function resolve(req, report, session, log) {
     const target = sameReport ? report : await InventoryAudit.findById(reportId).select('+completionToken').session(session).lean();
     if (!target || String(target.campaignId ?? '') !== String(report.campaignId ?? '')
       || normalizedInventoryPeriod(target.period) !== normalizedInventoryPeriod(report.period)) throw quantityError(409, 'Biên bản đối chiếu phải cùng kỳ và cùng đợt.');
+    if (!sameReport) await addCurrentInventoryCodes([target], session);
     if (!sameReport && report.campaignId) {
       // Serialize with a concurrent recount replacing a signed report, even when the target
       // item was already found and attaching this observation would only write the source.
@@ -121,11 +124,11 @@ async function resolve(req, report, session, log) {
       }, { $inc: { __v: 1 } }, { session, timestamps: false });
       if (!pinned.matchedCount) throw quantityError(409, 'Chỉ ghép giữa các biên bản đang được dùng trong cùng một kỳ đang mở. Hãy chọn lại phiên bản hiện hành.');
     }
-    const item = target.items.find(row => matchesEquipmentTag(row.equipmentCode, row.importedCode, equipmentCode));
+    const item = target.items.find(row => matchesEquipmentTag(row, equipmentCode));
     if (item?.countPolicy !== 'individual') throw quantityError(409, 'Chọn đúng thiết bị có mã riêng cần xác minh.');
     if ((target.revision ?? 0) !== targetRevision) throw quantityError(409, 'Biên bản của đơn vị quản lý vừa thay đổi.');
     const correction = req.body.tagCorrection;
-    if (entry.tag && !matchesEquipmentTag(item.equipmentCode, item.importedCode, entry.tag)) {
+    if (entry.tag && !matchesEquipmentTag(item, entry.tag)) {
       if (!correction || correction.observedTag !== entry.tag || correction.verifiedCode !== item.equipmentCode) {
         throw quantityError(409, 'Mã tem đã đọc khác mã thiết bị được chọn. HCTH cần xác nhận tem sai và ghi căn cứ nhận diện chiếc thực tế.');
       }
@@ -144,7 +147,7 @@ async function resolve(req, report, session, log) {
       await log(target._id, `Đối chiếu ${entry._id} tại ${entry.location} từ biên bản ${report._id} vào ${equipmentCode}. ${reason}.${change.reopened}`);
     }
   } else if (outcome === 'extra') {
-    if (entry.tag && (report.items.some(i => sameTag(i.equipmentCode, entry.tag) || matchesEquipmentTag(i.equipmentCode, i.importedCode, entry.tag))
+    if (entry.tag && (report.items.some(i => sameTag(i.equipmentCode, entry.tag) || matchesEquipmentTag(i, entry.tag))
       || report.extras?.some(row => sameTag(row.equipmentCode, entry.tag))
       || await Equipment.exists(equipmentTagFilter(entry.tag)).collation({ locale: 'vi', strength: 2 }).session(session))) {
       throw quantityError(409, 'Mã tem đã có trong danh mục hoặc biên bản. Hãy đối chiếu với chiếc đã ghi.');

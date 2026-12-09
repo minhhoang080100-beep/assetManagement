@@ -135,9 +135,9 @@ export default function AssetMovementPage({ user }: { user: AuthUser }) {
   if (query.isError) return <QueryErrorState message={getErrorMessage(query.error)} onRetry={() => { void query.refetch(); }} isRetrying={query.isFetching} />;
   if (!query.data) return <p role="status">Đang tải danh sách giao nhận…</p>;
   const assets = query.data;
-  const selected = assets.find(asset => asset.code === selectedCode);
+  const selected = assets.find(asset => [asset.code, asset.legacyCode].includes(selectedCode));
   const lookup = search.trim().toLocaleLowerCase('vi');
-  const options = assets.filter(asset => [asset.code, asset.importedCode, asset.name, asset.department, asset.holder].some(s => s?.toLocaleLowerCase('vi').includes(lookup))
+  const options = assets.filter(asset => [asset.code, asset.legacyCode, asset.importedCode, asset.name, asset.department, asset.holder].some(s => s?.toLocaleLowerCase('vi').includes(lookup))
     && (filter === 'all' || (filter === 'late' && asset.overdue) || (filter === 'loans' && asset.onLoan)
       || (filter === 'pending' && asset.movements.some(m => m.status === 'pending'))));
   return <div className="space-y-5">

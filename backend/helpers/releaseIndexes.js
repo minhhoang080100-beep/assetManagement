@@ -14,6 +14,11 @@ export const REQUIRED_RELEASE_INDEXES = Object.freeze([
   singleUniqueIndex('counters', 'key'),
   singleUniqueIndex('users', 'username'),
   singleUniqueIndex('equipment', 'code'),
+  Object.freeze({
+    collection: 'equipment',
+    key: Object.freeze({ legacyCode: 1 }),
+    options: Object.freeze({ unique: true, sparse: true, name: 'legacyCode_1' }),
+  }),
   singleUniqueIndex('equipmentdepartments', 'prefix'),
   singleUniqueIndex('repairrequests', 'reqCode'),
   singleUniqueIndex('procurementnotices', 'targetYear'),
@@ -69,7 +74,7 @@ export function releaseIndexJournalAttemptId(journalEntry) {
   return journalEntry?.attemptId || RELEASE_INDEX_LEGACY_ATTEMPT_ID;
 }
 
-const findReleaseIndexJournal = (db) => db.collection('release_migrations').findOne({
+export const findReleaseIndexJournal = (db) => db.collection('release_migrations').findOne({
   $or: [{ _id: RELEASE_INDEX_MIGRATION_ID }, { migrationId: RELEASE_INDEX_MIGRATION_ID }],
 });
 

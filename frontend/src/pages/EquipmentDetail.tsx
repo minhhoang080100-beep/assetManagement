@@ -39,7 +39,7 @@ export default function EquipmentDetail() {
 
   const loading = loadingEq || loadingRep;
   const repairs = equipment ? allRepairs.filter((r) => r.equipmentId
-    ? r.equipmentId === equipment._id : r.equipmentCode === equipment.code) : [];
+    ? r.equipmentId === equipment._id : [equipment.code, equipment.legacyCode].includes(r.equipmentCode)) : [];
   const pendingRepairs = repairs.filter((r) => r.status !== 'Đã hoàn thành');
   const history = [...(equipment?.history || [])].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -96,6 +96,7 @@ export default function EquipmentDetail() {
                    <EquipmentStatusBadge equipment={equipment} />
                 </div>
                 <p className="text-muted-foreground mt-1 font-mono text-sm">Mã: {equipment.code}</p>
+                {equipment.legacyCode && <p className="text-muted-foreground font-mono text-sm">M? c? {equipment.legacyCode}</p>}
                 {equipment.importedCode && <p className="text-muted-foreground font-mono text-sm">Mã nguồn: {equipment.importedCode}</p>}
             </div>
          </div>

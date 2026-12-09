@@ -2,6 +2,7 @@ import { Router } from 'express';
 import MaintenancePlan from '../models/MaintenancePlan.js';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
+import { officialCodeFilter } from '../helpers/equipmentIdentity.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -69,16 +70,16 @@ const maintenanceReservationOwner = (plan, item) => ({
   itemId: item._id,
 });
 
-async function assertNoCompetingMaintenanceWorkflow(plan, item, session) {
+async function assertNoCompetingMaintenanceWorkflow(plan, equipment, session) {
   const repair = await RepairRequest.exists({
     archivedAt: null,
     status: { $in: ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'] },
-    ...equipmentReferenceFilter({ _id: item.equipmentId, code: item.equipmentCode }),
+    ...equipmentReferenceFilter(equipment),
   }).session(session);
   const disposal = repair ? null : await DisposalRequest.exists({
     status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
     ...equipmentReferenceFilter(
-      { _id: item.equipmentId, code: item.equipmentCode },
+      equipment,
       { idFields: ['equipmentId', 'activeEquipmentId'] },
     ),
   }).session(session);
@@ -89,7 +90,7 @@ async function assertNoCompetingMaintenanceWorkflow(plan, item, session) {
     items: {
       $elemMatch: {
         status: { $nin: CLOSED_MAINTENANCE_ITEMS },
-        ...equipmentReferenceFilter({ _id: item.equipmentId, code: item.equipmentCode }),
+        ...equipmentReferenceFilter(equipment),
       },
     },
   }).session(session);
@@ -102,7 +103,6 @@ async function validateMaintenanceItems(plan, session, { claim = false } = {}) {
       throw Object.assign(new Error('Dòng kế hoạch cũ chưa liên kết tài sản; cần điều chỉnh trước khi trình/duyệt.'), { statusCode: 409 });
     }
     if (CLOSED_MAINTENANCE_ITEMS.includes(item.status)) continue;
-    await assertNoCompetingMaintenanceWorkflow(plan, item, session);
     const owner = maintenanceReservationOwner(plan, item);
     const equipment = claim
       ? await reserveEquipment({
@@ -114,7 +114,7 @@ async function validateMaintenanceItems(plan, session, { claim = false } = {}) {
       })
       : await Equipment.findOne({
         _id: item.equipmentId,
-        code: item.equipmentCode,
+        ...officialCodeFilter(item.equipmentCode),
         department: item.department,
         archivedAt: null,
         status: { $ne: 'Thanh lý' },
@@ -126,6 +126,7 @@ async function validateMaintenanceItems(plan, session, { claim = false } = {}) {
         { statusCode: 409 },
       );
     }
+    await assertNoCompetingMaintenanceWorkflow(plan, equipment, session);
   }
 }
 
@@ -535,7 +536,6 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
         requireHcthUpload: true,
       });
 
-      await assertNoCompetingMaintenanceWorkflow(plan, item, session);
       const maintenanceOwner = maintenanceReservationOwner(plan, item);
       const equipment = await reserveEquipment({
         equipmentId: item.equipmentId,
@@ -547,6 +547,7 @@ router.put('/:id/items/:itemId', authMiddleware, requireHcth, validateBody(maint
       if (!equipment || equipment.department !== item.department) {
         throw Object.assign(new Error('Thiết bị liên kết không còn hợp lệ hoặc đã đổi đơn vị.'), { statusCode: 409 });
       }
+      await assertNoCompetingMaintenanceWorkflow(plan, equipment, session);
 
       assertBusinessDayOrder(completedDate, plan.approvedDate ?? plan.createdAt, 'Ngày thực hiện không được trước ngày phê duyệt kế hoạch.');
       assertBusinessDayOrder(completedDate, plan.notification.noticeDate, 'Ngày thực hiện bảo dưỡng phải sau ngày thông báo ít nhất 03 ngày.', 3);

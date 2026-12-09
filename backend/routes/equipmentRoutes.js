@@ -13,7 +13,7 @@ import DisposalRequest from '../models/DisposalRequest.js';
 import { lockBusinessActor } from '../helpers/businessActor.js';
 import { canUserApproveScope } from '../helpers/delegation.js';
 import { allocateDepartmentEquipmentBatch } from '../helpers/equipmentCodes.js';
-import { equipmentTagFilter } from '../helpers/equipmentIdentity.js';
+import { equipmentTagFilter, officialCodeFilter } from '../helpers/equipmentIdentity.js';
 import { findDuplicateEquipmentCodes, prepareEquipmentImport, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
 import { unreservedEquipmentFilter } from '../helpers/equipmentWorkflowReservation.js';
 import { buildAssetProfileUpdate, commonFields, fieldsByType, profileUpdateSchema, rootFields } from '../helpers/assetProfile.js';
@@ -44,14 +44,15 @@ router.get('/:code/components', authMiddleware, async (req, res, next) => {
   try {
     const scope = await equipmentReadScope(req.user);
     const asset = await Equipment.findOne({ $and: [equipmentTagFilter(req.params.code), scope, identifiableEquipment] })
-      .select('code assetProfile.values.parentCode').lean();
+      .select('code legacyCode assetProfile.values.parentCode').lean();
     if (!asset) return res.status(404).json({ message: 'Không tìm thấy thiết bị trong phạm vi được xem.' });
     const parentCode = asset.assetProfile?.values?.parentCode;
-    const relations = [{ 'assetProfile.values.parentCode': asset.code }];
-    if (parentCode) relations.push({ code: parentCode });
+    const relations = [{ 'assetProfile.values.parentCode': { $in: [asset.code, asset.legacyCode].filter(Boolean) } }];
+    if (parentCode) relations.push(officialCodeFilter(parentCode));
     const related = await Equipment.find({ archivedAt: null, $and: [scope, { $or: relations }] })
-      .select('code name department status').sort({ code: 1 }).lean();
-    return res.json({ parent: related.find(row => row.code === parentCode) || null, components: related.filter(row => row.code !== parentCode) });
+      .select('code legacyCode name department status').sort({ code: 1 }).lean();
+    const parent = parentCode && related.find(row => row.code === parentCode || row.legacyCode === parentCode);
+    return res.json({ parent: parent || null, components: related.filter(row => row !== parent) });
   } catch (error) { return next(error); }
 });
 
@@ -61,8 +62,8 @@ async function updateAssemblyParents(asset, body, username, session) {
   if (next === undefined || next === previous) return false;
   const conflict = message => Object.assign(new Error(message), { statusCode: 409 });
   if (next) {
-    if (next === asset.code) throw conflict('Thiết bị không thể làm thành phần của chính nó.');
-    if (await Equipment.exists({ archivedAt: null, 'assetProfile.values.parentCode': asset.code }).session(session)) {
+    if (next === asset.code || next === asset.legacyCode) throw conflict('Thiết bị không thể làm thành phần của chính nó.');
+    if (await Equipment.exists({ archivedAt: null, 'assetProfile.values.parentCode': { $in: [asset.code, asset.legacyCode].filter(Boolean) } }).session(session)) {
       throw conflict('Thiết bị đang có thành phần riêng. Hãy tách thành phần trước khi ghép vào bộ khác.');
     }
   }
@@ -74,11 +75,14 @@ async function updateAssemblyParents(asset, body, username, session) {
       archivedAt: null, status: { $ne: 'Thanh lý' }, 'assetProfile.values.parentCode': null,
       ...unreservedEquipmentFilter(),
     } : {};
-    const changed = await Equipment.updateOne({ code: parentCode, ...parentFilter }, {
+    // Component history is paired by its original number, including detachments
+    // recorded after the child was relabelled.
+    const membershipCode = asset.legacyCode || asset.code;
+    const changed = await Equipment.updateOne({ $and: [officialCodeFilter(parentCode), parentFilter] }, {
       $inc: { 'assetProfile.revision': 1 },
       $push: { 'assetProfile.changes': { recordedAt: new Date(), username, observedOn: body.observedOn,
         source: body.source, assessment: body.assessment,
-        fields: [{ key: 'component', before: attaching ? '' : asset.code, after: attaching ? asset.code : '' }] } },
+        fields: [{ key: 'component', before: attaching ? '' : membershipCode, after: attaching ? membershipCode : '' }] } },
     }, { session, runValidators: true });
     if (!changed.matchedCount && attaching) {
       throw conflict('Mã thiết bị chính chưa phù hợp. Hãy chọn thiết bị đang hoạt động, chưa thuộc bộ khác và đã kết thúc hồ sơ sửa chữa, bảo dưỡng hoặc thanh lý đang mở.');
@@ -91,7 +95,7 @@ router.put('/:code/profile', authMiddleware, requireHcth, validateBody(profileUp
   try {
     const updated = await withTransactionalAudit(async ({ session, audit }) => {
       await lockBusinessActor(req.user, session);
-      const filter = { code: req.params.code, archivedAt: null };
+      const filter = { ...equipmentTagFilter(req.params.code), archivedAt: null };
       const asset = await Equipment.findOne(filter).session(session).lean();
       if (!asset) throw Object.assign(new Error('Không tìm thấy thiết bị.'), { statusCode: 404 });
       if (asset.status === 'Thanh lý') throw Object.assign(new Error('Hồ sơ đã thanh lý.'), { statusCode: 409 });
@@ -226,7 +230,7 @@ router.post('/bulk', authMiddleware, requireHcth, validateBody(equipmentImportRe
 // DELETE /api/equipments/:code
 router.delete('/:code', authMiddleware, requireHcth, async (req, res, next) => {
   try {
-    const current = await Equipment.findOne({ code: req.params.code, archivedAt: null });
+    const current = await Equipment.findOne({ ...equipmentTagFilter(req.params.code), archivedAt: null });
     if (!current) return res.status(404).json({ message: 'Không tìm thấy thiết bị' });
     if (current.status !== 'Thanh lý') {
       return res.status(400).json({ message: 'Chỉ được lưu trữ hồ sơ tài sản sau khi hoàn tất thanh lý.' });
@@ -272,7 +276,7 @@ router.put('/:code', authMiddleware, requireHcth, validateBody(updateEquipmentSc
         message: 'Trạng thái Đang sửa chữa/Thanh lý chỉ được cập nhật qua hồ sơ nghiệp vụ tương ứng.',
       });
     }
-    const current = await Equipment.findOne({ code: req.params.code, archivedAt: null });
+    const current = await Equipment.findOne({ ...equipmentTagFilter(req.params.code), archivedAt: null });
     if (!current) return res.status(404).json({ message: 'Không tìm thấy thiết bị' });
     if (current.status === 'Thanh lý') {
       return res.status(409).json({ message: 'Tài sản đã thanh lý không còn được chỉnh sửa qua danh mục hoạt động.' });

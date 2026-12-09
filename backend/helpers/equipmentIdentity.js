@@ -12,9 +12,15 @@ export function importedEquipmentId(sourceCode) {
 // An exact primary code keeps older labels that differ only in case distinct.
 // Imports have one permanent ID per normalized source code, including after transfers.
 export function equipmentTagFilter(code) {
-  return { $or: [{ code }, { _id: importedEquipmentId(code), importedCode: { $exists: true } }] };
+  return { $or: [{ code }, { legacyCode: code }, { _id: importedEquipmentId(code), importedCode: { $exists: true } }] };
 }
 
-export function matchesEquipmentTag(code, importedCode, tag) {
-  return Boolean(tag && (code === tag || (importedCode && normalizeEquipmentCode(importedCode) === normalizeEquipmentCode(tag))));
+export function officialCodeFilter(value) {
+  if (!value) return { _id: { $in: [] } };
+  return { $or: [{ code: value }, { legacyCode: value }] };
+}
+
+export function matchesEquipmentTag(item, tag) {
+  return Boolean(tag && ([item.code, item.equipmentCode, item.legacyCode, item.currentCode].includes(tag)
+    || (item.importedCode && normalizeEquipmentCode(item.importedCode) === normalizeEquipmentCode(tag))));
 }

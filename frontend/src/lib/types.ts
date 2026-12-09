@@ -77,6 +77,7 @@ export interface Equipment {
   _id?: string;
   id?: string;
   code: string;
+  legacyCode?: string;
   importedCode?: string;
   name: string;
   specs?: string;
@@ -498,6 +499,8 @@ export interface InventoryItem {
   identityEvidence?: string;
   equipmentId?: string;
   equipmentCode: string;
+  currentCode?: string;
+  legacyCode?: string;
   importedCode?: string;
   equipmentName: string;
   specs?: string;

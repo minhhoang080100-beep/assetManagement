@@ -20,8 +20,8 @@ export function inventoryCreationIdentity(department, period, equipmentCodes, re
 // A signed campaign report is tied to its original cutoff, including the accounting baseline.
 // Physical observations must be taken again. Extras are linked only after they are seen again.
 export function campaignRecountSnapshot(previous) {
-  const items = previous.items.map(({ equipmentId, equipmentCode, importedCode, equipmentName, department, specs, serial, countPolicy,
-    bookStatus, bookCondition, bookUpdatedAt }) => ({ equipmentId, equipmentCode, ...(importedCode && { importedCode }), equipmentName, department, specs,
+  const items = previous.items.map(({ equipmentId, equipmentCode, importedCode, legacyCode, equipmentName, department, specs, serial, countPolicy,
+    bookStatus, bookCondition, bookUpdatedAt }) => ({ equipmentId, equipmentCode, ...(importedCode && { importedCode }), ...(legacyCode && { legacyCode }), equipmentName, department, specs,
     serial, countPolicy, bookStatus, bookCondition, bookUpdatedAt, presence: 'unchecked' }));
   const quantityLines = previous.quantityLines?.map(({ _id, reference, name, unit, bookQuantity, mode, equipmentCodes }) =>
     ({ _id, reference, name, unit, bookQuantity, mode, equipmentCodes, extraIds: [], confirmed: false }));

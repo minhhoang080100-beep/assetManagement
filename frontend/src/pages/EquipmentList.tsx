@@ -71,7 +71,7 @@ export default function EquipmentList() {
   // --- Search + Filter + Pagination ---
   const searched = equipments.filter((item) => {
     const identity = item.assetProfile?.values;
-    const matchSearch = [item.name, item.code, item.importedCode, item.department, identity?.localName, identity?.serial,
+    const matchSearch = [item.name, item.code, item.legacyCode, item.importedCode, item.department, identity?.localName, identity?.serial,
       identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
     const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
@@ -316,6 +316,7 @@ export default function EquipmentList() {
                         <tr key={item._id || item.id} className="border-b transition-colors hover:bg-muted/50">
                             <td className="p-4 align-middle font-mono font-medium text-sm">
                               {item.code}
+                              {item.legacyCode && <span className="block text-xs text-muted-foreground">M? c? {item.legacyCode}</span>}
                               {item.importedCode && <span className="block text-xs text-muted-foreground">Mã nguồn {item.importedCode}</span>}
                             </td>
                             <td className="p-4 align-middle">{item.name}</td>

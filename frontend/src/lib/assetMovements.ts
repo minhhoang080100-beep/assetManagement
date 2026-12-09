@@ -8,6 +8,6 @@ export type Movement = {
   receive: boolean; cancel: boolean; batchId?: string; batchPurpose?: 'transfer' | 'merger';
 };
 export type AssetRow = {
-  code: string; importedCode?: string; name: string; department?: string; holder?: string; holderConfirmed?: boolean; onLoan?: boolean;
+  code: string; legacyCode?: string; importedCode?: string; name: string; department?: string; holder?: string; holderConfirmed?: boolean; onLoan?: boolean;
   overdue?: boolean; dueOn?: string; revision: number; available: Kind[]; movements: Movement[];
 };

@@ -114,7 +114,7 @@ export function movementView(user, asset, today = companyDay()) {
   const movements = (asset.assetMovements || []).filter(m => full || m.fromDepartment === user.department || m.toDepartment === user.department);
   return {
     code: asset.code, name: asset.name, revision: asset.movementRevision || 0,
-    ...(maySeeCurrent && { importedCode: asset.importedCode, department: asset.department, holder, holderConfirmed: Boolean(last), dueOn: loan?.dueOn,
+    ...(maySeeCurrent && { legacyCode: asset.legacyCode, importedCode: asset.importedCode, department: asset.department, holder, holderConfirmed: Boolean(last), dueOn: loan?.dueOn,
       onLoan: Boolean(loan), overdue: Boolean(loan?.dueOn && loan.dueOn < today) }),
     available: permittedMoves(user, asset),
     movements: movements.map(m => ({ ...m, ...decisionRights(user, m) })),

@@ -6,7 +6,7 @@ import { formatStoredDate } from '../lib/storedDate';
 import { countButton, countInput } from './InventoryCountForms';
 
 interface Row {
-  code: string; name: string; department?: string; custodian?: string; holder?: string; location?: string;
+  code: string; legacyCode?: string; name: string; department?: string; custodian?: string; holder?: string; location?: string;
   overdue: boolean; pendingHandover: boolean; due?: string; verifiedTag: boolean; verifiedYear: boolean;
   verifiedPrice: number | null; seenOn?: string; reportId?: string; status?: string;
 }
@@ -27,7 +27,7 @@ export default function AssetTrackingPanel() {
   const all = query.data?.rows ?? [];
   const scoped = all.filter(r => !department || r.department === department);
   const needle = search.trim().toLocaleLowerCase('vi');
-  const rows = scoped.filter(filters[filter]).filter(r => !needle || [r.code, r.name, r.holder, r.custodian, r.location]
+  const rows = scoped.filter(filters[filter]).filter(r => !needle || [r.code, r.legacyCode, r.name, r.holder, r.custodian, r.location]
     .some(v => v?.toLocaleLowerCase('vi').includes(needle)));
   const priced = scoped.filter(r => r.verifiedPrice != null);
   return <details className="rounded-xl border bg-card p-4" open={open} onToggle={e => setOpen(e.currentTarget.open)}>

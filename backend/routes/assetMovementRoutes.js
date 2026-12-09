@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import Equipment from '../models/Equipment.js';
 import User from '../models/User.js';
+import { officialCodeFilter } from '../helpers/equipmentIdentity.js';
 import { lockBusinessActor as lockActor } from '../helpers/businessActor.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
@@ -19,7 +20,7 @@ import {
 } from '../helpers/assetMovement.js';
 
 const router = Router();
-const projection = 'code importedCode name department status archivedAt workflowReservation assetMovements movementRevision';
+const projection = 'code legacyCode importedCode name department status archivedAt workflowReservation assetMovements movementRevision';
 router.use(authMiddleware);
 
 function receiverFilter(user) {
@@ -49,7 +50,7 @@ router.get('/', async (req, res, next) => {
 
 router.get('/:code/as-of', async (req, res, next) => {
   try {
-    const asset = await Equipment.findOne({ code: req.params.code, ...movementReadScope(req.user) }).select(projection).lean();
+    const asset = await Equipment.findOne({ $and: [officialCodeFilter(req.params.code), movementReadScope(req.user)] }).select(projection).lean();
     if (!asset) throw movementError(404, 'Không tìm thấy thiết bị trong phạm vi giao nhận.');
     res.json({ custody: custodyAtDay(req.user, asset, req.query.date) });
   } catch (error) {
@@ -84,7 +85,7 @@ async function changeMovement(req, res, next, update, status) {
   try {
     const result = await withTransactionalAudit(async ({ session, audit }) => {
       await lockActor(req.user, session);
-      const asset = await Equipment.findOne({ code: req.params.code, ...movementReadScope(req.user) })
+      const asset = await Equipment.findOne({ $and: [officialCodeFilter(req.params.code), movementReadScope(req.user)] })
         .select(projection).session(session);
       if (!asset) throw movementError(404, 'Không tìm thấy thiết bị trong phạm vi giao nhận.');
       if ((asset.movementRevision || 0) !== req.body.revision) throw movementError(409, 'Phiếu giao nhận vừa thay đổi. Vui lòng tải lại.');
@@ -110,12 +111,12 @@ async function batchTransfer(req, res, next, receiving) {
       await lockActor(req.user, session);
       if (!receiving) await requireRecipient(req.user, toDepartment, session);
       const expected = new Map(items.map(item => [item.code, item]));
-      const assets = await Equipment.find({ code: { $in: [...expected.keys()] }, ...movementReadScope(req.user) })
+      const assets = await Equipment.find({ $and: [officialCodeFilter({ $in: [...expected.keys()] }), movementReadScope(req.user)] })
         .select(projection).sort({ code: 1 }).session(session).lean();
       if (assets.length !== items.length) throw movementError(404, 'Có thiết bị ngoài phạm vi hoặc đã đổi mã. Vui lòng tải lại danh sách.');
       const now = new Date();
       const operations = assets.map(asset => {
-        const item = expected.get(asset.code);
+        const item = expected.get(asset.code) || expected.get(asset.legacyCode);
         if ((asset.movementRevision || 0) !== item.revision || asset.department !== item.fromDepartment) {
           throw movementError(409, 'Hồ sơ ' + asset.code + ' vừa thay đổi. Hãy đối chiếu lại danh sách.');
         }
@@ -144,7 +145,7 @@ async function batchTransfer(req, res, next, receiving) {
       if (result.matchedCount !== items.length) throw movementError(409, 'Có thiết bị vừa thay đổi. Vui lòng tải lại lô.');
       if (receiving) await noteMovementReceipts(assets.map(asset => {
         const { pending } = movementState(asset);
-        return { equipmentCode: asset.code, reference: pending.reference, fromDepartment: pending.fromDepartment,
+        return { equipmentCode: asset.code, legacyCode: asset.legacyCode, reference: pending.reference, fromDepartment: pending.fromDepartment,
           toDepartment: pending.toDepartment, effectiveOn: pending.effectiveOn, receivedAt: now, actor: req.user.username };
       }), session);
       await audit({ action: 'CẬP NHẬT', entity: 'Giao nhận thiết bị', entityId: batchId, user: req.user.username,
@@ -190,7 +191,7 @@ router.post('/:code/:id/decision', validateBody(decideMovementSchema), (req, res
     pending.decidedAt = new Date();
     pending.decidedBy = movementActor(req.user);
     pending.decisionNote = note;
-    if (decision === 'receive') await noteMovementReceipts([{ equipmentCode: asset.code, reference: pending.reference,
+    if (decision === 'receive') await noteMovementReceipts([{ equipmentCode: asset.code, legacyCode: asset.legacyCode, reference: pending.reference,
       fromDepartment: pending.fromDepartment, toDepartment: pending.toDepartment, effectiveOn: pending.effectiveOn,
       receivedAt: pending.decidedAt, actor: req.user.username }], session);
     return `${decision === 'receive' ? 'Xác nhận nhận' : 'Hủy/từ chối'} phiếu ${pending.reference}. ${pending.fromDepartment} → ${pending.toDepartment}.`;

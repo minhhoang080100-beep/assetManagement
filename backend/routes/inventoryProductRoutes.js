@@ -1,6 +1,6 @@
 import InventoryAudit from '../models/InventoryAudit.js';
 import { isHcth } from '../helpers/accessControl.js';
-import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
+import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportResponse, lockInventoryActor } from '../helpers/inventoryAccess.js';
 import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { quantityCountReceipt, quantityError, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
@@ -65,7 +65,7 @@ function recordProduct(remove) {
           details: `${remove ? 'Bỏ' : 'Ghi'} số lượng nhóm ${group.name} (${location || group.department}; mã: ${group.equipmentCodes.join(', ')}). Trước: ${describeCount(previous)}. Sau: ${describeCount(multiRoom ? roomCounts.find(row => row.key === group.key && row.location === location) : receipt)}.${reopened}` });
         return saved;
       });
-      res.json(inventoryReportView(saved, req.user));
+      res.json(await inventoryReportResponse(saved, req.user));
     } catch (error) { next(error); }
   };
 }

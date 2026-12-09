@@ -100,6 +100,18 @@ test('pending transactional audit outbox is a blocker without exposing event det
   assert.deepEqual(check.samples, [{ pendingCount: 2 }]);
 });
 
+test('audit accepts previously issued labels on historical documents after renumbering', () => {
+  const snapshot = healthySnapshot();
+  const asset = snapshot.equipment[0];
+  asset.legacyCode = asset.code;
+  asset.code = 'CNT-TB-CL-KTH-001';
+  asset.importedCode = 'KK24-0040-001';
+  snapshot.maintenancePlans[0].items[0].equipmentCode = asset.importedCode;
+  const report = analyzeDataAudit(snapshot, { now: new Date('2026-06-01T00:00:00.000Z') });
+  assert.equal(report.summary.blockers, 0);
+  assert.equal(report.summary.warnings, 0);
+});
+
 test('retirement review lists only unarchived excluded assets without matching disposal evidence', () => {
   const snapshot = healthySnapshot();
   const assets = Array.from({ length: 6 }, (_, i) => ({

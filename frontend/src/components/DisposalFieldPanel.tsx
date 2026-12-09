@@ -47,7 +47,7 @@ function Review({ report, equipments }: { report: FieldReport; equipments: Equip
     action.mutate({ path: '/disposals', body: { observationId: report._id, equipmentId, reason: report.reason, note: report.review } });
   }}>
     <label className="block">Mã đã đối chiếu tại hiện trường<select className={countInput} required defaultValue="" name="equipmentId">
-      <option value="">Chọn từng chiếc để trình</option>{equipments.filter(eq => eq.status !== 'Thanh lý' && !report.disposalIds.some(d => d.equipmentCode === eq.code))
+      <option value="">Chọn từng chiếc để trình</option>{equipments.filter(eq => eq.status !== 'Thanh lý' && !report.disposalIds.some(d => [eq.code, eq.legacyCode].includes(d.equipmentCode)))
         .map(eq => <option key={eq.code} value={eq._id}>{eq.code} · {eq.name} · {eq.department}</option>)}
     </select></label><button className={countButton} disabled={action.isPending}>Lập hồ sơ cho chiếc đã chọn</button><Feedback action={action} />
   </form>;

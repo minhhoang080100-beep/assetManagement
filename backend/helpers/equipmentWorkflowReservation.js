@@ -1,4 +1,5 @@
 import Equipment from '../models/Equipment.js';
+import { officialCodeFilter } from './equipmentIdentity.js';
 
 export const EQUIPMENT_WORKFLOW_TYPES = Object.freeze({
   REPAIR: 'REPAIR',
@@ -13,13 +14,18 @@ export function equipmentReferenceFilter(
   equipment,
   { idFields = ['equipmentId'], codeField = 'equipmentCode' } = {},
 ) {
-  const code = String(equipment?.code || '').trim();
+  const codes = [...new Set([equipment?.code, equipment?.legacyCode].map(value => String(value || '').trim()).filter(Boolean))];
   return {
     $or: [
       ...idFields.map((field) => ({ [field]: equipment._id })),
-      ...(code ? [{ [codeField]: new RegExp(`^\\s*${escapeRegExp(code)}\\s*$`, 'i') }] : []),
+      ...codes.map(code => ({ [codeField]: new RegExp(`^\\s*${escapeRegExp(code)}\\s*$`, 'i') })),
     ],
   };
+}
+
+export function historicalEquipmentLookup(code) {
+  const label = String(code || '').trim();
+  return officialCodeFilter(label && new RegExp(`^\\s*${escapeRegExp(label)}\\s*$`, 'i'));
 }
 
 export function reservationOwnerFilter({ type, workflowId, itemId }) {
@@ -74,7 +80,7 @@ export async function reserveEquipment({
   return Equipment.findOneAndUpdate(
     {
       _id: equipmentId,
-      ...(code ? { code } : {}),
+      ...(code && { $and: [officialCodeFilter(code)] }),
       ...(department ? { department } : {}),
       archivedAt: null,
       status: { $ne: 'Thanh lý' },

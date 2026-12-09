@@ -1,3 +1,4 @@
+import { addCurrentInventoryCodes } from './inventoryEquipmentCodes.js';
 import { departmentScopedQuery, isHcth } from './accessControl.js';
 import { passwordVersionFilter } from './passwordVersion.js';
 import { archivedRecordView, custodyReadScope } from './inventoryCustody.js';
@@ -64,6 +65,11 @@ export function inventoryReportView(report, user) {
     ...(hcth && { counters: counters || [] }),
     canRecord: record.status === 'Đang kiểm kê' && !completionToken && Boolean(hcth || assigned),
   };
+}
+
+export async function inventoryReportResponse(report, user) {
+  await addCurrentInventoryCodes([report]);
+  return inventoryReportView(report, user);
 }
 
 export function inventoryAttribution(user, submittedName, { requireInspector = true } = {}) {

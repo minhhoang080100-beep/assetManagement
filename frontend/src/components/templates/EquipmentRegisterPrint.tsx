@@ -37,7 +37,7 @@ export function EquipmentRegisterPrint({ equipment }: { equipment: Equipment[] }
 
 export function EquipmentCardPrint({ equipment, repairs, plans }: { equipment: Equipment; repairs: Repair[]; plans: MaintenancePlan[] }) {
   const belongs = (row: { equipmentId?: string; equipmentCode: string }) => row.equipmentId && equipment._id
-    ? row.equipmentId === equipment._id : row.equipmentCode === equipment.code;
+    ? row.equipmentId === equipment._id : [equipment.code, equipment.legacyCode].includes(row.equipmentCode);
   const linkedRepairs = new Map(repairs.filter(belongs).map(r => [`repair:${r._id}`, r]));
   const linkedMaintenance = new Map<string, MaintenanceItem>(plans.flatMap(p => p.items.filter(belongs).map(item => [`maintenance:${p._id}:${item._id}`, item] as const)));
   const events = (equipment.history || []).filter(e => ['Bảo dưỡng', 'Sửa chữa', 'Thay thế linh kiện'].includes(e.type))

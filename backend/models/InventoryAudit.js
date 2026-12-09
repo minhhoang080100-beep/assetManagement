@@ -4,6 +4,7 @@ import { inventoryCustodySchema } from './inventoryCustodySchema.js';
 const inventoryItemSchema = new mongoose.Schema({
   equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment' },
   equipmentCode: { type: String, required: true, trim: true },
+  legacyCode: { type: String, trim: true },
   importedCode: { type: String, trim: true },
   equipmentName: { type: String, required: true, trim: true },
   department: { type: String, required: true, trim: true },

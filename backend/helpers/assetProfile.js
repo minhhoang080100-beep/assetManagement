@@ -52,7 +52,7 @@ export const profileUpdateSchema = z.object({
 }).strict().refine(body => !body.locationId || body.tagStatus === 'VERIFIED', 'Cần đối chiếu tem để xác nhận địa điểm.');
 
 export function inferEquipmentType(equipment) {
-  const codeType = equipment.code.match(/-([^.-]+)\.\d{2,4}-/)?.[1];
+  const codeType = (equipment.legacyCode || equipment.code).match(/-([^.-]+)\.\d{2,4}-/)?.[1];
   return equipment.assetProfile?.typeCode || (VALID_EQUIPMENT_TYPES.includes(codeType) ? codeType : 'TB');
 }
 
@@ -129,7 +129,7 @@ export function buildAssetProfileUpdate(asset, body, username, now = new Date())
     record(key, before, normalized);
   }
   if (body.tagStatus) {
-    if (body.tagStatus === 'VERIFIED' && (!matchesEquipmentTag(asset.code, asset.importedCode, scannedAsset(body.scannedCode)) || !body.values.tagLocation || body.assessment !== 'VERIFIED')) {
+    if (body.tagStatus === 'VERIFIED' && (!matchesEquipmentTag(asset, scannedAsset(body.scannedCode)) || !body.values.tagLocation || body.assessment !== 'VERIFIED')) {
       throw profileError('Để xác nhận tem, đối chiếu đúng mã, ghi vị trí thực thấy và chọn Đã xác minh.');
     }
     if (!laterFact('tagStatus')) set['assetProfile.tagStatus'] = body.tagStatus;

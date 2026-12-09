@@ -35,6 +35,7 @@ const equipmentSchema = new mongoose.Schema({
   ...assetMovementFields,
   assetProfile: assetProfileSchema,
   code: { type: String, required: true, unique: true, trim: true, index: true },
+  legacyCode: { type: String, immutable: true, trim: true, unique: true, sparse: true },
   importedCode: { type: String, immutable: true, trim: true },
   name: { type: String, required: true, trim: true },
   specs: { type: String, trim: true },

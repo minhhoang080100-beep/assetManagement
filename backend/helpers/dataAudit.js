@@ -91,16 +91,20 @@ function addCheck(checks, {
   });
 }
 
+function equipmentIdentifiers(asset) {
+  return new Set([asset.code, asset.legacyCode, asset.importedCode].map(normalize).filter(Boolean));
+}
+
 function equipmentMaps(equipment) {
   const byId = new Map();
   const byCode = new Map();
   for (const asset of equipment) {
     byId.set(toId(asset._id), asset);
-    const code = normalize(asset.code);
-    if (!code) continue;
-    const matches = byCode.get(code) || [];
-    matches.push(asset);
-    byCode.set(code, matches);
+    for (const code of equipmentIdentifiers(asset)) {
+      const matches = byCode.get(code) || [];
+      matches.push(asset);
+      byCode.set(code, matches);
+    }
   }
   return { byId, byCode };
 }
@@ -114,7 +118,7 @@ function resolveEquipmentLink(record, maps) {
     const asset = maps.byId.get(equipmentId);
     if (!asset) return { kind: 'BROKEN_ID', reason: 'equipmentId không tồn tại' };
     const mismatches = [];
-    if (equipmentCode && normalize(asset.code) !== equipmentCode) mismatches.push('equipmentCode');
+    if (equipmentCode && !equipmentIdentifiers(asset).has(equipmentCode)) mismatches.push('equipmentCode');
     if (department && normalize(asset.department) !== department) mismatches.push('department');
     return mismatches.length > 0
       ? { kind: 'MISMATCH', asset, reason: `Không khớp ${mismatches.join(', ')}` }
@@ -581,7 +585,7 @@ export function analyzeDataAudit(snapshot, { now = new Date(), sampleLimit = 10 
         if (isArchived(asset) || asset.status === 'Thanh lý') {
           disposalBlockers.push({ recordId: disposal._id, equipmentCode: disposal.equipmentCode, status: disposal.status, reason: 'Hồ sơ active trỏ tới tài sản đã thanh lý/lưu trữ' });
         }
-        const canonicalMismatch = normalize(disposal.equipmentCode) !== normalize(asset.code)
+        const canonicalMismatch = !equipmentIdentifiers(asset).has(normalize(disposal.equipmentCode))
           || normalize(disposal.equipmentName) !== normalize(asset.name)
           || normalize(disposal.department) !== normalize(asset.department);
         if (canonicalMismatch) {

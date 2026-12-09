@@ -1988,6 +1988,7 @@ async function run() {
   await checkInventoryCustody({ inventoryId: inventoryAudit._id, disposalId: disposal._id, hcthToken, directorToken, userToken, otherToken });
   const importedComputer = await checkCatalogImport(hcthToken);
   await checkImportedTag(importedComputer, hcthToken, userToken, otherToken);
+  await checkRenumberedAsset(hcthToken, userToken, otherToken);
   await checkNewIssuingDepartment(hcthToken, userToken);
 
   expectStatus(await request('GET', '/api/auditlogs', { token: userToken }), 403, 'USER cannot read audit logs');
@@ -2119,6 +2120,38 @@ async function checkCatalogImport(token) {
   expectStatus(await post({ ...anonymous, importId: 'c'.repeat(64) }), 201, 'an independent later delivery may contain identical assets');
   assert.equal(await Equipment.countDocuments({ name: chair.name }), 7);
   return first;
+}
+
+async function checkRenumberedAsset(token, userToken, otherToken) {
+  const old = `E2E-${runId}-MT.24-002`;
+  const code = 'CNT-TB-VPC-HCTH-80000';
+  const eq = await Equipment.create({ code: old, department: deptA, name: 'Thiết bị đang kiểm kê' });
+  const makeReport = (key, period) => request('POST', '/api/inventory/audits', { token, body: {
+    title: 'Kiểm tra đổi mã', period, department: deptA, items: [{ equipmentCode: key, equipmentName: eq.name, department: deptA, actualStatus: S.good }],
+  } });
+  const report = expectStatus(await makeReport(old, 'Đang mở trước khi cấp mã'), 201, 'open a report before changing the equipment number');
+  // Simulate the migration's atomic in-place identity update on the disposable E2E database.
+  await Equipment.collection.updateOne({ _id: eq._id }, { $set: { code, legacyCode: old } });
+  const lookup = '/api/equipments/' + encodeURIComponent(old);
+  const item = expectStatus(await request('GET', lookup, { token: userToken }), 200, 'old QR opens its original equipment');
+  assert.equal(item._id, String(eq._id));
+  assert.equal(item.code, code);
+  expectStatus(await request('GET', lookup, { token: otherToken }), 403, 'old QR respects department permission after renumbering');
+  const fresh = expectStatus(await makeReport(code, 'Kỳ kiểm sau cấp mã'), 201, 'new inventory snapshots the new primary and old tag');
+  assert.equal(fresh.items[0].legacyCode, old);
+  assert.equal(fresh.items[0].countPolicy, 'individual');
+  const previous = expectStatus(await request('GET', '/api/inventory/audits/' + report._id, { token }), 200, 'reload prior report');
+  assert.equal(previous.items[0].equipmentCode, old);
+  assert.equal(previous.items[0].currentCode, code);
+  const retry = expectStatus(await makeReport(code, 'Đang mở trước khi cấp mã'), 200, 'retry old selection using the new code');
+  assert.equal(retry._id, report._id);
+  for (const [entry, tag] of [[report, code], [fresh, old]]) {
+    const updated = expectStatus(await request('PUT', '/api/inventory/audits/' + entry._id + '/items/' + encodeURIComponent(tag) + '/field-result',
+      { token, body: { expectedRevision: 0, method: 'tag', tag, location: deptA } }), 200, 'verify old and current QR across an open report');
+    if (entry === report) assert.equal(updated.items[0].currentCode, code, 'follow-up field counts retain the scan alias');
+  }
+  expectStatus(await request('POST', '/api/equipments/bulk', { token, body: [{ name: 'Duplicate', department: deptB, code: old }] }),
+    409, 'an old QR cannot be imported as a new physical device');
 }
 
 async function checkImportedTag(asset, token, userToken, otherToken) {

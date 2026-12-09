@@ -32,18 +32,18 @@ export function InventoryQuantityDefinitionForm({ audit, line, disabled, onCance
   const available = [
     ...audit.items.filter(item => !reservedCodes.has(item.equipmentCode)).map(item => ({
       id: item.equipmentCode, label: itemNames.get(item.equipmentCode) ?? item.equipmentName, code: item.equipmentCode, isExtra: false,
-      importedCode: item.importedCode,
+      legacyCode: item.legacyCode, currentCode: item.currentCode, importedCode: item.importedCode,
     })),
     ...(audit.extras ?? []).filter(extra => !reservedExtras.has(extra._id)).map(extra => ({
       id: extra._id, label: (extraNames.get(extra._id) ?? extra.equipmentName) + ' · Ngoài sổ', code: extra.equipmentCode ?? '', isExtra: true,
-      importedCode: undefined,
+      legacyCode: undefined, currentCode: undefined, importedCode: undefined,
     })),
   ];
   const exactCodes = exactInventoryCodes([
     ...audit.items, ...(audit.extras ?? []).flatMap(extra => extra.equipmentCode ? [{ equipmentCode: extra.equipmentCode }] : []),
   ], search);
   const matches = (choice: typeof available[number]) => exactCodes.size ? exactCodes.has(choice.code)
-    : quantityKey(choice.label).includes(term) || quantityKey(choice.code).includes(term) || Boolean(choice.importedCode && quantityKey(choice.importedCode).includes(term));
+    : quantityKey(choice.label).includes(term) || quantityKey(choice.code).includes(term) || [choice.legacyCode, choice.currentCode, choice.importedCode].some(code => code && quantityKey(code).includes(term));
   const availableItems = new Map(available.filter(choice => !choice.isExtra).map(choice => [choice.id, choice]));
   const availableGroups = (audit.productGroups ?? []).filter(group =>
     group.equipmentCodes.length > 1 && group.equipmentCodes.every(code => !reservedCodes.has(code)));

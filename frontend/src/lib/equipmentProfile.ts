@@ -2,7 +2,7 @@ import type { Equipment } from './types';
 import { EQUIPMENT_TYPE_MAP } from './constants.ts';
 
 export function equipmentTypeCode(asset: Equipment) {
-  const code = asset.code.match(/-([^.-]+)\.\d{2,4}-/)?.[1] || 'TB';
+  const code = (asset.legacyCode || asset.code).match(/-([^.-]+)\.\d{2,4}-/)?.[1] || 'TB';
   return asset.assetProfile?.typeCode || (Object.hasOwn(EQUIPMENT_TYPE_MAP, code) ? code : 'TB');
 }
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { companyDay, movementError } from './assetMovement.js';
 import Equipment from '../models/Equipment.js';
+import { officialCodeFilter } from './equipmentIdentity.js';
 import InventoryCampaign from '../models/InventoryCampaign.js';
 import InventoryAudit from '../models/InventoryAudit.js';
 
@@ -23,7 +24,7 @@ export async function noteMovementReceipts(receipts, session) {
     const reports = await InventoryAudit.find({ campaignId: campaign._id, _id: { $in: campaign.rooms.map(r => r.reportId) } })
       .select('items.equipmentCode items.countPolicy').session(session).lean();
     const groupCodes = new Set(reports.flatMap(r => r.items.filter(i => i.countPolicy !== 'individual').map(i => i.equipmentCode)));
-    const relevant = candidates.filter(row => groupCodes.has(row.equipmentCode));
+    const relevant = candidates.filter(row => groupCodes.has(row.equipmentCode) || groupCodes.has(row.legacyCode));
     if (relevant.length) await InventoryCampaign.updateOne({ _id: campaign._id }, { $push: { lateMovementNotices: { $each: relevant } } }, { session, timestamps: false });
   }
 }
@@ -35,7 +36,7 @@ export async function movementCases(campaign, reports, session) {
   const lower = companyDay(campaign.openedAt), upper = companyDay();
   const options = new Map();
   if (codes.length) {
-    const assets = await Equipment.find({ code: { $in: codes }, assetMovements: { $elemMatch: {
+    const assets = await Equipment.find({ ...officialCodeFilter({ $in: codes }), assetMovements: { $elemMatch: {
       status: 'received', effectiveOn: { $gte: lower, $lte: upper },
     } } }).select('code assetMovements').session(session || null).lean();
     for (const asset of assets) {

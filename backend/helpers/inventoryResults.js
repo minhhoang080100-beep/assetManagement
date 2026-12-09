@@ -58,14 +58,14 @@ export function inventoryBookValues(asset) {
   };
 }
 
-export const inventorySnapshotFields = 'code importedCode name specs department status condition updatedAt assetProfile.typeCode assetProfile.values.serial';
+export const inventorySnapshotFields = 'code legacyCode importedCode name specs department status condition updatedAt assetProfile.typeCode assetProfile.values.serial';
 
 export function inventorySnapshotItem(asset) {
-  const type = asset.assetProfile?.typeCode || asset.code.match(/-([^-\.]+)\.\d{2,4}-/u)?.[1];
+  const type = asset.assetProfile?.typeCode || (asset.legacyCode || asset.code).match(/-([^-\.]+)\.\d{2,4}-/u)?.[1];
   const computer = type === 'MT' || ((!type || type === 'TB')
     && /^(?:máy (?:vi )?tính|laptop|desktop|pc)(?:\s|$)/iu.test(asset.name.normalize('NFC').trim()));
   return {
-    equipmentCode: asset.code, ...(asset.importedCode && { importedCode: asset.importedCode }),
+    equipmentCode: asset.code, ...(asset.importedCode && { importedCode: asset.importedCode }), ...(asset.legacyCode && { legacyCode: asset.legacyCode }),
     equipmentName: asset.name, department: asset.department, ...inventoryBookValues(asset),
     ...(asset.specs && { specs: asset.specs }), ...(asset.assetProfile?.values?.serial && { serial: asset.assetProfile.values.serial }),
     countPolicy: computer ? 'individual' : 'group', presence: 'unchecked',
