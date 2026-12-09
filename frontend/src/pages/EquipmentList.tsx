@@ -14,6 +14,7 @@ import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
 import EquipmentDepartmentCodes, { departmentCodesPath, type EquipmentDepartmentOption } from '../components/EquipmentDepartmentCodes';
+import { canSubmitEquipmentInfo } from '../lib/equipmentSubmissions';
 
 interface OutletCtx {
   user: AuthUser;
@@ -213,6 +214,11 @@ export default function EquipmentList() {
             </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {(canSubmitEquipmentInfo(user) || isHcthRole(user.role)) && (
+            <NavLink to="/equipment-supplements" className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
+              <Edit className="h-4 w-4" aria-hidden="true" /> Thiết bị cần bổ sung
+            </NavLink>
+          )}
           <EquipmentFormPrintAction kind="list" rows={deptFilter === 'all' ? equipments : equipments.filter(item => item.department === deptFilter)} />
           {isHcthRole(user.role) && (
             <div className="relative">

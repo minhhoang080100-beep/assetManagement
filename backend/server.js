@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import authRoutes from './routes/authRoutes.js';
 import uploadRoutes from './routes/uploadRoutes.js';
 import equipmentRoutes from './routes/equipmentRoutes.js';
+import equipmentSupplementRoutes from './routes/equipmentSupplementRoutes.js';
 import assetMovementRoutes from './routes/assetMovementRoutes.js';
 import assetTrackingRoutes from './routes/assetTrackingRoutes.js';
 import inventoryCampaignRoutes from './routes/inventoryCampaignRoutes.js';
@@ -157,6 +158,7 @@ app.use(async (req, res, next) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/equipments', equipmentRoutes);
+app.use('/api/equipment-supplements', equipmentSupplementRoutes);
 app.use('/api/asset-movements', assetMovementRoutes);
 app.use('/api/asset-tracking', assetTrackingRoutes);
 app.use('/api/inventory/campaigns/:campaignId/reconciliation', campaignReconciliationRoutes);

@@ -5,6 +5,8 @@ import { VALID_EQUIPMENT_TYPES } from '../helpers/constants.js';
 
 const profileChangeSchema = new mongoose.Schema({
   username: String, recordedAt: Date, observedOn: String, source: String,
+  supplementId: mongoose.Schema.Types.ObjectId, reportedById: mongoose.Schema.Types.ObjectId,
+  reportedBy: String, reportedByName: String,
   assessment: { type: String, enum: ['REPORTED', 'VERIFIED'] },
   fields: [new mongoose.Schema({ key: String, before: String, after: String }, { _id: false })],
 }, { _id: false });
@@ -34,6 +36,7 @@ const workflowReservationSchema = new mongoose.Schema({
 const equipmentSchema = new mongoose.Schema({
   ...assetMovementFields,
   assetProfile: assetProfileSchema,
+  supplementSubmissionRevision: { type: Number, select: false },
   code: { type: String, required: true, unique: true, trim: true, index: true },
   legacyCode: { type: String, immutable: true, trim: true, unique: true, sparse: true },
   importedCode: { type: String, immutable: true, trim: true },

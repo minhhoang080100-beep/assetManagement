@@ -171,6 +171,14 @@ function ProfileEditor({ asset, template, onClose }: { asset: Equipment; templat
   </form>;
 }
 
+function recordedBy(entry: Pick<ProfileFact, 'username' | 'recordedAt' | 'reportedBy' | 'reportedByName'>) {
+  if (entry.reportedBy) {
+    const reporter = entry.reportedByName ? `${entry.reportedByName} (${entry.reportedBy})` : entry.reportedBy;
+    return `Người cung cấp · ${reporter}. HCTH xác nhận · ${entry.username}, ngày ${localDate(entry.recordedAt)}`;
+  }
+  return `${entry.username} ghi ngày ${localDate(entry.recordedAt)}`;
+}
+
 function HistoricalProfile({ changes, day, template }: { changes: NonNullable<Profile['changes']>; day: string; template: Template }) {
   const { facts, components, photos } = equipmentProfileOn(changes, day);
   const type = facts.get('typeCode')?.value;
@@ -181,7 +189,7 @@ function HistoricalProfile({ changes, day, template }: { changes: NonNullable<Pr
   const allLabels = Object.assign({}, ...Object.values(template.fieldsByType));
   for (const key of facts.keys()) if (!fields[key]) fields[key] = allLabels[key] || key;
   const explain = (fact: ProfileFact) =>
-    `${fact.assessment === 'VERIFIED' ? 'Đã xác minh' : 'Chờ đối chiếu'} · ${fact.source} · quan sát ${localDate(fact.observedOn)} · ${fact.username} ghi ${localDate(fact.recordedAt)}`;
+    `${fact.assessment === 'VERIFIED' ? 'Đã xác minh' : 'Chờ đối chiếu'} · ${fact.source} · quan sát ${localDate(fact.observedOn)} · ${recordedBy(fact)}`;
   if (!facts.size && !components.size && !photos.size) {
     return <p role="status" className="rounded border p-3 text-sm">Chưa có bằng chứng hồ sơ cho ngày {localDate(day)} trong phạm vi được xem.</p>;
   }
@@ -249,13 +257,16 @@ export default function EquipmentProfile({ asset, editable }: { asset: Equipment
       {changes.length > 0 && <details><summary className="cursor-pointer font-medium">Lịch sử thông tin và xác minh ({changes.length})</summary>
         <ul className="mt-3 space-y-3 text-sm">{changes.map((entry, i) => <li className="rounded border p-3" key={`${entry.recordedAt}-${i}`}>
           <p className="font-medium">{localDate(entry.observedOn)} · {entry.source} · {entry.assessment === 'VERIFIED' ? 'Đã xác minh' : 'Chờ đối chiếu'}</p>
-          <p className="text-xs text-muted-foreground">{entry.username} ghi ngày {localDate(entry.recordedAt)}</p>
+          <p className="text-xs text-muted-foreground">{recordedBy(entry)}</p>
           {entry.fields.map((field, j) => {
             const key = field.key;
             const label = template.data.commonFields[key] || Object.values(template.data.fieldsByType).find(fields => fields[key])?.[key]
               || ({ photo: 'Ảnh nhận diện', tagStatus: 'Tem QR', typeCode: 'Loại thiết bị', component: 'Mã thiết bị thành phần' } as Record<string, string>)[key] || key;
             const fmt = (value: string) => (key === 'tagStatus' ? tags[value as Tag] : key === 'typeCode' ? EQUIPMENT_TYPE_MAP[value] : value) || 'Chưa xác định';
-            return <p key={`${key}-${j}`}>{label} · {key === 'photo' ? 'Đã bổ sung ảnh' : `${fmt(field.before)} → ${fmt(field.after)}`}</p>;
+            const change = key === 'photo'
+              ? (field.before === field.after ? 'Đã xác nhận lại ảnh' : 'Đã bổ sung ảnh')
+              : `${fmt(field.before)} → ${fmt(field.after)}`;
+            return <p key={`${key}-${j}`}>{label} · {change}</p>;
           })}
         </li>)}</ul>
       </details>}

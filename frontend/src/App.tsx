@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const EquipmentList = lazy(() => import('./pages/EquipmentList'));
+const EquipmentSupplementsPage = lazy(() => import('./pages/EquipmentSupplementsPage'));
 const AssetMovementPage = lazy(() => import('./pages/AssetMovementPage'));
 const EquipmentDetail = lazy(() => import('./pages/EquipmentDetail'));
 const RepairRequest = lazy(() => import('./pages/RepairRequest'));
@@ -182,6 +183,7 @@ function App() {
             <Route path="/" element={<Layout key={identityFingerprint(user)} user={user} onLogout={handleLogout} />}>
               <Route index element={<Dashboard />} />
               <Route path="equipment" element={<EquipmentList />} />
+              <Route path="equipment-supplements" element={<EquipmentSupplementsPage />} />
               <Route path="movements" element={<AssetMovementPage user={user} />} />
               <Route path="equipment/:id" element={<EquipmentDetail />} />
               <Route path="maintenance" element={<RepairRequest />} />

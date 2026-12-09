@@ -4,6 +4,8 @@ import ProcurementRequest from '../models/ProcurementRequest.js';
 import RepairRequest from '../models/RepairRequest.js';
 import AttachmentUpload from '../models/AttachmentUpload.js';
 import Equipment from '../models/Equipment.js';
+import EquipmentSupplement from '../models/EquipmentSupplement.js';
+import { supplementScope } from './equipmentSupplement.js';
 import InventoryAudit from '../models/InventoryAudit.js';
 import { inventoryReadScope } from './inventoryAccess.js';
 import { equipmentReadScope, identifiableEquipment } from './equipmentReadScope.js';
@@ -168,6 +170,17 @@ export async function canAccessStoredAttachment(user, filename) {
   ]);
 
   if (equipmentPhoto && upload?.path === attachmentPath && upload.uploadedAsHcth) return true;
+  if (upload?.path === attachmentPath) {
+    const scope = supplementScope(user);
+    if (scope && await EquipmentSupplement.exists({
+      ...scope, $or: [{ photos: attachmentPath }, { 'history.photos': attachmentPath }],
+    })) return true;
+    // After a transfer, the receiving department can see photos published to its
+    // current equipment profile, without access to the former department's queue.
+    if (equipmentPhoto && await EquipmentSupplement.exists({
+      status: 'ACCEPTED', resolvedEquipmentId: equipmentPhoto._id, acceptedPhotos: attachmentPath,
+    })) return true;
+  }
   if (upload?.path === attachmentPath && await InventoryAudit.exists({
     ...inventoryReadScope(user), 'fieldObservations.photo': attachmentPath,
   })) return true;

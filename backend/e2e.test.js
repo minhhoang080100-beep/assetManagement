@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1990,6 +1990,7 @@ async function run() {
   await checkImportedTag(importedComputer, hcthToken, userToken, otherToken);
   await checkRenumberedAsset(hcthToken, userToken, otherToken);
   await checkNewIssuingDepartment(hcthToken, userToken);
+  await checkEquipmentSupplements(hcthToken, userToken, otherToken);
 
   expectStatus(await request('GET', '/api/auditlogs', { token: userToken }), 403, 'USER cannot read audit logs');
   const auditLogs = expectStatus(await request('GET', '/api/auditlogs', { token: adminToken }), 200, 'ADMIN reads audit logs');
@@ -2058,6 +2059,87 @@ async function run() {
     request('DELETE', `/api/users/${adminB._id}`, { token: tokenA, body: { accessReason } }),
     request('DELETE', `/api/users/${adminA._id}`, { token: tokenB, body: { accessReason } }),
   ]);
+}
+
+async function checkEquipmentSupplements(reviewer, staff, otherDepartment) {
+  const base = '/api/equipment-supplements';
+  const post = (suffix, token, body) => request('POST', base + suffix, { token, body });
+  const user = expectStatus(await request('GET', '/api/auth/me', { token: staff }), 200, 'read reporter identity');
+  const name = user.isNamedAccount ? user.fullName : 'Nhân viên đi ghi nhận';
+  const facts = { reporterName: name, source: 'Quan sát trực tiếp', observedOn: '2025-09-11' };
+  const asset = await Equipment.create({ name: 'Máy tính kiểm thử bổ sung', code: runId + '-supplement', department: deptA,
+    assetProfile: { typeCode: 'MT', revision: 0 } });
+  const id = String(asset._id);
+  const upload = new FormData();
+  upload.append('file', new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3kAAAAASUVORK5CYII=', 'base64')],
+    { type: 'image/png' }), 'nhan-may.png');
+  const file = await fetch(baseUrl + '/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + staff }, body: upload });
+  assert.equal(file.status, 200);
+  const { url } = await file.json();
+  const readPhoto = async (token) => (await fetch(baseUrl + url, { headers: { Authorization: 'Bearer ' + token } })).status;
+  const body = { ...facts, requestId: randomUUID(), equipmentId: id, values: { ram: '16 GB', serial: 'QA-SERIAL' }, photos: [url] };
+  expectStatus(await post('', staff, { ...body, values: { price: '1000' } }), 400, 'staff cannot propose an accounting change');
+  const wrongDepartment = await post('', otherDepartment, { ...body, requestId: randomUUID(), photos: [] });
+  assert.ok([403, 404].includes(wrongDepartment.status));
+  const proposal = expectStatus(await post('', staff, body), 201, 'collect details and a real photo outside inventory');
+  const path = '/' + proposal._id;
+  const retry = await post('', staff, body);
+  assert.ok([200, 201].includes(retry.status));
+  assert.equal(retry.data._id, proposal._id);
+  const mine = expectStatus(await request('GET', base, { token: staff }), 200, 'view supplements for own department');
+  assert.equal(mine.filter(row => row._id === proposal._id).length, 1);
+  const others = expectStatus(await request('GET', base, { token: otherDepartment }), 200, 'other department lists only its own supplements');
+  assert.ok(!others.some(row => row._id === proposal._id));
+  assert.equal((await Equipment.findById(id).lean()).assetProfile.values?.ram, undefined);
+  assert.equal(await readPhoto(reviewer), 200);
+  assert.equal(await readPhoto(otherDepartment), 404);
+  const decision = { expectedRevision: proposal.revision, expectedProfileRevision: 0, action: 'accept',
+    acceptedFields: ['ram'], acceptedPhotos: [url], note: 'Đã đối chiếu RAM và ảnh. Cần đọc lại serial.' };
+  expectStatus(await post(path + '/review', staff, decision), 403, 'reporter cannot approve their own account as HCTH');
+  expectStatus(await post(path + '/review', reviewer, { ...decision, expectedProfileRevision: 7 }), 409, 'prevent approval against an outdated profile');
+  expectStatus(await post(path + '/review', reviewer, decision), 200, 'HCTH applies selected values and photo');
+  const approved = await Equipment.findById(id).lean();
+  assert.equal(approved.assetProfile.values.ram, '16 GB');
+  assert.ok(!approved.assetProfile.values.serial);
+  assert.deepEqual(approved.assetProfile.photos, [url]);
+  assert.equal(approved.department, deptA);
+  assert.equal(approved.code, asset.code);
+  assert.equal(approved.assetProfile.revision, 1);
+  assert.equal(await readPhoto(staff), 200);
+  const duplicate = await post(path + '/review', reviewer, decision);
+  assert.ok([200, 409].includes(duplicate.status));
+  assert.equal((await Equipment.findById(id).lean()).assetProfile.revision, 1);
+
+  const unidentified = expectStatus(await post('', staff, { ...facts, requestId: randomUUID(), equipmentName: 'Một ghế gãy',
+    values: { observedLocation: 'Hội trường', conditionNote: 'Gãy chân sau' }, photos: [] }), 201, 'record an unidentified chair');
+  assert.ok(!unidentified.equipmentId);
+  const clarify = expectStatus(await post('/' + unidentified._id + '/review', reviewer, {
+    expectedRevision: unidentified.revision, action: 'clarify', note: 'Cho biết vị trí hàng ghế.' }), 200, 'HCTH requests clarification');
+  const clarified = expectStatus(await post('/' + unidentified._id + '/resubmit', staff, {
+    ...facts, expectedRevision: clarify.revision, values: { observedLocation: 'Hàng cuối hội trường', conditionNote: 'Gãy chân sau' }, photos: [] }),
+  200, 'department supplies evidence without guessing a device code');
+  assert.equal(clarified.status, 'PENDING');
+  assert.ok(!clarified.equipmentId);
+  const chair = await Equipment.create({ name: 'Ghế đã cho mượn', department: deptB, code: runId + '-borrowed-chair',
+    assetProfile: { typeCode: 'NT', revision: 0 } });
+  const match = { expectedRevision: clarified.revision, expectedProfileRevision: 0, action: 'accept',
+    acceptedFields: ['observedLocation', 'conditionNote'] };
+  expectStatus(await post('/' + clarified._id + '/review', reviewer, match), 400, 'unidentified observation must be linked explicitly');
+  const before = await Equipment.countDocuments();
+  expectStatus(await post('/' + clarified._id + '/review', reviewer, { ...match, equipmentId: String(chair._id), expectedDepartment: deptA }),
+    409, 'reject a match when current custody changed since the reviewer opened the target');
+  const linked = expectStatus(await post('/' + clarified._id + '/review', reviewer, { ...match, equipmentId: String(chair._id), expectedDepartment: deptB }),
+    200, 'HCTH links borrowed equipment to its existing record');
+  assert.equal(String(linked.resolvedEquipmentId), String(chair._id));
+  assert.deepEqual(linked.history.map(entry => entry.status), ['PENDING', 'NEEDS_INFO', 'PENDING']);
+  assert.equal(linked.history[0].values.observedLocation, 'Hội trường');
+  assert.equal(linked.history[1].reviewNote, 'Cho biết vị trí hàng ghế.');
+  const updatedChair = await Equipment.findById(chair._id).lean();
+  assert.equal(updatedChair.department, deptB);
+  assert.equal(updatedChair.assetProfile.values.observedLocation, 'Hàng cuối hội trường');
+  assert.ok(!updatedChair.assetProfile.values.tagLocation);
+  assert.equal(updatedChair.assetProfile.changes.at(-1).reportedByName, name);
+  assert.equal(await Equipment.countDocuments(), before);
 }
 
 async function checkNewIssuingDepartment(token, unitToken) {

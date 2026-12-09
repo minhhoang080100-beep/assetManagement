@@ -67,6 +67,8 @@ export interface Equipment {
     photos?: string[];
     changes?: Array<{
       username: string;
+      reportedBy?: string;
+      reportedByName?: string;
       observedOn: string;
       recordedAt: string;
       source: string;

@@ -9,6 +9,7 @@ export const commonFields = {
   purchaseRef: 'Chứng từ mua', price: 'Đơn giá (đồng)', supplier: 'Nhà cung cấp',
   handoverOn: 'Ngày tiếp nhận', inServiceOn: 'Ngày đưa vào sử dụng', warrantyUntil: 'Bảo hành đến ngày',
   accessories: 'Phụ kiện bàn giao', conditionNote: 'Đánh giá hiện trạng',
+  observedLocation: 'Vị trí quan sát tại phòng',
   parentCode: 'Mã thiết bị chính của bộ (nếu có)',
   tagLocation: 'Vị trí thực thấy khi đối chiếu tem',
   locationId: 'Mã địa điểm thực thấy',
@@ -71,7 +72,7 @@ function fieldValue(equipment, key) {
   return value == null ? '' : String(value);
 }
 
-export function buildAssetProfileUpdate(asset, body, username, now = new Date()) {
+export function buildAssetProfileUpdate(asset, body, username, now = new Date(), { confirmExistingPhotos = false } = {}) {
   const profile = asset.assetProfile || {};
   if ((profile.revision || 0) !== body.expectedRevision) {
     throw profileError('Hồ sơ đã thay đổi. Hãy tải lại trước khi cập nhật.', 409);
@@ -136,6 +137,9 @@ export function buildAssetProfileUpdate(asset, body, username, now = new Date())
     record('tagStatus', historicalValue('tagStatus', profile.tagStatus), body.tagStatus);
   }
   for (const path of newPhotos) record('photo', '', path);
+  if (confirmExistingPhotos) {
+    for (const path of body.photos.filter(photo => existingPhotos.includes(photo))) record('photo', path, path);
+  }
   if (!change.fields.length) throw profileError('Chưa có thông tin cần cập nhật hoặc xác minh.');
   const push = { 'assetProfile.changes': change };
   if (newPhotos.length) push['assetProfile.photos'] = { $each: newPhotos };

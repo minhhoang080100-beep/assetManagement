@@ -16,6 +16,8 @@ Trong danh mục, 955 hồ sơ ghi năm mua 2024 và 955 hồ sơ có đơn giá
 
 HCTH quản lý mã viết tắt tại **Thiết bị → Mã phòng ban**. Khi một phòng mới đã xuất hiện trong danh mục tài khoản hoạt động hoặc thiết bị, HCTH chọn phòng và đăng ký một mã viết tắt riêng trong đơn vị trước lần cấp mã đầu tiên. Với phòng dùng chung, lấy mã của đầu mối chịu trách nhiệm trên sổ và ghi hội trường, kho hoặc phòng thực tế vào trường vị trí. Khi chưa xác định được bên quản lý, lưu ghi nhận chờ đối chiếu. Khi cho mượn, điều chuyển hoặc sáp nhập, hồ sơ QR hiển thị đơn vị quản lý hiện tại, bên đang giữ và lịch sử theo ngày. Khi chuyển danh mục cũ sang quy cách mới, lưu mã từng dùng làm mã tra cứu phụ để tem cũ và biên bản đã ký vẫn dẫn về đúng chiếc.
 
+**Bổ sung hồ sơ tại phòng.** Nhân viên mở **Thiết bị → Thiết bị cần bổ sung** hoặc quét QR rồi chọn **Bổ sung thông tin**. Mỗi lần gửi có thể chỉ gồm một thông số hoặc một ảnh, kèm nguồn và ngày quan sát. Với các ghế giống nhau chưa dán tem, chọn **Ghi nhận thiết bị chưa xác định** rồi ghi tên nhận biết và vị trí. HCTH mở **Phiếu bổ sung**, đối chiếu từng trường và ảnh, chọn mục đủ căn cứ hoặc gửi yêu cầu làm rõ. Khi đã nhận diện đúng chiếc, HCTH ghép phiếu với hồ sơ hiện có. Người dùng tra được nội dung đã gửi, người cung cấp, người duyệt và lý do xử lý. Vị trí quan sát có thể khác đơn vị đang quản lý trên sổ. Việc thay đổi đơn vị quản lý đi qua quy trình bàn giao hoặc điều chuyển.
+
 | Phần hồ sơ | Nội dung cần quản lý |
 |---|---|
 | Nhận diện | Tên chuẩn, tên gọi tại phòng, loại tài sản, hãng, model, serial nếu có, mã kế toán nếu có. Lưu ảnh toàn cảnh, ảnh nhãn máy hoặc serial và ảnh đặc điểm giúp nhận ra đúng chiếc. |

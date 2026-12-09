@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { ArrowLeft, Settings, Clock, Wrench, CheckCircle2, AlertTriangle, Package, Calendar, MapPin, QrCode, ClipboardList, FileText } from 'lucide-react';
-import { NavLink, useOutletContext, useParams } from 'react-router-dom';
+import { NavLink, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 
 import { useReactToPrint } from 'react-to-print';
 import api from '../lib/api';
@@ -14,11 +14,21 @@ import { equipmentTypeCode } from '../lib/equipmentProfile';
 import EquipmentProfile from '../components/EquipmentProfile';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
+import EquipmentSubmissionForm from '../components/EquipmentSubmissionForm';
+import { canSubmitEquipmentInfo } from '../lib/equipmentSubmissions';
 
 export default function EquipmentDetail() {
   const { id } = useParams<{ id: string }>();
   const { user } = useOutletContext<{ user: AuthUser }>();
   const qrPrintRef = useRef(null);
+  const [search, setSearch] = useSearchParams();
+  const formOpen = search.get('boSung') === '1';
+  function setFormOpen(open: boolean) {
+    const next = new URLSearchParams(search);
+    if (open) next.set('boSung', '1');
+    else next.delete('boSung');
+    setSearch(next, { replace: true });
+  }
 
   const handlePrintQR = useReactToPrint({
     contentRef: qrPrintRef,
@@ -81,11 +91,12 @@ export default function EquipmentDetail() {
   );
 
   const age = getAge(equipment.purchaseYear);
+  const canSubmit = canSubmitEquipmentInfo(user, equipment);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
          <div className="flex items-center gap-4">
             <NavLink to="/equipment" className="p-2 border rounded-md hover:bg-slate-50 transition-colors" title="Quay lại danh sách">
                <ArrowLeft className="w-4 h-4" />
@@ -96,11 +107,14 @@ export default function EquipmentDetail() {
                    <EquipmentStatusBadge equipment={equipment} />
                 </div>
                 <p className="text-muted-foreground mt-1 font-mono text-sm">Mã: {equipment.code}</p>
-                {equipment.legacyCode && <p className="text-muted-foreground font-mono text-sm">M? c? {equipment.legacyCode}</p>}
+                {equipment.legacyCode && <p className="text-muted-foreground font-mono text-sm">Mã cũ: {equipment.legacyCode}</p>}
                 {equipment.importedCode && <p className="text-muted-foreground font-mono text-sm">Mã nguồn: {equipment.importedCode}</p>}
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
+            {canSubmit && !formOpen && <button type="button" className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground" onClick={() => setFormOpen(true)}>Bổ sung thông tin</button>}
+            {canSubmit && equipment._id && <NavLink to={'/equipment-supplements?view=phieu&asset=' + encodeURIComponent(equipment._id)}
+              className="inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium">Phiếu bổ sung của thiết bị</NavLink>}
             <EquipmentFormPrintAction key={equipment.code} kind="card" equipment={equipment} repairs={allRepairs} />
             <NavLink to="/maintenance-plan" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Mở quy trình kế hoạch và nghiệm thu bảo dưỡng">
                <ClipboardList className="mr-2 h-4 w-4" /> Quy trình Bảo dưỡng
@@ -116,6 +130,9 @@ export default function EquipmentDetail() {
             </NavLink>
          </div>
       </div>
+
+      {canSubmit && formOpen && <EquipmentSubmissionForm user={user} asset={equipment}
+        onDone={() => setFormOpen(false)} onCancel={() => setFormOpen(false)} />}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
