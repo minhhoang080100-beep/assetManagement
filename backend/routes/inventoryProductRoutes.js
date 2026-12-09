@@ -4,7 +4,7 @@ import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportView, 
 import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { quantityCountReceipt, quantityError, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
-import { inventoryRevisionSchema, productCountSchema } from '../helpers/inventorySchemas.js';
+import { roomCountRevisionSchema, productCountSchema } from '../helpers/inventorySchemas.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -27,17 +27,33 @@ function recordProduct(remove) {
         }
         const group = inventoryProductGroups(report).find(g => g.key === req.params.key);
         if (!group) throw quantityError(404, 'Nhóm sản phẩm không có trong phiên bản biên bản này.');
-        if (remove && !group.count) throw quantityError(409, 'Nhóm chưa có số lượng thực kiểm để bỏ.');
-        let receipt;
-        if (!remove) {
+        if (!remove && group.countPolicy === 'individual') throw quantityError(409, 'Máy tính cần được xác nhận từng chiếc bằng tem hoặc căn cứ nhận diện.');
+        const multiRoom = report.fieldLocations?.length > 1;
+        const location = req.body.location;
+        if (multiRoom ? !report.fieldLocations.includes(location) : location !== undefined) {
+          throw quantityError(400, 'Chọn một phòng nằm trong phạm vi biên bản.');
+        }
+        const previous = multiRoom ? group.locationCounts?.find(row => row.location === location) : group.count;
+        if (remove && !previous) throw quantityError(409, 'Chưa có số thực kiểm tại vị trí đã chọn để bỏ.');
+        const attribution = inventoryAttribution(req.user, req.body.inspectorName, { requireInspector: false });
+        let receipt, roomCounts;
+        if (multiRoom) {
+          roomCounts = (report.roomProductCounts || []).filter(row => row.key !== group.key || row.location !== location);
+          if (!remove) roomCounts.push({ key: group.key, location, actualQuantity: req.body.actualQuantity, note: req.body.note || '', ...attribution });
+          const readings = roomCounts.filter(row => row.key === group.key);
+          if (report.fieldLocations.every(room => readings.some(row => row.location === room))) {
+            const total = readings.reduce((n, row) => n + row.actualQuantity, 0);
+            if (!Number.isSafeInteger(total)) throw quantityError(400, 'Tổng số lượng vượt giới hạn.');
+            receipt = { key: group.key, equipmentCodes: group.equipmentCodes, actualQuantity: total, ...attribution };
+          }
+        } else if (!remove) {
           // This is a fresh count of the entire product, including any units counted previously.
-          const attribution = inventoryAttribution(req.user, req.body.inspectorName, { requireInspector: false });
           receipt = { key: group.key, equipmentCodes: group.equipmentCodes, actualQuantity: req.body.actualQuantity,
             unit: req.body.unit ?? group.count?.unit, ...attribution, note: req.body.note ?? '' };
         }
         const counts = (report.productCounts || []).filter(count => count.key !== group.key);
         if (receipt) counts.push(receipt);
-        const update = { $set: { productCounts: counts }, $inc: { revision: 1 } };
+        const update = { $set: { productCounts: counts, ...(multiRoom && { roomProductCounts: roomCounts }) }, $inc: { revision: 1 } };
         // All members of this group belong to the same ledger line (or none).
         const reopened = reopenLinkedQuantity(update, report.quantityLines, 'equipmentCodes', group.equipmentCodes[0]);
         const saved = await InventoryAudit.findOneAndUpdate({
@@ -46,7 +62,7 @@ function recordProduct(remove) {
         }, update, { session, runValidators: true, returnDocument: 'after' }).lean();
         if (!saved) throw quantityError(409, 'Biên bản vừa thay đổi. Vui lòng tải lại.');
         await audit({ action: 'CẬP NHẬT', entity: 'Biên bản kiểm kê', entityId: String(saved._id), user: req.user.username,
-          details: `${remove ? 'Bỏ' : 'Ghi'} số lượng nhóm ${group.name} (${group.department}; mã: ${group.equipmentCodes.join(', ')}). Trước: ${describeCount(group.count)}. Sau: ${describeCount(receipt)}.${reopened}` });
+          details: `${remove ? 'Bỏ' : 'Ghi'} số lượng nhóm ${group.name} (${location || group.department}; mã: ${group.equipmentCodes.join(', ')}). Trước: ${describeCount(previous)}. Sau: ${describeCount(multiRoom ? roomCounts.find(row => row.key === group.key && row.location === location) : receipt)}.${reopened}` });
         return saved;
       });
       res.json(inventoryReportView(saved, req.user));
@@ -57,5 +73,5 @@ function recordProduct(remove) {
 export function registerInventoryProductRoutes(router) {
   const base = '/audits/:id/product-groups/:key';
   router.put(base + '/count', authMiddleware, validateBody(productCountSchema), recordProduct(false));
-  router.post(base + '/remove', authMiddleware, validateBody(inventoryRevisionSchema), recordProduct(true));
+  router.post(base + '/remove', authMiddleware, validateBody(roomCountRevisionSchema), recordProduct(true));
 }

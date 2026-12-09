@@ -285,10 +285,12 @@ export default function RepairRequest() {
 
   const formatDate = (dateStr: string) => formatStoredDate(dateStr, '');
 
+  const sourceCodes = new Map(equipments.map(asset => [asset.code, asset.importedCode]));
   const filtered = repairs.filter((item) => {
     const matchSearch = (item.reqCode || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (item.equipmentName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.equipmentCode || '').toLowerCase().includes(searchTerm.toLowerCase());
+      (item.equipmentCode || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      Boolean(sourceCodes.get(item.equipmentCode)?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchStatus = statusFilter === 'all' || item.status === statusFilter;
     return matchSearch && matchStatus;
   });

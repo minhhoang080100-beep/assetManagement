@@ -32,29 +32,35 @@ export function InspectorField({ user, savedName, inspectorNames }: Pick<EditCon
   </label>;
 }
 
-export function InventoryProductCountForm({ group, hasExtras, disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
+export function InventoryProductCountForm({ group, hasExtras, locations = [], disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
   group: InventoryProductGroup;
   hasExtras?: boolean;
-  onSave: (data: { actualQuantity: number; note: string }) => void;
+  locations?: string[];
+  onSave: (data: { actualQuantity: number; note: string; location?: string }) => void;
 }) {
+  const multiple = locations.length > 1;
+  const [location, setLocation] = useState(locations.find(room => !group.locationCounts?.some(row => row.location === room)) ?? locations[0] ?? '');
+  const previous = multiple ? group.locationCounts?.find(row => row.location === location) : group.count;
   return <form className="space-y-3 rounded-md border bg-slate-50 p-3" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = String(data.get('actualQuantity') ?? '').trim();
     const actualQuantity = Number(value);
     if (value && Number.isSafeInteger(actualQuantity) && actualQuantity >= 0) {
-      onSave({ actualQuantity, note: String(data.get('note') ?? '').trim() });
+      onSave({ actualQuantity, note: String(data.get('note') ?? '').trim(), ...(multiple && { location }) });
     }
   }}>
     <fieldset disabled={disabled} className="grid gap-3">
       <legend className="mb-2 font-semibold">Ghi số lượng thực kiểm · {group.name}</legend>
-      <label className="block text-sm">Số lượng thực kiểm{group.equipmentCodes.length > 1 && ' của cả nhóm'}
-        <input autoFocus required name="actualQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
-          defaultValue={group.count?.actualQuantity ?? ''} className={countInput} />
+      {multiple && <label className="text-sm">Phòng đang đếm<select className={countInput} value={location} onChange={e => setLocation(e.target.value)}>
+        {locations.map(room => <option value={room} key={room}>{room}</option>)}</select></label>}
+      <label className="block text-sm">Số lượng thực kiểm{multiple ? ' tại phòng đã chọn' : group.equipmentCodes.length > 1 && ' của cả nhóm'}
+        <input key={location} autoFocus required name="actualQuantity" type="number" min={0} step={1} max={Number.MAX_SAFE_INTEGER}
+          defaultValue={previous?.actualQuantity ?? ''} className={countInput} />
       </label>
       {hasExtras && <p className="text-sm">Các tài sản đã ghi ở mục Ngoài sổ được tính riêng.</p>}
       <label className="block text-sm">Ghi chú kiểm đếm (nếu có)
-        <textarea name="note" defaultValue={group.count?.note} maxLength={3000} className={countInput + ' min-h-16 py-2'} />
+        <textarea key={location} name="note" defaultValue={previous?.note} maxLength={3000} className={countInput + ' min-h-16 py-2'} />
       </label>
     </fieldset>
     <div className="flex flex-wrap gap-2">

@@ -26,7 +26,8 @@ export function inventoryClInspectorNames(audit: InventoryAudit): string[] {
   const counted = new Set<string>();
   for (const group of audit.productGroups ?? []) {
     if (!group.count) continue;
-    add(group.count.inspectorName);
+    if (group.locationCounts?.length) group.locationCounts.forEach(row => add(row.inspectorName));
+    else add(group.count.inspectorName);
     for (const code of group.equipmentCodes) counted.add(code);
   }
   for (const item of audit.items) {
@@ -263,6 +264,18 @@ export async function inventoryClWorkbook(input: InventoryAudit | InventoryAudit
   }
   if (new Set(audits.map(audit => normalize(audit.period))).size !== 1) throw new Error('Các biên bản phải cùng kỳ kiểm kê.');
   if (new Set(audits.map(audit => audit._id)).size !== audits.length) throw new Error('Một biên bản chỉ được chọn một lần.');
+  const seen = new Set<string>();
+  for (const audit of audits) {
+    const superseded = new Set((audit.productGroups ?? []).filter(group => group.count).flatMap(group => group.equipmentCodes));
+    const codes = [
+      ...audit.items.filter(item => item.presence === 'found' && !superseded.has(item.equipmentCode)).map(item => item.equipmentCode),
+      ...(audit.extras ?? []).flatMap(extra => extra.equipmentCode ? [extra.equipmentCode] : []),
+    ];
+    for (const code of new Set(codes.map(normalize))) {
+      if (seen.has(code)) throw new Error('Có thiết bị đã được ghi tại nhiều bộ phận. Hãy đối chiếu các biên bản trước khi xuất chung.');
+      seen.add(code);
+    }
+  }
   const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   workbook.calcProperties.fullCalcOnLoad = true;
@@ -298,5 +311,37 @@ export async function inventoryClWorkbook(input: InventoryAudit | InventoryAudit
   const signatures = fullWidth(sheet, 'Các thành phần tham gia cùng ký', 65, true, true);
   signatures.getCell(1).alignment = { horizontal: 'center', vertical: 'top' };
   sheet.pageSetup.printArea = 'A1:S' + sheet.rowCount;
+  if (audits.some(audit => audit.fieldWorkflow)) {
+    const appendix = workbook.addWorksheet('Đối chiếu hiện trường');
+    appendix.columns = [
+      ['Biên bản', 28], ['Bộ phận', 28], ['Thiết bị', 32], ['Mã hoặc tem', 25], ['Nơi kiểm', 32],
+      ['Kết quả', 28], ['Căn cứ và kết luận', 55], ['Người ghi', 27], ['Ngày kiểm', 20],
+    ].map(([header, width]) => ({ header: String(header), width: Number(width) }));
+    for (const report of audits) {
+      for (const group of report.productGroups ?? []) {
+        for (const row of group.locationCounts ?? []) {
+          appendix.addRow([report._id, group.department, group.name, '', row.location, 'Thực đếm ' + row.actualQuantity,
+            row.note, row.checkedByName || row.checkedBy, formatStoredDate(row.checkedAt)]);
+        }
+      }
+      for (const visit of report.roomVisits ?? []) {
+        appendix.addRow([report._id, report.department, '', '', visit.location, 'Đã kiểm hết phòng', '', visit.checkedBy, formatStoredDate(visit.checkedAt)]);
+      }
+      for (const item of report.items.filter(row => row.identificationMethod)) {
+        appendix.addRow([report._id, item.department, item.equipmentName, item.equipmentCode, item.observedLocation,
+          item.presence === 'found' ? 'Đã thấy' : 'Không tìm thấy', [item.identityEvidence, item.note].filter(Boolean).join(' · '),
+          item.checkedByName || item.checkedBy, formatStoredDate(item.checkedAt)]);
+      }
+      for (const row of report.fieldObservations ?? []) {
+        appendix.addRow([report._id, report.department, row.equipmentName, row.tag, row.location,
+          ({ pending: 'Chờ đối chiếu', matched: 'Đã ghép mã', extra: 'Đã xác nhận ngoài sổ', excluded: 'Đã giải trình' })[row.status],
+          [row.evidence, row.tagCorrection && 'Đính chính tem ' + row.tagCorrection.observedTag + ' → ' + row.tagCorrection.verifiedCode
+            + ' · ' + row.tagCorrection.evidence + ' · ' + row.tagCorrection.verifiedBy, row.resolutionNote, row.targetCode, row.targetReport].filter(Boolean).join(' · '),
+          row.checkedByName || row.checkedBy, formatStoredDate(row.checkedAt)]);
+      }
+    }
+    appendix.getRow(1).font = { bold: true };
+    appendix.views = [{ state: 'frozen', ySplit: 1 }];
+  }
   return workbook;
 }

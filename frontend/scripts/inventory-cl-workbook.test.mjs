@@ -93,6 +93,15 @@ test('CL workbook reconciles quantity evidence once and retains department, unit
   assert.ok(findRow('A', 'Các thành phần tham gia cùng ký'));
   const single = await inventoryClWorkbook(audit);
   assert.ok(single.getWorksheet('CL'));
+  const fieldReport = {...audit, fieldWorkflow:true, fieldObservations:[{equipmentName:'Máy phòng bên',location:'Kho B',evidence:'Serial XYZ',
+    status:'matched',checkedBy:'HCTH',checkedAt:'2026-12-07',targetCode:'MT-01'}]};
+  const newCopy = new ExcelJS.Workbook();
+  await newCopy.xlsx.load(await (await inventoryClWorkbook(fieldReport)).xlsx.writeBuffer());
+  assert.deepEqual(newCopy.worksheets.map(s=>s.name),['CL','Đối chiếu hiện trường']);
+  assert.equal(newCopy.worksheets[1].getCell('C2').value,'Máy phòng bên');
+  assert.deepEqual(inventoryClRows(fieldReport),rows);
+  const pc = item('MT-01', 'Máy phòng bên', {presence:'found'});
+  await assert.rejects(inventoryClWorkbook([{...audit,items:[pc]},{...legacy,items:[pc]}]), /nhiều bộ phận/);
   const selectedOne = new ExcelJS.Workbook();
   await selectedOne.xlsx.load(await (await inventoryClWorkbook([audit])).xlsx.writeBuffer());
   const selectedSheet = selectedOne.getWorksheet('CL');

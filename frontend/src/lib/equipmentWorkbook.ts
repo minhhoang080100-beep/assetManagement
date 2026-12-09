@@ -5,7 +5,7 @@ import { readWorkbookCell, writeWorkbook } from './excel.ts';
 const headers = {
   code: 'Mã Thiết Bị', name: 'Tên Thiết Bị', specs: 'Cấu hình/Thông số',
   department: 'Đơn vị sử dụng', status: 'Trạng thái', condition: 'Phẩm chất (%)',
-  purchaseYear: 'Năm sử dụng', price: 'Đơn giá (đồng)',
+  purchaseYear: 'Năm sử dụng', price: 'Đơn giá (đồng)', importedCode: 'Mã nguồn',
 } as const;
 type Field = keyof typeof headers;
 type CatalogRow = Pick<Equipment, Field>;
@@ -22,10 +22,18 @@ export function exportEquipmentWorkbook(items: Equipment[]) {
     [headers.code]: item.code, [headers.name]: item.name, [headers.specs]: item.specs ?? '',
     [headers.department]: item.department, [headers.status]: item.status,
     [headers.condition]: item.condition ?? null, [headers.purchaseYear]: item.purchaseYear ?? null,
-    [headers.price]: item.price ?? null,
+    [headers.price]: item.price ?? null, [headers.importedCode]: item.importedCode ?? '',
   }));
   return writeWorkbook('Tai_San', rows, `Danh_sach_tai_san_${new Date().toISOString().split('T')[0]}.xlsx`,
-    [15, 25, 40, 25, 15, 15, 15, 18], Object.values(headers));
+    [25, 25, 40, 32, 15, 15, 15, 18, 25], Object.values(headers));
+}
+
+export async function equipmentWorkbookImportId(file: File) {
+  // Re-selecting the same file after a lost response identifies the same delivery.
+  // A separately named or saved workbook may legitimately list identical new assets.
+  const identity = new Blob([JSON.stringify([file.name, file.lastModified]), file]);
+  const hash = await crypto.subtle.digest('SHA-256', await identity.arrayBuffer());
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
@@ -41,7 +49,7 @@ export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
     if (columns.has(field)) throw new Error(`Dòng 1 có nhiều cột “${headers[field]}”.`);
     columns.set(field, col);
   });
-  const missing = (['code', 'name', 'department'] as const).filter(field => !columns.has(field));
+  const missing = (['name', 'department'] as const).filter(field => !columns.has(field));
   if (missing.length) {
     throw new Error(`Dòng 1 của trang “${sheet.name}” thiếu cột ${missing.map(field => headers[field]).join(', ')}. Hãy dùng mẫu một dòng tiêu đề từ nút Xuất Excel của danh mục thiết bị.`);
   }
@@ -54,7 +62,7 @@ export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
     const text = (field: Field, required = false) => {
       const value = read(field);
       if (typeof value === 'string') return value;
-      if (field === 'code' && typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+      if ((field === 'code' || field === 'importedCode') && typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
       if (value == null && !required) return '';
       throw new Error(`${where(field)} cần nội dung văn bản${required ? ' và không được để trống' : ''}.`);
     };
@@ -72,8 +80,13 @@ export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
     if (status !== null && status !== 'Tốt' && status !== 'Kém phẩm chất') {
       throw new Error(`${where('status')} có giá trị “${status}”. Cho phép Tốt, Kém phẩm chất hoặc ô trống. Trạng thái sửa chữa và thanh lý cần hồ sơ nghiệp vụ.`);
     }
+    const code = text('code');
+    const source = text('importedCode');
+    if (code && source && code !== source && !/^CNT-TB-/i.test(code.normalize('NFKC'))) {
+      throw new Error(`Dòng ${row.number} có hai mã khác nhau. Khi nhập thiết bị mới, hãy điền mã cũ vào cột “Mã nguồn” và để trống cột “Mã Thiết Bị”.`);
+    }
     return {
-      code: text('code', true), name: text('name', true), specs: text('specs'),
+      code: code || source, name: text('name', true), specs: text('specs'),
       department: text('department', true), status,
       condition: numeric('condition', 0, 100), purchaseYear: numeric('purchaseYear', 1990, 2100),
       price: numeric('price', 0),
@@ -87,7 +100,7 @@ export async function readEquipmentWorkbook(file: File): Promise<CatalogRow[]> {
     const key = item.code.normalize('NFKC').toLocaleLowerCase('vi');
     const first = firstRows.get(key);
     if (first !== undefined) throw new Error(`Dòng ${rowNumber} trùng mã thiết bị “${item.code}” với dòng ${first}.`);
-    firstRows.set(key, rowNumber);
+    if (key) firstRows.set(key, rowNumber);
     items.push(item);
   });
   if (!items.length) throw new Error('Trang danh mục có tiêu đề nhưng chưa có dòng thiết bị.');

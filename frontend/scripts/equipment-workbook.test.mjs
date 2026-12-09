@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
-import { exportEquipmentWorkbook, readEquipmentWorkbook } from '../src/lib/equipmentWorkbook.ts';
+import { equipmentWorkbookImportId, exportEquipmentWorkbook, readEquipmentWorkbook } from '../src/lib/equipmentWorkbook.ts';
 
 async function fileWithRows(rows) {
   const book = new ExcelJS.Workbook();
@@ -42,7 +42,7 @@ test('template aliases accept missing optional columns and reject bad rows by wo
   const [formula] = await readEquipmentWorkbook(await fileWithRows([headers, [...valid, { formula: '1-1', result: 0 }]]));
   assert.equal(formula.condition, 0);
   for (const [invalid, label] of [
-    [['', 'Máy', 'Kho'], 'Mã Thiết Bị'], [['X', ' ', 'Kho'], 'Tên Thiết Bị'],
+    [['X', ' ', 'Kho'], 'Tên Thiết Bị'],
     [['X', 'Máy', null], 'Đơn vị sử dụng'], [['X', 'Máy', 'Kho', 105], 'Phẩm chất (%)'],
     [['X', 'Máy', 'Kho', null, false], 'Đơn giá (đồng)'],
     [['X', 'Máy', 'Kho', null, null, '2022.2'], 'Năm sử dụng'],
@@ -59,4 +59,17 @@ test('template aliases accept missing optional columns and reject bad rows by wo
   await assert.rejects(readEquipmentWorkbook(raw), /Dòng 1.*mẫu một dòng tiêu đề/);
   const conflicting = await fileWithRows([['Mã', 'Mã Thiết Bị', 'Tên', 'Đơn vị'], ['1', '2', 'Bàn', 'Kho']]);
   await assert.rejects(readEquipmentWorkbook(conflicting), /Dòng 1.*nhiều cột/);
+});
+
+test('a delivery may contain repeated unlabelled assets and optionally an original code', async () => {
+  const file = await fileWithRows([
+    ['Tên', 'Đơn vị', 'Mã nguồn'], ['Bàn', 'Kho'], ['Bàn', 'Kho'], ['Máy in', 'Kho', 'A-01'],
+  ]);
+  assert.deepEqual((await readEquipmentWorkbook(file)).map(item => item.code), ['', '', 'A-01']);
+  const copy = new File([file], file.name, { lastModified: file.lastModified });
+  assert.equal(await equipmentWorkbookImportId(copy), await equipmentWorkbookImportId(file));
+  const next = new File([file], 'dot-mua-thu-hai.xlsx', { lastModified: file.lastModified });
+  assert.notEqual(await equipmentWorkbookImportId(next), await equipmentWorkbookImportId(file));
+  const conflicting = await fileWithRows([['Mã', 'Mã nguồn', 'Tên', 'Đơn vị'], ['A', 'B', 'Máy', 'Kho']]);
+  await assert.rejects(readEquipmentWorkbook(conflicting), /Dòng 2 có hai mã khác nhau/);
 });

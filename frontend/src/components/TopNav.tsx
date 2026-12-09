@@ -110,6 +110,7 @@ export default function TopNav({ user, onLogout }: TopNavProps) {
   const navigationItems = [
     { to: '/', label: 'Tổng quan', icon: Home, end: true },
     { to: '/equipment', label: 'Thiết bị', icon: Package, end: false },
+    { to: '/movements', label: 'Bàn giao', icon: ClipboardList, end: false },
     { to: '/maintenance', label: 'Sửa chữa', icon: Wrench, end: false },
     { to: '/procurement', label: 'Mua sắm', icon: CalendarCheck, end: false },
     { to: '/maintenance-plan', label: 'Bảo dưỡng', icon: ClipboardList, end: false },

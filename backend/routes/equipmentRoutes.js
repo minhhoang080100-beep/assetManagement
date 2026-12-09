@@ -1,48 +1,153 @@
 import { Router } from 'express';
 import Equipment from '../models/Equipment.js';
-import RepairRequest from '../models/RepairRequest.js';
-import MaintenancePlan from '../models/MaintenancePlan.js';
-import { CLOSED_MAINTENANCE_ITEMS } from '../helpers/maintenanceStatus.js';
-import DisposalRequest from '../models/DisposalRequest.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import {
-  bulkEquipmentSchema,
+  equipmentImportRequestSchema,
   createEquipmentSchema,
   updateEquipmentSchema,
 } from '../helpers/schemas.js';
 import { forbid, requireHcth } from '../helpers/accessControl.js';
-import { equipmentReadScope, visibleEquipment } from '../helpers/equipmentReadScope.js';
-import { getDepartmentPrefix } from '../helpers/constants.js';
-import { generateSequentialCode } from '../helpers/codeGenerator.js';
-import { findDuplicateEquipmentCodes, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
-import { equipmentReferenceFilter, unreservedEquipmentFilter } from '../helpers/equipmentWorkflowReservation.js';
+import { equipmentReadScope, identifiableEquipment, visibleEquipment } from '../helpers/equipmentReadScope.js';
+import DisposalRequest from '../models/DisposalRequest.js';
+import { lockBusinessActor } from '../helpers/businessActor.js';
+import { canUserApproveScope } from '../helpers/delegation.js';
+import { allocateDepartmentEquipmentBatch } from '../helpers/equipmentCodes.js';
+import { equipmentTagFilter } from '../helpers/equipmentIdentity.js';
+import { findDuplicateEquipmentCodes, prepareEquipmentImport, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
+import { unreservedEquipmentFilter } from '../helpers/equipmentWorkflowReservation.js';
+import { buildAssetProfileUpdate, commonFields, fieldsByType, profileUpdateSchema, rootFields } from '../helpers/assetProfile.js';
+import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
+import assetLocationRoutes from './assetLocationRoutes.js';
+import equipmentDepartmentRoutes from './equipmentDepartmentRoutes.js';
+import { resolveAssetLocation } from '../helpers/assetLocation.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 
 const router = Router();
+router.use('/locations/directory', assetLocationRoutes);
+router.use('/departments/codes', equipmentDepartmentRoutes);
 
 // GET /api/equipments
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
     const scope = await equipmentReadScope(req.user);
-    const equipments = await Equipment.find({ ...scope, archivedAt: null }).sort({ createdAt: -1 });
+    const equipments = await Equipment.find({ ...scope, archivedAt: null }).select('-assetProfile.changes').sort({ createdAt: -1 });
     res.json(equipments.map(equipment => visibleEquipment(req.user, equipment)));
   } catch (error) {
     next(error);
   }
 });
 
+router.get('/profile/fields', authMiddleware, (_req, res) => res.json({ commonFields, fieldsByType, rootFields }));
+
+router.get('/:code/components', authMiddleware, async (req, res, next) => {
+  try {
+    const scope = await equipmentReadScope(req.user);
+    const asset = await Equipment.findOne({ $and: [equipmentTagFilter(req.params.code), scope, identifiableEquipment] })
+      .select('code assetProfile.values.parentCode').lean();
+    if (!asset) return res.status(404).json({ message: 'Không tìm thấy thiết bị trong phạm vi được xem.' });
+    const parentCode = asset.assetProfile?.values?.parentCode;
+    const relations = [{ 'assetProfile.values.parentCode': asset.code }];
+    if (parentCode) relations.push({ code: parentCode });
+    const related = await Equipment.find({ archivedAt: null, $and: [scope, { $or: relations }] })
+      .select('code name department status').sort({ code: 1 }).lean();
+    return res.json({ parent: related.find(row => row.code === parentCode) || null, components: related.filter(row => row.code !== parentCode) });
+  } catch (error) { return next(error); }
+});
+
+async function updateAssemblyParents(asset, body, username, session) {
+  const previous = asset.assetProfile?.values?.parentCode || '';
+  const next = body.values.parentCode;
+  if (next === undefined || next === previous) return false;
+  const conflict = message => Object.assign(new Error(message), { statusCode: 409 });
+  if (next) {
+    if (next === asset.code) throw conflict('Thiết bị không thể làm thành phần của chính nó.');
+    if (await Equipment.exists({ archivedAt: null, 'assetProfile.values.parentCode': asset.code }).session(session)) {
+      throw conflict('Thiết bị đang có thành phần riêng. Hãy tách thành phần trước khi ghép vào bộ khác.');
+    }
+  }
+  // Write both endpoints in this transaction. Concurrent A -> B and B -> A
+  // must conflict and recheck the structure before either can create a cycle.
+  for (const [parentCode, attaching] of [[previous, false], [next, true]]) {
+    if (!parentCode) continue;
+    const parentFilter = attaching ? {
+      archivedAt: null, status: { $ne: 'Thanh lý' }, 'assetProfile.values.parentCode': null,
+      ...unreservedEquipmentFilter(),
+    } : {};
+    const changed = await Equipment.updateOne({ code: parentCode, ...parentFilter }, {
+      $inc: { 'assetProfile.revision': 1 },
+      $push: { 'assetProfile.changes': { recordedAt: new Date(), username, observedOn: body.observedOn,
+        source: body.source, assessment: body.assessment,
+        fields: [{ key: 'component', before: attaching ? '' : asset.code, after: attaching ? asset.code : '' }] } },
+    }, { session, runValidators: true });
+    if (!changed.matchedCount && attaching) {
+      throw conflict('Mã thiết bị chính chưa phù hợp. Hãy chọn thiết bị đang hoạt động, chưa thuộc bộ khác và đã kết thúc hồ sơ sửa chữa, bảo dưỡng hoặc thanh lý đang mở.');
+    }
+  }
+  return true;
+}
+
+router.put('/:code/profile', authMiddleware, requireHcth, validateBody(profileUpdateSchema), async (req, res, next) => {
+  try {
+    const updated = await withTransactionalAudit(async ({ session, audit }) => {
+      await lockBusinessActor(req.user, session);
+      const filter = { code: req.params.code, archivedAt: null };
+      const asset = await Equipment.findOne(filter).session(session).lean();
+      if (!asset) throw Object.assign(new Error('Không tìm thấy thiết bị.'), { statusCode: 404 });
+      if (asset.status === 'Thanh lý') throw Object.assign(new Error('Hồ sơ đã thanh lý.'), { statusCode: 409 });
+      await assertOwnedAttachmentPaths(req.user, req.body.photos, {
+        session, allowExisting: asset.assetProfile?.photos || [], requireHcthUpload: true,
+      });
+      const values = { ...req.body.values };
+      if (req.body.tagStatus === 'VERIFIED') {
+        values.locationId = req.body.locationId || '';
+        if (req.body.locationId) {
+          const location = await resolveAssetLocation(req.body.locationId, req.body.observedOn, session);
+          values.tagLocation = location.label;
+          values.locationId = location.id;
+        }
+      }
+      const update = buildAssetProfileUpdate(asset, { ...req.body, values }, req.user.username);
+      const assemblyChanged = await updateAssemblyParents(asset, req.body, req.user.username, session);
+      const revision = req.body.expectedRevision;
+      const revisionFilter = revision ? { 'assetProfile.revision': revision } : {
+        $or: [{ 'assetProfile.revision': 0 }, { 'assetProfile.revision': null }],
+      };
+      const result = await Equipment.findOneAndUpdate({ ...filter,
+        $and: [revisionFilter, assemblyChanged ? unreservedEquipmentFilter() : {}],
+      }, update, {
+        session, runValidators: true, returnDocument: 'after',
+      });
+      if (!result) throw Object.assign(new Error('Hồ sơ đã thay đổi. Hãy tải lại.'), { statusCode: 409 });
+      await audit({ action: 'CẬP NHẬT', entity: 'Thiết bị', entityId: result.code,
+        user: req.user.username, details: `Cập nhật lý lịch thiết bị (lần ${result.assetProfile.revision})` });
+      return result;
+    });
+    return res.json(updated);
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    return next(error);
+  }
+});
+
 // GET /api/equipments/:code
 router.get('/:code', authMiddleware, async (req, res, next) => {
   try {
-    const filter = { code: req.params.code, archivedAt: null };
+    const filter = { $and: [equipmentTagFilter(req.params.code), identifiableEquipment] };
     const scope = await equipmentReadScope(req.user);
-    const equipment = await Equipment.findOne({ ...filter, ...scope });
+    const equipment = await Equipment.findOne({ $and: [filter, scope] });
     if (!equipment) {
       if (await Equipment.exists(filter)) return forbid(res);
       return res.status(404).json({ message: 'Equipment not found' });
     }
-    res.json(visibleEquipment(req.user, equipment));
+    const visible = visibleEquipment(req.user, equipment);
+    const canReadDecision = req.user.role !== 'DEPUTY_DIRECTOR' || req.user.department === equipment.department || canUserApproveScope(req.user, 'DISPOSAL');
+    if (equipment.status === 'Thanh lý' && canReadDecision) {
+      const disposal = await DisposalRequest.findOne({ equipmentId: equipment._id, status: 'Đã thanh lý' })
+        .select('decisionReference approvedDate execution completedDate writeOff.recordedAt').sort({ completedDate: -1 }).lean();
+      if (disposal) return res.json({ ...(visible.toObject?.() ?? visible), disposalReceipt: disposal });
+    }
+    res.json(visible);
   } catch (error) {
     next(error);
   }
@@ -52,21 +157,23 @@ router.get('/:code', authMiddleware, async (req, res, next) => {
 router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema), async (req, res, next) => {
   try {
     const { typeCode = 'TB', ...payload } = req.body;
-    const purchaseYear = payload.purchaseYear || new Date().getFullYear();
-    const year = String(purchaseYear).slice(-2);
     const equipment = await withTransactionalAudit(async ({ session, audit }) => {
-      const code = payload.code || await generateSequentialCode({
-        key: 'equipment',
-        prefix: `${getDepartmentPrefix(payload.department)}-${typeCode}.${year}`,
-        model: Equipment,
-        session,
-      });
+      const { department, codes: [code] } = await allocateDepartmentEquipmentBatch(payload.department, 1, session);
+      const recordedAt = new Date();
+      const initialFacts = ['typeCode', 'purchaseYear', 'price', 'specs'].filter(key =>
+        req.body[key] != null && req.body[key] !== '').map(key => ({ key, before: '', after: String(req.body[key]) }));
       const created = new Equipment({
         ...payload,
+        department,
         code,
-        purchaseYear,
-        status: payload.status || 'Tốt',
-        condition: payload.condition ?? 100,
+        assetProfile: { typeCode, revision: 0, changes: initialFacts.length ? [{
+          source: 'Khai báo khi tạo hồ sơ', username: req.user.username, assessment: 'REPORTED', recordedAt,
+          observedOn: recordedAt.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }), fields: initialFacts,
+        }] : [] },
+        purchaseYear: payload.purchaseYear ?? null,
+        price: payload.price ?? null,
+        status: payload.status ?? null,
+        condition: payload.condition ?? null,
       });
       await created.save({ session });
       await audit({
@@ -85,9 +192,9 @@ router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema
 });
 
 // POST /api/equipments/bulk
-router.post('/bulk', authMiddleware, requireHcth, validateBody(bulkEquipmentSchema), async (req, res, next) => {
+router.post('/bulk', authMiddleware, requireHcth, validateBody(equipmentImportRequestSchema), async (req, res, next) => {
   try {
-    const items = req.body;
+    const { items, importId } = Array.isArray(req.body) ? { items: req.body } : req.body;
     const duplicateGroups = findDuplicateEquipmentCodes(items);
     if (duplicateGroups.length > 0) {
       return res.status(409).json({
@@ -95,18 +202,8 @@ router.post('/bulk', authMiddleware, requireHcth, validateBody(bulkEquipmentSche
       });
     }
     const inserted = await withTransactionalAudit(async ({ session, audit }) => {
-      const codes = items.map((item) => item.code);
-      const existing = await Equipment.find({ code: { $in: codes } })
-        .collation({ locale: 'vi', strength: 2 })
-        .select('code')
-        .session(session)
-        .lean();
-      if (existing.length > 0) {
-        throw Object.assign(new Error(
-          `Mã tài sản đã tồn tại: ${existing.slice(0, 10).map((item) => item.code).join(', ')}. Chưa ghi dòng nào.`,
-        ), { statusCode: 409 });
-      }
-      const created = await Equipment.insertMany(items, { ordered: true, session });
+      const records = await prepareEquipmentImport(items, importId, session);
+      const created = await Equipment.insertMany(records, { ordered: true, session });
       await audit({
         action: 'NHẬP KHO',
         entity: 'Thiết bị',
@@ -119,6 +216,9 @@ router.post('/bulk', authMiddleware, requireHcth, validateBody(bulkEquipmentSche
     res.status(201).json({ message: `Đã nhập thành công ${inserted.length} thiết bị`, count: inserted.length });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    if (error.code === 11000 && error.keyPattern?._id) {
+      return res.status(409).json({ message: 'Thiết bị vừa được đăng ký trong một lần nhập khác. Chưa ghi thêm dòng nào.' });
+    }
     next(error);
   }
 });
@@ -183,44 +283,34 @@ router.put('/:code', authMiddleware, requireHcth, validateBody(updateEquipmentSc
       });
     }
     if (req.body.department && req.body.department !== current.department) {
-      const [activeRepair, activeMaintenance, activeDisposal] = await Promise.all([
-        RepairRequest.exists({
-          archivedAt: null,
-          status: { $in: ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'] },
-          ...equipmentReferenceFilter(current),
-        }),
-        MaintenancePlan.exists({
-          archivedAt: null,
-          status: { $in: ['Đang lập', 'Chờ duyệt', 'TGĐ phê duyệt'] },
-          items: {
-            $elemMatch: {
-              status: { $nin: CLOSED_MAINTENANCE_ITEMS },
-              ...equipmentReferenceFilter(current),
-            },
-          },
-        }),
-        DisposalRequest.exists({
-          status: { $in: ['Chờ duyệt', 'TGĐ phê duyệt'] },
-          ...equipmentReferenceFilter(current, { idFields: ['equipmentId', 'activeEquipmentId'] }),
-        }),
-      ]);
-      if (activeRepair || activeMaintenance || activeDisposal) {
-        return res.status(409).json({
-          message: 'Không được chuyển đơn vị khi tài sản còn hồ sơ sửa chữa, bảo dưỡng hoặc thanh lý chưa kết thúc.',
-        });
-      }
+      return res.status(409).json({ message: 'Hãy lập phiếu điều chuyển để thay đổi đơn vị quản lý.' });
     }
-    const requiresUnreserved = (req.body.department !== undefined && req.body.department !== current.department)
-      || req.body.status !== undefined;
+    const { department: _department, ...fields } = req.body;
+    const changedProfileFields = rootFields.filter(key => Object.hasOwn(fields, key));
+    const update = { $set: fields };
+    const revision = current.assetProfile?.revision || 0;
+    let profileFilter = {};
+    if (changedProfileFields.length) {
+      profileFilter = revision ? { 'assetProfile.revision': revision } : {
+        $or: [{ 'assetProfile.revision': 0 }, { 'assetProfile.revision': null }],
+      };
+      update.$inc = { 'assetProfile.revision': 1 };
+      const now = new Date();
+      update.$push = { 'assetProfile.changes': {
+        recordedAt: now, observedOn: now.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }),
+        username: req.user.username, source: 'Cập nhật danh mục', assessment: 'REPORTED',
+        fields: changedProfileFields.map(key => ({ key, before: String(current[key] ?? ''), after: String(fields[key] ?? '') })),
+      } };
+    }
     const equipment = await withTransactionalAudit(async ({ session, audit }) => {
       const updated = await Equipment.findOneAndUpdate(
         {
           _id: current._id,
           archivedAt: null,
           status: current.status,
-          ...(requiresUnreserved ? unreservedEquipmentFilter() : {}),
+          $and: [profileFilter, fields.status !== undefined ? unreservedEquipmentFilter() : {}],
         },
-        req.body,
+        update,
         { returnDocument: 'after', runValidators: true, session },
       );
       if (!updated) {

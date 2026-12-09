@@ -12,6 +12,7 @@ import {
 import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
+import AssetTrackingPanel from '../components/AssetTrackingPanel';
 import { formatStoredDate } from '../lib/storedDate';
 import type { AuthUser, Equipment, Procurement, Repair } from '../lib/types';
 
@@ -265,6 +266,7 @@ export default function Dashboard() {
         </div>
       )}
 
+      {['HCTH', 'DIRECTOR'].includes(user.role) && <AssetTrackingPanel />}
       {isEmpty && (
         <section className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center" aria-labelledby="dashboard-empty-title">
           <Package className="mx-auto h-8 w-8 text-slate-500" aria-hidden="true" />

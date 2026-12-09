@@ -96,10 +96,9 @@ async function runTests() {
 
   // Test 2.2: Tạo thiết bị mới
   const newEq = await apiCall('POST', '/api/equipments', {
-    code: 'TEST-API-001',
     name: 'Máy tính Test API',
     specs: 'Intel i7, 16GB RAM',
-    department: 'Phòng Test',
+    department: 'Cửa Lò - Phòng Kế toán tổng hợp',
     status: 'Tốt',
     condition: 100,
     purchaseYear: 2026
@@ -107,15 +106,17 @@ async function runTests() {
   log('2.2 Tạo thiết bị mới', newEq.status === 201, `Code: ${newEq.data?.code}`);
 
   // Test 2.3: Lấy chi tiết thiết bị
-  const eqDetail = await apiCall('GET', '/api/equipments/TEST-API-001');
-  log('2.3 GET chi tiết thiết bị', eqDetail.ok && eqDetail.data?.code === 'TEST-API-001', `Name: ${eqDetail.data?.name}`);
+  if (!newEq.data?.code) throw new Error('Không nhận được mã của thiết bị thử.');
+  const testEquipmentPath = `/api/equipments/${encodeURIComponent(newEq.data.code)}`;
+  const eqDetail = await apiCall('GET', testEquipmentPath);
+  log('2.3 GET chi tiết thiết bị', eqDetail.ok && eqDetail.data?.code === newEq.data.code, `Name: ${eqDetail.data?.name}`);
 
   // Test 2.4: Cập nhật thiết bị
-  const eqUpdate = await apiCall('PUT', '/api/equipments/TEST-API-001', { name: 'Máy tính Test UPDATED', specs: 'Intel i9, 32GB RAM' });
+  const eqUpdate = await apiCall('PUT', testEquipmentPath, { name: 'Máy tính Test UPDATED', specs: 'Intel i9, 32GB RAM' });
   log('2.4 Cập nhật thiết bị', eqUpdate.ok && eqUpdate.data?.name === 'Máy tính Test UPDATED', `New name: ${eqUpdate.data?.name}`);
 
   // Test 2.5: Ghi nhận bảo dưỡng
-  const maint = await apiCall('POST', '/api/equipments/TEST-API-001/maintenance', {
+  const maint = await apiCall('POST', `${testEquipmentPath}/maintenance`, {
     type: 'Bảo dưỡng',
     description: 'Vệ sinh bụi, thay keo tản nhiệt CPU'
   });
@@ -134,7 +135,7 @@ async function runTests() {
   log('2.7 Thiết bị không tồn tại → 404', eq404.status === 404, `Status: ${eq404.status}`);
 
   // Test 2.8: Xóa thiết bị test
-  const eqDel = await apiCall('DELETE', '/api/equipments/TEST-API-001');
+  const eqDel = await apiCall('DELETE', testEquipmentPath);
   log('2.8 Xóa thiết bị', eqDel.ok, `Message: ${eqDel.data?.message}`);
   await apiCall('DELETE', '/api/equipments/BULK-001');
   await apiCall('DELETE', '/api/equipments/BULK-002');
@@ -359,7 +360,7 @@ async function runTests() {
   TOKEN = loginOk.data?.token;
   // Clean up auto-created equipments from procurement import
   const allEq = await apiCall('GET', '/api/equipments');
-  const testEqs = allEq.data?.filter(e => e.code.startsWith('TB-MUA'));
+  const testEqs = allEq.data?.filter(e => testProcId && e.procurementSource?.requestId === testProcId);
   for (const eq of (testEqs || [])) {
     await apiCall('DELETE', `/api/equipments/${eq.code}`);
   }

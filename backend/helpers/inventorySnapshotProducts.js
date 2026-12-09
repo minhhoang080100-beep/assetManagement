@@ -14,11 +14,12 @@ export function snapshotProducts(report) {
     const department = normalized(item.department);
     const ledger = ledgers.get(item.equipmentCode);
     const identity = name && department && item.equipmentCode
-      ? JSON.stringify([department, name, normalized(item.specs), String(ledger?._id ?? '')])
+      ? JSON.stringify([department, name, normalized(item.specs), String(ledger?._id ?? ''), item.countPolicy ?? 'group'])
       : Symbol(); // Retain an incomplete legacy entry as a separate row.
     let group = grouped.get(identity);
     if (!group) {
       group = { name: item.equipmentName, department: item.department, ...(item.specs && { specs: item.specs }),
+        ...(item.countPolicy && { countPolicy: item.countPolicy }),
         ...(ledger && { ledgerReference: ledger.reference }), equipmentCodes: [], individualFound: 0, individualMissing: 0 };
       grouped.set(identity, group);
     }

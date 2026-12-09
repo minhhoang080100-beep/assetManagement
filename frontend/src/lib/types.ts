@@ -36,6 +36,18 @@ export interface UploadResponse {
   url: string;
 }
 
+export interface AssetLocation {
+  id: string;
+  label: string;
+  site: string;
+  building?: string;
+  floor?: string;
+  room: string;
+  active: boolean;
+  effectiveOn: string;
+  revision: number;
+}
+
 export interface EquipmentHistoryEvent {
   _id?: string;
   sourceId?: string;
@@ -45,13 +57,33 @@ export interface EquipmentHistoryEvent {
 }
 
 export interface Equipment {
+  archivedAt?: string;
+  disposalReceipt?: Pick<DisposalRequest, 'decisionReference' | 'approvedDate' | 'completedDate' | 'execution' | 'writeOff'>;
+  assetProfile?: {
+    typeCode?: string;
+    revision?: number;
+    values?: Record<string, string | null>;
+    tagStatus?: 'UNTAGGED' | 'PRINTED' | 'VERIFIED' | 'REPRINT';
+    photos?: string[];
+    changes?: Array<{
+      username: string;
+      observedOn: string;
+      recordedAt: string;
+      source: string;
+      assessment: 'REPORTED' | 'VERIFIED';
+      fields: Array<{ key: string; before: string; after: string }>;
+    }>;
+  };
   _id?: string;
   id?: string;
   code: string;
+  importedCode?: string;
   name: string;
   specs?: string;
   custodianName?: string;
   accessories?: string;
+  supplier?: string;
+  warrantyUntil?: string;
   department: string;
   status: 'Tốt' | 'Đang sửa chữa' | 'Kém phẩm chất' | 'Thanh lý' | null;
   condition?: number | null;
@@ -146,6 +178,7 @@ export interface ProcurementHandover {
 
 export interface ProcurementItemAcceptance {
   itemId: string;
+  typeCode?: string;
   acceptedQuantity: number;
   condition: string;
   serialNumbers?: string[];
@@ -402,6 +435,8 @@ export interface InventoryProductCount {
 }
 
 export interface InventoryProductGroup {
+  countPolicy?: 'individual' | 'group';
+  locationCounts?: (InventoryProductCount & { location: string })[];
   key: string;
   name: string;
   department: string;
@@ -414,6 +449,11 @@ export interface InventoryProductGroup {
 }
 
 export interface InventoryAudit extends InventoryArchive {
+  fieldWorkflow?: boolean;
+  fieldLocations?: string[];
+  roomVisits?: { checkedBy: string; checkedAt: string; location: string }[];
+  campaignId?: string;
+  fieldObservations?: InventoryFieldObservation[];
   inventoryMode?: 'quantity';
   _id: string;
   title: string;
@@ -451,8 +491,14 @@ export type InventoryPresence = 'unchecked' | 'found' | 'missing';
 export type InventoryActualStatus = Exclude<Equipment['status'], 'Thanh lý' | null>;
 
 export interface InventoryItem {
+  countPolicy?: 'individual' | 'group';
+  serial?: string;
+  observedLocation?: string;
+  identificationMethod?: 'tag' | 'evidence' | 'reconciled' | 'missing';
+  identityEvidence?: string;
   equipmentId?: string;
   equipmentCode: string;
+  importedCode?: string;
   equipmentName: string;
   specs?: string;
   department: string;
@@ -470,6 +516,25 @@ export interface InventoryItem {
   reconciliationNote?: string;
 }
 
+export interface InventoryFieldObservation {
+  _id: string;
+  equipmentName: string;
+  location: string;
+  tag?: string;
+  evidence: string;
+  photo?: string;
+  status: 'pending' | 'matched' | 'extra' | 'excluded';
+  checkedBy: string;
+  checkedByName?: string;
+  checkedAt: string;
+  resolutionNote?: string;
+  targetCode?: string;
+  targetReport?: string;
+  tagCorrection?: { observedTag: string; verifiedCode: string; evidence: string; verifiedBy: string; verifiedAt: string };
+  extraId?: string;
+  resolvedBy?: string;
+}
+
 export interface InventoryExtra {
   _id: string;
   equipmentName: string;
@@ -484,6 +549,11 @@ export interface InventoryExtra {
 }
 
 export interface DisposalRequest extends InventoryArchive {
+  observationId?: string;
+  inspection?: { finding?: string; technicalOpinion?: string; inspectedBy?: string; inspectedAt?: string };
+  decisionReference?: string;
+  execution?: { method?: 'Bàn giao thu hồi' | 'Tiêu hủy'; reference?: string; recipient?: string; performedOn?: string };
+  writeOff?: { reference?: string; effectiveOn?: string; recordedBy?: string; recordedAt?: string };
   _id: string;
   equipmentId?: string;
   equipmentCode: string;

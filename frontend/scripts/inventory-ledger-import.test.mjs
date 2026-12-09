@@ -34,6 +34,10 @@ test('the report template round-trips missing, zero and positive book figures an
     await assert.rejects(readLedgerWorkbook(file, { ...audit, ...fields }), /Kỳ kiểm kê hoặc đơn vị/);
   }
   await assert.rejects(readLedgerWorkbook(file, { ...audit, quantityLines: [{ reference: '02', equipmentCodes: [] }] }), /Trùng tham chiếu/);
+  const imported = { ...audit, items: [{ equipmentCode: 'CNT-TB-CL-KTH-001', importedCode: 'a01', department }, audit.items[1]] };
+  assert.deepEqual((await readLedgerWorkbook(file, imported)).lines[1].equipmentCodes, ['CNT-TB-CL-KTH-001', 'A02']);
+  sheet.addRow(['04', 'Máy in', 1, 'Theo mã', 'CNT-TB-CL-KTH-001']);
+  await assert.rejects(readLedgerWorkbook(await fileFor(book), imported), /đã thuộc một dòng sổ/);
 });
 
 test('optional units in older templates are read by header while required headers are verified', async () => {

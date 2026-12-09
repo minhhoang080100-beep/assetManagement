@@ -18,10 +18,27 @@ function namesById<T extends { equipmentName: string }>(rows: T[], id: (row: T) 
 export const inventoryDeviceNames = (items: InventoryItem[]) => namesById(items, item => item.equipmentCode);
 export const inventoryExtraNames = (extras: InventoryExtra[]) => namesById(extras, extra => extra._id);
 
-export function exactInventoryCodes(codes: string[], search: string): Set<string> {
-  const tag = search.trim();
+export function inventoryTagCode(value: string): string {
+  const raw = value.trim();
+  if (!/^https?:\/\//i.test(raw)) return raw;
+  try {
+    const path = new URL(raw).pathname.match(/^\/equipment\/([^/]+)\/?$/u);
+    return path ? decodeURIComponent(path[1]) : '';
+  } catch { return ''; }
+}
+
+type ItemTag = Pick<InventoryItem, 'equipmentCode' | 'importedCode'>;
+
+export const normalizeTag = (code: string) => code.trim().normalize('NFKC').toLocaleLowerCase('vi');
+
+export function matchesInventoryTag(item: ItemTag, tag: string): boolean {
+  return Boolean(tag && (item.equipmentCode === tag || (item.importedCode && normalizeTag(item.importedCode) === normalizeTag(tag))));
+}
+
+export function exactInventoryCodes(items: ItemTag[], search: string): Set<string> {
+  const tag = inventoryTagCode(search);
   if (!tag) return new Set();
-  if (codes.includes(tag)) return new Set([tag]);
-  const normalized = tag.normalize('NFC').toLocaleLowerCase('vi');
-  return new Set(codes.filter(code => code.trim().normalize('NFC').toLocaleLowerCase('vi') === normalized));
+  const exact = items.filter(item => matchesInventoryTag(item, tag));
+  const matches = exact.length ? exact : items.filter(item => normalizeTag(item.equipmentCode) === normalizeTag(tag));
+  return new Set(matches.map(item => item.equipmentCode));
 }

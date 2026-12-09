@@ -15,11 +15,11 @@ import {
 } from '../helpers/schemas.js';
 import { canAccessDepartment, departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
-import { generateSequentialCode } from '../helpers/codeGenerator.js';
+import { allocateDepartmentEquipmentBatch } from '../helpers/equipmentCodes.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 import { getAnnualProcurementDeadlines, isAnnualProcurement, normalizeProcurementYear } from '../helpers/procurementTimeline.js';
 import { addRetentionYears, getEffectiveNoticeDeadline, isPastDeadline } from '../helpers/procurementNotice.js';
-import { assertBusinessDayOrder, getIctYear, parseNonFutureWorkflowDate, parseWarrantyDate } from '../helpers/workflowDates.js';
+import { assertBusinessDayOrder, parseNonFutureWorkflowDate, parseWarrantyDate } from '../helpers/workflowDates.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import { CONTRACT_REQUIRED_MESSAGE, CONTRACT_THRESHOLD, missingProcurementContract, normalizeSupplier, requiresProcurementContract } from '../helpers/procurementContract.js';
 
@@ -531,24 +531,37 @@ router.post('/:id/import', authMiddleware, requireHcth, validateBody(importProcu
           assertBusinessDayOrder(handoverDate, current.commercialSubmittedAt, 'Ngày bàn giao không được trước ngày chọn nhà cung cấp.');
           assertBusinessDayOrder(handoverDate, current.contractApprovedAt, 'Ngày bàn giao không được trước ngày TGĐ duyệt hợp đồng.');
         }
+        const quantity = current.items.reduce((total, item) => total + item.quantity, 0);
+        const { department, codes } = await allocateDepartmentEquipmentBatch(current.department, quantity, session);
+        const observedOn = handoverDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
         const equipmentPayloads = [];
         for (const item of current.items) {
           const itemAcceptance = acceptanceByItem.get(String(item._id));
           for (let unitIndex = 0; unitIndex < item.quantity; unitIndex += 1) {
-            const code = await generateSequentialCode({
-              key: 'equipment',
-              prefix: 'TB-MUA',
-              model: Equipment,
-              session,
-            });
+            const serial = itemAcceptance.serialNumbers?.[unitIndex];
+            const values = { handoverOn: observedOn, conditionNote: itemAcceptance.condition, ...(serial ? { serial } : {}) };
             equipmentPayloads.push({
-              code,
+              code: codes[equipmentPayloads.length],
               name: item.name,
               specs: item.specs || `Theo phiếu ĐNMS ${current._id.toString().slice(-6)}`,
-              department: current.department,
+              department,
               status: 'Tốt',
               condition: 100,
-              purchaseYear: getIctYear(handoverDate),
+              purchaseYear: null,
+              assetProfile: {
+                typeCode: itemAcceptance.typeCode || 'TB', revision: 1, values,
+                changes: [{
+                  recordedAt: new Date(), observedOn, source: `Nghiệm thu BM.HCTH.05.03 · ${current.title}`,
+                  username: req.user.username, assessment: 'VERIFIED',
+                  fields: Object.entries({ ...values, ...(itemAcceptance.typeCode ? { typeCode: itemAcceptance.typeCode } : {}) })
+                    .map(([key, value]) => ({ key, before: '', after: value })),
+                }, {
+                  recordedAt: new Date(), observedOn, source: `Dự toán đề nghị mua sắm · ${current.title}`,
+                  username: req.user.username, assessment: 'REPORTED',
+                  fields: [{ key: 'price', before: '', after: String(item.estimatedPrice ?? '') },
+                    ...(item.specs ? [{ key: 'specs', before: '', after: item.specs }] : [])],
+                }],
+              },
               price: item.estimatedPrice,
               supplier: req.body.supplier,
               supplierPhone: req.body.supplierPhone,

@@ -289,7 +289,7 @@ npm run migrate:release-indexes -- --apply
 npm run audit:data -- --verbose --fail-on-blocker
 ```
 
-Migration tạo trước collection `auditoutboxes`, bổ sung các index còn thiếu trong tám index bắt buộc,
+Migration tạo trước các collection `auditoutboxes`, `inventorycampaigns`, `disposalobservations` và `assetlocations`, bổ sung các index còn thiếu trong tám index bắt buộc,
 kiểm tra duplicate lại trước từng index và ghi journal có `_id` cố định vào
 `release_migrations`; lệnh apply đồng
 thời thứ hai bị từ chối. Không dùng `syncIndexes` vì lệnh đó có thể xóa index

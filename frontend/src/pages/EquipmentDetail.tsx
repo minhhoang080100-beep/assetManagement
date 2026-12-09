@@ -1,18 +1,23 @@
 import { useRef } from 'react';
 import { ArrowLeft, Settings, Clock, Wrench, CheckCircle2, AlertTriangle, Package, Calendar, MapPin, QrCode, ClipboardList, FileText } from 'lucide-react';
-import { NavLink, useParams } from 'react-router-dom';
+import { NavLink, useOutletContext, useParams } from 'react-router-dom';
 
 import { useReactToPrint } from 'react-to-print';
 import api from '../lib/api';
 import { useQuery } from '@tanstack/react-query';
 import QRPrintTemplate from '../components/templates/QRPrintTemplate';
 import QueryErrorState from '../components/QueryErrorState';
-import type { Equipment, Repair } from '../lib/types';
+import type { AuthUser, Equipment, Repair } from '../lib/types';
+import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
+import { isHcthRole } from '../lib/access';
+import { equipmentTypeCode } from '../lib/equipmentProfile';
+import EquipmentProfile from '../components/EquipmentProfile';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 
 export default function EquipmentDetail() {
   const { id } = useParams<{ id: string }>();
+  const { user } = useOutletContext<{ user: AuthUser }>();
   const qrPrintRef = useRef(null);
 
   const handlePrintQR = useReactToPrint({
@@ -22,7 +27,7 @@ export default function EquipmentDetail() {
 
   const equipmentQuery = useQuery({
     queryKey: ['equipments', id],
-    queryFn: () => api.get<Equipment>(`/api/equipments/${id}`)
+    queryFn: () => api.get<Equipment>(`/api/equipments/${encodeURIComponent(id ?? '')}`)
   });
   const { data: equipment, isLoading: loadingEq } = equipmentQuery;
 
@@ -33,7 +38,8 @@ export default function EquipmentDetail() {
   const { data: allRepairs = [], isLoading: loadingRep } = repairQuery;
 
   const loading = loadingEq || loadingRep;
-  const repairs = allRepairs.filter((r) => r.equipmentCode === id);
+  const repairs = equipment ? allRepairs.filter((r) => r.equipmentId
+    ? r.equipmentId === equipment._id : r.equipmentCode === equipment.code) : [];
   const pendingRepairs = repairs.filter((r) => r.status !== 'Đã hoàn thành');
   const history = [...(equipment?.history || [])].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -90,6 +96,7 @@ export default function EquipmentDetail() {
                    <EquipmentStatusBadge equipment={equipment} />
                 </div>
                 <p className="text-muted-foreground mt-1 font-mono text-sm">Mã: {equipment.code}</p>
+                {equipment.importedCode && <p className="text-muted-foreground font-mono text-sm">Mã nguồn: {equipment.importedCode}</p>}
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
@@ -97,9 +104,9 @@ export default function EquipmentDetail() {
             <NavLink to="/maintenance-plan" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Mở quy trình kế hoạch và nghiệm thu bảo dưỡng">
                <ClipboardList className="mr-2 h-4 w-4" /> Quy trình Bảo dưỡng
             </NavLink>
-            <button disabled className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-slate-100 text-slate-500 h-10 px-4 py-2 cursor-not-allowed opacity-70" title="Chưa thể in: hồ sơ chưa có bản ghi bàn giao với ngày, bên giao và bên nhận" aria-label="Chưa thể in biên bản bàn giao vì hồ sơ chưa có dữ liệu bàn giao đầy đủ">
-               <FileText className="mr-2 h-4 w-4" /> BB Bàn giao: chưa có dữ liệu
-            </button>
+            <NavLink to={`/movements?code=${encodeURIComponent(equipment.code)}`} className="inline-flex min-h-11 items-center justify-center rounded-md border px-4 text-sm font-medium">
+               <FileText className="mr-2 h-4 w-4" /> Giao nhận và lịch sử
+            </NavLink>
             <button onClick={() => handlePrintQR()} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border h-10 px-4 py-2 transition-colors" title="In mã QR dán lên thiết bị">
                <QrCode className="mr-2 h-4 w-4" /> In Tem QR
             </button>
@@ -115,7 +122,7 @@ export default function EquipmentDetail() {
           <div className="p-2 bg-blue-50 rounded-lg"><Package className="w-5 h-5 text-blue-600" /></div>
           <div>
             <p className="text-xs text-muted-foreground">Loại thiết bị</p>
-            <p className="font-medium text-sm">{equipment.name}</p>
+            <p className="font-medium text-sm">{EQUIPMENT_TYPE_MAP[equipmentTypeCode(equipment)]}</p>
           </div>
         </div>
         <div className="rounded-lg border bg-card p-4 flex items-center gap-3">
@@ -141,6 +148,17 @@ export default function EquipmentDetail() {
         </div>
       </div>
 
+      {(equipment.disposalReceipt || equipment.archivedAt) && <section className="space-y-2 rounded-xl border bg-card p-4 text-sm">
+        <h2 className="font-semibold">Lịch sử kết thúc sử dụng</h2>
+        {equipment.archivedAt && <p>Hồ sơ đã lưu trữ ngày {formatDate(equipment.archivedAt)}.</p>}
+        {equipment.disposalReceipt && <>
+          <p>Quyết định · {equipment.disposalReceipt.decisionReference ?? 'Chưa ghi số quyết định'}</p>
+          {equipment.disposalReceipt.execution?.reference && <p>{equipment.disposalReceipt.execution.method} · {equipment.disposalReceipt.execution.recipient} · {equipment.disposalReceipt.execution.performedOn} · {equipment.disposalReceipt.execution.reference}</p>}
+          <p>{equipment.disposalReceipt.writeOff?.recordedAt ? 'Kế toán đã xác nhận ghi giảm' : 'Chờ đối chiếu ghi giảm'}</p>
+        </>}
+      </section>}
+      <EquipmentProfile key={equipment.code} asset={equipment} editable={isHcthRole(user.role) && equipment.status !== 'Thanh lý' && !equipment.archivedAt} />
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
          {/* Info Card */}
          <div className="rounded-xl border bg-card text-card-foreground shadow-sm p-6 col-span-1">
@@ -157,7 +175,7 @@ export default function EquipmentDetail() {
                   <p className="font-medium">{equipment.department}</p>
                </div>
                <div>
-                  <p className="text-sm text-muted-foreground">Năm đưa vào sử dụng</p>
+                  <p className="text-sm text-muted-foreground">Năm mua ghi trong danh mục</p>
                   <p className="font-medium">{equipment.purchaseYear ?? 'Chưa xác định'}</p>
                </div>
                <div>

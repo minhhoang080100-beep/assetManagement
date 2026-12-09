@@ -19,7 +19,7 @@ export default function QRPrintTemplate({ equipment, printRef }: QRPrintTemplate
         <p className="text-sm font-medium text-center mb-6 border-b pb-2 w-full">Tem Quản Lý Tài Sản</p>
         <div className="p-4 bg-white border-2 border-slate-900 rounded-xl mb-6 shadow-sm">
           <QRCodeSVG 
-            value={`${window.location.origin}/equipment/${equipment.code}`} 
+            value={`${window.location.origin}/equipment/${encodeURIComponent(equipment.code)}`}
             size={180} 
             level={"H"} 
             includeMargin={true} 
@@ -29,7 +29,7 @@ export default function QRPrintTemplate({ equipment, printRef }: QRPrintTemplate
           <p className="font-bold text-lg leading-tight">{equipment.name}</p>
           <p className="font-mono text-base font-semibold bg-slate-100 inline-block px-3 py-1 rounded-md border">{equipment.code}</p>
           <p className="text-sm mt-2">{equipment.department}</p>
-          <p className="text-xs text-slate-500 mt-2">Năm SD: {equipment.purchaseYear ?? '—'} • TT: {equipment.status ?? 'Chưa xác định'}</p>
+          <p className="text-xs text-slate-500 mt-2">Năm mua: {equipment.purchaseYear ?? '—'}</p>
         </div>
       </div>
     </div>

@@ -10,9 +10,19 @@ const historyScopes = {
   'Nghiệm thu mới': 'PROCUREMENT', 'Nhập kho': 'PROCUREMENT', 'Thanh lý': 'DISPOSAL',
 };
 
+// A retired asset's QR remains a read-only historical entry after archival.
+export const identifiableEquipment = { $or: [{ archivedAt: null }, { status: 'Thanh lý' }] };
+
 export function visibleEquipment(user, equipment) {
   if (user.role !== 'DEPUTY_DIRECTOR' || equipment.department === user.department) return equipment;
   const asset = equipment.toObject();
+  // Profile evidence can describe the unit's rooms, contacts and purchase documents.
+  if (asset.assetProfile) {
+    delete asset.assetProfile.changes;
+    if (!canUserApproveScope(user, 'PROCUREMENT') && asset.assetProfile.values) {
+      delete asset.assetProfile.values.purchaseRef;
+    }
+  }
   // History descriptions contain extracts from business records, including inventory notes.
   asset.history = (asset.history || []).filter(event => canUserApproveScope(user, historyScopes[event.type]));
   if (!canUserApproveScope(user, asset.workflowReservation?.type)) delete asset.workflowReservation;

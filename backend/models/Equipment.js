@@ -1,4 +1,19 @@
 import mongoose from 'mongoose';
+import { assetMovementFields } from './assetMovementSchema.js';
+import { fieldLabels, rootFields, tagStates } from '../helpers/assetProfile.js';
+import { VALID_EQUIPMENT_TYPES } from '../helpers/constants.js';
+
+const profileChangeSchema = new mongoose.Schema({
+  username: String, recordedAt: Date, observedOn: String, source: String,
+  assessment: { type: String, enum: ['REPORTED', 'VERIFIED'] },
+  fields: [new mongoose.Schema({ key: String, before: String, after: String }, { _id: false })],
+}, { _id: false });
+const profileValues = Object.fromEntries(Object.keys(fieldLabels).filter(key => !rootFields.includes(key)).map(key => [key, String]));
+const assetProfileSchema = new mongoose.Schema({
+  typeCode: { type: String, enum: VALID_EQUIPMENT_TYPES }, values: profileValues,
+  tagStatus: { type: String, enum: tagStates }, revision: { type: Number, min: 0 },
+  photos: { type: [String], default: undefined }, changes: { type: [profileChangeSchema], default: undefined },
+}, { _id: false });
 
 const eventSchema = new mongoose.Schema({
   date: { type: Date, default: Date.now },
@@ -17,14 +32,17 @@ const workflowReservationSchema = new mongoose.Schema({
 }, { _id: false });
 
 const equipmentSchema = new mongoose.Schema({
+  ...assetMovementFields,
+  assetProfile: assetProfileSchema,
   code: { type: String, required: true, unique: true, trim: true, index: true },
+  importedCode: { type: String, immutable: true, trim: true },
   name: { type: String, required: true, trim: true },
   specs: { type: String, trim: true },
   department: { type: String, trim: true, index: true },
-  status: { type: String, enum: ['Tốt', 'Đang sửa chữa', 'Kém phẩm chất', 'Thanh lý'], default: 'Tốt' },
-  condition: { type: Number, default: 100, min: 0, max: 100 },
+  status: { type: String, enum: ['Tốt', 'Đang sửa chữa', 'Kém phẩm chất', 'Thanh lý'], default: null },
+  condition: { type: Number, default: null, min: 0, max: 100 },
   purchaseYear: { type: Number, min: 1990, max: 2100 },
-  price: { type: Number, min: 0, default: 0 },
+  price: { type: Number, min: 0, default: null },
   supplier: { type: String, trim: true },
   supplierPhone: { type: String, trim: true },
   accessories: { type: String, trim: true },

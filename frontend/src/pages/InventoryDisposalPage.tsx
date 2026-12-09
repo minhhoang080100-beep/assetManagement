@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { ClipboardCheck, Trash2, CheckCircle2, X, XCircle } from 'lucide-react';
+import { ClipboardCheck, X, XCircle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
-import { FLAT_DEPARTMENTS } from '../lib/constants';
 import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../lib/types';
 import InventoryAuditCard from '../components/InventoryAuditCard';
 import InventoryPeriodExport from '../components/InventoryPeriodExport';
+import InventoryCampaignPanel from '../components/InventoryCampaignPanel';
+import { DisposalEvidence, DisposalFieldPanel } from '../components/DisposalFieldPanel';
 import { inventoryPeriodKey } from '../lib/inventoryExport';
 import InventoryDepartmentPreview from '../components/InventoryDepartmentPreview';
 import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
@@ -32,6 +33,7 @@ type CreateInventoryResult = InventoryAudit & { creationOutcome: 'created' | 'ex
 interface CreateDisposalPayload {
   equipmentId: string;
   reason: string;
+  inspectionFinding: string;
   note?: string;
 }
 
@@ -45,8 +47,10 @@ export default function InventoryDisposalPage() {
   const [auditPeriod, setAuditPeriod] = useState(`${new Date().getFullYear()}`);
   const [selectedCode, setSelectedCode] = useState('');
   const [disposalReason, setDisposalReason] = useState('');
+  const [inspectionFinding, setInspectionFinding] = useState('');
   const [auditDepartment, setAuditDepartment] = useState('');
-  const [openedAuditId, setOpenedAuditId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [openedAuditId, setOpenedAuditId] = useState<string | null>(() => searchParams.get('report'));
   const [rejectingDisposal, setRejectingDisposal] = useState<DisposalRequest | null>(null);
   const [disposalRejectionReason, setDisposalRejectionReason] = useState('');
 
@@ -55,6 +59,11 @@ export default function InventoryDisposalPage() {
     queryFn: () => api.get<Equipment[]>('/api/equipments')
   });
   const { data: equipments = [] } = equipmentQuery;
+  const departmentQuery = useQuery({
+    queryKey: ['inventory-departments', user.username, user.role, user.department],
+    queryFn: () => api.get<string[]>('/api/inventory/departments'),
+    enabled: isHcth,
+  });
 
   const auditQuery = useQuery({
     queryKey: ['inventory-audits'],
@@ -82,6 +91,7 @@ export default function InventoryDisposalPage() {
         return [created, ...current.filter(report => report._id !== created._id)];
       });
       void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
+      if (created.campaignId && created.recountOf) void queryClient.invalidateQueries({ queryKey: ['inventory-campaigns'] });
       openReport(created._id);
       toast.success(created.creationOutcome === 'existing' ? 'Đã mở biên bản hiện có' : 'Đã lập biên bản kiểm kê');
     },
@@ -97,6 +107,7 @@ export default function InventoryDisposalPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['disposals'] });
       setDisposalReason('');
+      setInspectionFinding('');
       toast.success('Đã lập hồ sơ thanh lý');
     },
     onError: (err: unknown) => toast.error(getErrorMessage(err, 'Lỗi lập hồ sơ thanh lý'))
@@ -119,8 +130,7 @@ export default function InventoryDisposalPage() {
 
   const selectedEquipment = equipments.find((eq) => eq.code === selectedCode);
   const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
-  const departments = [...new Set([...FLAT_DEPARTMENTS, ...activeEquipments.map(eq => eq.department).filter(Boolean)])]
-    .sort((a, b) => a.localeCompare(b, 'vi'));
+  const departments = departmentQuery.data ?? [];
   const samePeriod = audits.filter(report => report.department === auditDepartment
     && inventoryPeriodKey(report.period || '') === inventoryPeriodKey(auditPeriod));
   const departmentReports = samePeriod.filter(report => report.creationScope === 'department');
@@ -135,9 +145,11 @@ export default function InventoryDisposalPage() {
     const equipmentId = selectedEquipment._id;
     if (!equipmentId) return toast.error('Tài sản chưa có định danh hợp lệ; vui lòng tải lại danh mục.');
     if (!disposalReason.trim()) return toast.error('Nhập lý do thanh lý.');
+    if (!inspectionFinding.trim()) return toast.error('Ghi kết quả HCTH đã kiểm tra hiện vật.');
     createDisposalMutation.mutate({
       equipmentId,
       reason: disposalReason,
+      inspectionFinding: inspectionFinding.trim(),
     });
   };
 
@@ -169,6 +181,9 @@ export default function InventoryDisposalPage() {
         </div>
       )}
 
+      {isHcth && departmentQuery.isError && <QueryErrorState message="Chưa tải được danh sách đơn vị để mở kỳ hoặc lập biên bản."
+        onRetry={() => { void departmentQuery.refetch(); }} isRetrying={departmentQuery.isFetching} />}
+      {(isHcth || user.role === 'DIRECTOR') && <InventoryCampaignPanel departments={departments} editable={isHcth} audits={audits} openReport={openReport} />}
       {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">
           <form onSubmit={event => {
@@ -216,6 +231,7 @@ export default function InventoryDisposalPage() {
               {activeEquipments.map((eq) => <option key={eq.code} value={eq.code}>{eq.code} - {eq.name}</option>)}
             </select>
             <textarea value={disposalReason} onChange={e => setDisposalReason(e.target.value)} className="w-full border rounded px-3 py-2 text-sm min-h-20" placeholder="Lý do thanh lý"></textarea>
+            <label className="block text-sm">Kết quả kiểm tra hiện vật của HCTH<textarea required maxLength={3000} value={inspectionFinding} onChange={e => setInspectionFinding(e.target.value)} className="min-h-16 w-full rounded border px-3 py-2" /></label>
             <button onClick={createDisposal} disabled={createDisposalMutation.isPending} className="bg-red-600 text-white rounded-md px-4 py-2 text-sm hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">
               {createDisposalMutation.isPending ? 'Đang lập...' : 'Lập hồ sơ'}
             </button>
@@ -224,6 +240,7 @@ export default function InventoryDisposalPage() {
       )}
 
       <div className="space-y-6">
+        <DisposalFieldPanel user={user} equipments={equipments} />
         <section className="rounded-xl border bg-card" aria-labelledby="inventory-audits-heading">
           <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê</h2>
           {!loadingAudits && <InventoryPeriodExport audits={audits} />}
@@ -253,15 +270,12 @@ export default function InventoryDisposalPage() {
                 <span className="text-xs rounded-full bg-slate-100 px-2 py-1 h-fit">{item.status}</span>
               </div>
               {item.status === 'Đã thanh lý' && <InventoryCustodyPanel record={item} kind="disposals" />}
+              <DisposalEvidence record={item} user={user} canApprove={canApprove} />
               <div className="flex gap-2">
                 {canApprove && item.status === 'Chờ duyệt' && (
                   <>
-                    <button disabled={updateDisposalMutation.isPending} onClick={() => updateDisposalMutation.mutate({ id: item._id, status: 'TGĐ phê duyệt' })} className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"><CheckCircle2 className="w-3 h-3" /> Duyệt</button>
                     <button disabled={updateDisposalMutation.isPending} onClick={() => { setRejectingDisposal(item); setDisposalRejectionReason(''); }} className="inline-flex items-center gap-1 text-xs bg-red-100 text-red-700 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"><XCircle className="w-3 h-3" /> Từ chối</button>
                   </>
-                )}
-                {isHcth && item.status === 'TGĐ phê duyệt' && (
-                  <button disabled={updateDisposalMutation.isPending} onClick={() => updateDisposalMutation.mutate({ id: item._id, status: 'Đã thanh lý' })} className="inline-flex items-center gap-1 text-xs bg-red-600 text-white rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 className="w-3 h-3" /> Xác nhận thanh lý</button>
                 )}
               </div>
             </div>

@@ -33,6 +33,9 @@ for (const directive of ["frame-ancestors 'none'", "object-src 'none'", "script-
 if (headerMap.get('x-frame-options').toUpperCase() !== 'DENY') {
   throw new Error('X-Frame-Options phải là DENY.');
 }
+if (!headerMap.get('permissions-policy').split(',').some(rule => rule.trim() === 'camera=(self)')) {
+  throw new Error('Quét tem kiểm kê cần cấp quyền camera cho chính trang ứng dụng.');
+}
 
 const serviceWorkerHeaders = config.headers?.find((entry) => entry.source === '/sw.js')?.headers || [];
 const serviceWorkerCacheControl = serviceWorkerHeaders.find(

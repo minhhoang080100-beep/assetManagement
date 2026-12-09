@@ -1,7 +1,11 @@
+import { movementState } from '../helpers/assetMovement.js';
 import { Router } from 'express';
 import crypto from 'crypto';
 import InventoryAudit from '../models/InventoryAudit.js';
+import InventoryCampaign from '../models/InventoryCampaign.js';
 import DisposalRequest from '../models/DisposalRequest.js';
+import DisposalObservation from '../models/DisposalObservation.js';
+import { companyDay } from '../helpers/assetMovement.js';
 import Equipment from '../models/Equipment.js';
 import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
@@ -11,10 +15,11 @@ import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createDisposalRequestSchema, createInventoryAuditSchema, updateDisposalRequestSchema } from '../helpers/schemas.js';
 import { assignInventoryCountersSchema, completeInventoryAuditSchema, inventoryExtraSchema, inventoryInspectorCorrectionSchema, inventoryRevisionSchema, updateInventoryItemResultSchema } from '../helpers/inventorySchemas.js';
-import { hasVerifiedObservation, inventoryBookValues, inventoryRevisionFilter, missingInventoryInspectors } from '../helpers/inventoryResults.js';
-import { inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
+import { hasVerifiedObservation, inventoryBookValues, inventoryRevisionFilter, inventorySnapshotFields, inventorySnapshotItem, missingInventoryInspectors } from '../helpers/inventoryResults.js';
+import { campaignRecountSnapshot, inventoryCreationIdentity, normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
+import { equipmentTagFilter, matchesEquipmentTag } from '../helpers/equipmentIdentity.js';
 import { inventoryAttribution, inventoryCandidateFilter, inventoryCounterWriteScope, inventoryReadScope, inventoryReportView, lockInventoryActor } from '../helpers/inventoryAccess.js';
-import { FLAT_DEPARTMENTS } from '../helpers/departments.js';
+import { inventoryDepartments } from '../helpers/inventoryDepartments.js';
 import { quantityLineViews, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
 import { departmentScopedQuery, forbid, isHcth, requireHcth } from '../helpers/accessControl.js';
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
@@ -23,6 +28,7 @@ import { archivedRecordView, custodyReadScope } from '../helpers/inventoryCustod
 import { registerCustodyRoutes } from './inventoryCustody.js';
 import { registerInventoryQuantityRoutes } from './inventoryQuantityRoutes.js';
 import { registerInventoryProductRoutes } from './inventoryProductRoutes.js';
+import { registerInventoryFieldRoutes } from './inventoryFieldRoutes.js';
 import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { addRetentionYears } from '../helpers/procurementNotice.js';
 import {
@@ -38,6 +44,7 @@ import {
 const router = Router();
 registerInventoryQuantityRoutes(router);
 registerInventoryProductRoutes(router);
+registerInventoryFieldRoutes(router);
 registerCustodyRoutes(router, '/audits', InventoryAudit, 'Hoàn tất', 5, 'Biên bản kiểm kê');
 registerCustodyRoutes(router, '/disposals', DisposalRequest, 'Đã thanh lý', 10, 'Hồ sơ thanh lý');
 const ACTIVE_REPAIR_STATUSES = ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Đang sửa chữa'];
@@ -77,6 +84,12 @@ async function findActiveEquipmentWorkflow(equipment, session) {
   }).session(session);
   return repair ? 'sửa chữa' : maintenance ? 'bảo dưỡng' : null;
 }
+
+router.get('/departments', authMiddleware, async (req, res) => {
+  if (!isHcth(req.user) && req.user.role !== 'DIRECTOR') return res.json(req.user.department ? [req.user.department] : []);
+  const catalog = await Equipment.distinct('department', { archivedAt: null, status: { $ne: 'Thanh lý' } });
+  res.json([...(await inventoryDepartments(catalog))].sort((a, b) => a.localeCompare(b, 'vi')));
+});
 
 router.get('/audits', authMiddleware, async (req, res, next) => {
   try {
@@ -165,8 +178,9 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
       if (existing.creationKey !== identity.digest) throw workflowError(409, 'Định danh trùng với hồ sơ khác; cần đối chiếu trước khi lập.');
       return res.json({ ...inventoryReportView(existing, req.user), creationOutcome: 'existing' });
     }
+    let previous;
     if (recountOf) {
-      const previous = await InventoryAudit.findById(recountOf).select('department period status creationScope items.equipmentCode items.department').lean();
+      previous = await InventoryAudit.findById(recountOf).select('department period status creationScope campaignId fieldLocations items quantityLines').lean();
       if (!previous || previous.department !== department || normalizedInventoryPeriod(previous.period) !== normalizedInventoryPeriod(period)
         || previous.creationScope !== scope || previous.status !== 'Hoàn tất' || !matchesSelection(previous)) {
         throw workflowError(409, 'Cần chọn biên bản đã chốt đúng đơn vị, kỳ và phạm vi để kiểm kê lại.');
@@ -184,12 +198,40 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
     try {
       audit = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
         await lockInventoryActor(req.user, session);
-        const assets = await Equipment.find({
-          department, archivedAt: null, status: { $ne: 'Thanh lý' },
-          ...(equipmentCodes && { code: { $in: equipmentCodes } }),
-        }).select('code name specs department status condition updatedAt').sort({ code: 1 }).session(session).lean();
-        if (equipmentCodes ? assets.length !== equipmentCodes.length : !assets.length && !FLAT_DEPARTMENTS.includes(department)) {
-          throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
+        let baseline;
+        if (previous?.campaignId) {
+          const campaign = await InventoryCampaign.findById(previous.campaignId).session(session);
+          if (!campaign) throw workflowError(409, 'Không tìm thấy kỳ gốc để lập biên bản kiểm lại.');
+          baseline = campaignRecountSnapshot(previous);
+          if (!campaign.closedAt) {
+            const original = String(previous._id);
+            const rooms = campaign.rooms.filter(room => String(room.reportId) === original);
+            if (!rooms.length) {
+              // A parallel retry may already have committed the same successor.
+              const retry = await InventoryAudit.findById(identity.id).session(session);
+              if (retry?.creationKey === identity.digest) throw Object.assign(new Error('Biên bản kiểm lại đã được lập.'), { code: 'INVENTORY_EXISTING_RECOUNT' });
+              throw workflowError(409, 'Biên bản được chọn đã có phiên bản kiểm lại trong kỳ.');
+            }
+            if (campaign.reconciliations?.some(r => !r.voidedAt && [r.source?.reportId, r.destination?.reportId].includes(original))) {
+              throw workflowError(409, 'Hãy đối chiếu và hủy điều chỉnh số lượng còn hiệu lực trên biên bản gốc trước khi kiểm lại.');
+            }
+            const oldReviews = campaign.movementReviews || [];
+            campaign.movementReviews = [];
+            campaign.reconciliationRevision = (campaign.reconciliationRevision || 0) + 1;
+            for (const room of rooms) { room.reportId = identity.id; room.visitedAt = undefined; room.visitedBy = undefined; }
+            await campaign.save({ session });
+            await enqueueAudit({ action: 'CẬP NHẬT', entity: 'Kỳ kiểm kê', entityId: String(campaign._id), user: req.user.username,
+              details: `Lập kiểm lại ${identity.id} từ ${recountOf}; các phòng cần kiểm lại. Xác nhận biến động trước khi kiểm lại: ${JSON.stringify(oldReviews)}` });
+          }
+        } else {
+          const assets = await Equipment.find({
+            department, archivedAt: null, status: { $ne: 'Thanh lý' },
+            ...(equipmentCodes && { code: { $in: equipmentCodes } }),
+          }).select(inventorySnapshotFields).sort({ code: 1 }).session(session).lean();
+          if (equipmentCodes ? assets.length !== equipmentCodes.length : !assets.length && !(await inventoryDepartments([], session)).has(department)) {
+            throw workflowError(400, 'Cần chọn tài sản đang hoạt động thuộc đúng đơn vị kiểm kê.');
+          }
+          baseline = { items: assets.map(inventorySnapshotItem) };
         }
         const created = new InventoryAudit({
           _id: identity.id,
@@ -201,15 +243,9 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
           department,
           inventoryVersion: 2,
           inventoryMode: 'quantity',
+          fieldWorkflow: true,
           extras: [],
-          items: assets.map((asset) => ({
-            equipmentCode: asset.code,
-            equipmentName: asset.name,
-            ...(asset.specs && { specs: asset.specs }),
-            department,
-            ...inventoryBookValues(asset),
-            presence: 'unchecked',
-          })),
+          ...baseline,
           createdBy: req.user.username,
           status: 'Đang kiểm kê',
         });
@@ -224,7 +260,7 @@ router.post('/audits', authMiddleware, requireHcth, validateBody(createInventory
         return created;
       });
     } catch (error) {
-      if (error.code !== 11000) throw error;
+      if (error.code !== 11000 && error.code !== 'INVENTORY_EXISTING_RECOUNT') throw error;
       const winner = await InventoryAudit.findById(identity.id).lean();
       if (winner?.creationKey !== identity.digest) throw error;
       return res.json({ ...inventoryReportView(winner, req.user), creationOutcome: 'existing' });
@@ -246,13 +282,15 @@ router.patch('/audits/:id/items/:equipmentCode', authMiddleware, validateBody(up
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
       await lockInventoryActor(req.user, session);
       const audit = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select({
-        status: 1, inventoryVersion: 1, completionToken: 1, quantityLines: 1, productCounts: 1, items: { $elemMatch: { equipmentCode } },
+        status: 1, fieldLocations: 1, inventoryVersion: 1, completionToken: 1, quantityLines: 1, productCounts: 1, items: { $elemMatch: { equipmentCode } },
       }).session(session).lean();
       if (!audit) throw inaccessibleCount(req.user);
       if (audit.status !== 'Đang kiểm kê') throw workflowError(400, 'Biên bản kiểm kê đã hoàn tất, không thể sửa kết quả.');
       if (audit.completionToken) throw workflowError(409, 'Biên bản đang được hoàn tất; vui lòng tải lại.');
       const item = audit.items?.[0];
       if (!item) throw workflowError(404, 'Tài sản không có trong biên bản kiểm kê.');
+      if (item.countPolicy === 'individual') throw workflowError(409, 'Dùng chức năng xác nhận từng máy để ghi căn cứ nhận diện và vị trí.');
+      if (audit.fieldLocations?.length > 1) throw workflowError(409, 'Ghi số lượng nhóm theo từng phòng trong phạm vi.');
       if (audit.productCounts?.some(count => count.equipmentCodes.includes(equipmentCode))) {
         throw workflowError(409, 'Tài sản thuộc nhóm đã ghi số lượng. Hãy bỏ kết quả nhóm trước khi sửa theo mã.');
       }
@@ -326,14 +364,20 @@ async function recordInventoryExtra(req, res, next) {
     const writer = inventoryCounterWriteScope(req.user);
     const result = await withTransactionalAudit(async ({ session, audit: enqueueAudit }) => {
       await lockInventoryActor(req.user, session);
-      const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('status items.equipmentCode extras quantityLines').session(session).lean();
+      const report = await InventoryAudit.findOne({ _id: req.params.id, ...writer }).select('status fieldWorkflow fieldObservations items.equipmentCode items.importedCode extras quantityLines').session(session).lean();
       if (!report) throw inaccessibleCount(req.user);
       if (report.status !== 'Đang kiểm kê') throw workflowError(409, 'Biên bản đã chốt.');
       const existing = extraId && report.extras?.find((entry) => String(entry._id) === extraId);
       if (extraId && !existing) throw workflowError(404, 'Không tìm thấy dòng phát hiện ngoài sổ.');
+      if (extraId && report.fieldObservations?.some(row => String(row.extraId) === extraId)) {
+        throw workflowError(409, 'Dòng đã được HCTH xác nhận từ ghi nhận hiện trường. Hãy lập biên bản kiểm lại nếu cần điều chỉnh.');
+      }
       const { equipmentName, equipmentCode = existing?.equipmentCode ?? '', note = existing?.note, expectedRevision } = req.body;
       const code = equipmentCode.toLowerCase();
-      if (!remove && code && (report.items.some((row) => row.equipmentCode.toLowerCase() === code)
+      if (!remove && report.fieldWorkflow && code && await Equipment.exists(equipmentTagFilter(equipmentCode)).collation({ locale: 'vi', strength: 2 }).session(session)) {
+        throw workflowError(409, 'Thiết bị có trong danh mục. Ghi nhận tại phòng để HCTH đối chiếu với đơn vị quản lý.');
+      }
+      if (!remove && code && (report.items.some((row) => row.equipmentCode.toLowerCase() === code || matchesEquipmentTag(row.equipmentCode, row.importedCode, equipmentCode))
         || report.extras?.some((row) => String(row._id) !== extraId && row.equipmentCode?.toLowerCase() === code))) {
         throw workflowError(409, 'Mã này đã có trong biên bản; vui lòng đối chiếu dòng đã ghi.');
       }
@@ -430,12 +474,21 @@ router.put('/audits/:id', authMiddleware, requireHcth, validateBody(completeInve
       }
 
       const snapshot = audit.toObject();
+      if (audit.fieldObservations?.some(entry => entry.status === 'pending')) {
+        throw workflowError(409, 'Còn ghi nhận tại phòng chờ HCTH đối chiếu trước khi chốt.');
+      }
       const countedCodes = new Set(inventoryProductGroups(snapshot).filter(group => group.count).flatMap(group => group.equipmentCodes));
       const individualCodes = new Set(audit.items.filter(hasVerifiedObservation).map(item => item.equipmentCode));
       if (audit.items.some(item => !individualCodes.has(item.equipmentCode) && !countedCodes.has(item.equipmentCode))) {
         throw workflowError(409, 'Cần ghi nhận kết quả thực địa theo mã hoặc theo nhóm sản phẩm trước khi chốt biên bản.');
       }
-      if (!audit.items.length && !audit.extras?.length && !audit.quantityLines?.length) {
+      const scopeRooms = audit.fieldLocations?.length ? audit.fieldLocations : [audit.department];
+      if (scopeRooms.length > 1 && scopeRooms.some(room => !(audit.roomVisits?.some(v => v.location === room)
+        || audit.roomProductCounts?.some(v => v.location === room)))) {
+        throw workflowError(409, 'Còn phòng trong phạm vi chưa ghi số đếm hoặc xác nhận đã đi kiểm.');
+      }
+      if (!audit.items.length && !audit.extras?.length && !audit.quantityLines?.length
+        && !(audit.fieldWorkflow && scopeRooms.every(room => audit.roomVisits?.some(visit => visit.location === room)))) {
         throw workflowError(409, 'Biên bản chưa có tài sản hoặc dòng đối chiếu để chốt.');
       }
       if (audit.quantityLines?.length && quantityLineViews(snapshot).some(line => !line.confirmed)) {
@@ -496,6 +549,7 @@ router.get('/disposals', authMiddleware, async (req, res, next) => {
 router.post('/disposals', authMiddleware, requireHcth, validateBody(createDisposalRequestSchema), async (req, res, next) => {
   try {
     const disposal = await withTransactionalAudit(async ({ session, audit }) => {
+      await lockInventoryActor(req.user, session);
       const equipment = await Equipment.findOne({
         ...(req.body.equipmentId ? { _id: req.body.equipmentId } : { code: req.body.equipmentCode }),
         archivedAt: null,
@@ -512,6 +566,8 @@ router.post('/disposals', authMiddleware, requireHcth, validateBody(createDispos
       }).session(session);
       if (activeDisposal) throw workflowError(409, 'Tài sản đã có hồ sơ thanh lý đang xử lý.');
       const created = new DisposalRequest({
+        observationId: req.body.observationId,
+        ...(req.body.inspectionFinding && { inspection: { finding: req.body.inspectionFinding, inspectedBy: req.user.username, inspectedAt: new Date() } }),
         equipmentId: equipment._id,
         activeEquipmentId: equipment._id,
         equipmentCode: equipment.code,
@@ -530,6 +586,19 @@ router.post('/disposals', authMiddleware, requireHcth, validateBody(createDispos
         session,
       });
       if (!reserved) throw workflowConflictError();
+      if (req.body.observationId) {
+        const fieldReport = await DisposalObservation.findById(req.body.observationId).session(session);
+        if (fieldReport?.outcome !== 'Trình thanh lý' || fieldReport.disposalIds.length >= fieldReport.quantity) {
+          throw workflowError(409, 'Đề nghị hiện trường chưa được HCTH trình thanh lý hoặc đã đủ số chiếc.');
+        }
+        if (await DisposalRequest.exists({ observationId: fieldReport._id, equipmentId: equipment._id }).session(session)) {
+          throw workflowError(409, 'Mã thiết bị này đã có trong đợt trình.');
+        }
+        created.inspection = { finding: fieldReport.review, technicalOpinion: fieldReport.technicalOpinion,
+          inspectedBy: fieldReport.reviewedBy, inspectedAt: fieldReport.reviewedAt };
+        fieldReport.disposalIds.push(created._id);
+        await fieldReport.save({ session });
+      }
       await created.save({ session });
       await audit({
         action: 'TẠO MỚI',
@@ -554,6 +623,7 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
     if (!decision && !isHcth(req.user)) return forbid(res);
     let result;
     await withTransactionalAudit(async ({ session, audit }) => {
+      if (!decision) await lockInventoryActor(req.user, session);
       if (decision && !(await canApproveWorkflow(req.user, 'DISPOSAL', { session }))) {
         throw workflowError(403, 'Tài khoản chưa có thẩm quyền thanh lý còn hiệu lực.');
       }
@@ -564,6 +634,20 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
       }
       if (req.body.status === 'Đã thanh lý' && disposal.status !== 'TGĐ phê duyệt') {
         throw workflowError(400, 'Hồ sơ chưa được TGĐ phê duyệt.');
+      }
+      if (req.body.status === 'TGĐ phê duyệt' && !req.body.decisionReference) {
+        throw workflowError(400, 'Cần số hoặc ký hiệu quyết định phê duyệt.');
+      }
+      if (req.body.status === 'TGĐ phê duyệt' && !disposal.inspection?.finding) {
+        throw workflowError(409, 'HCTH cần ghi kết luận kiểm tra hiện vật trước khi trình phê duyệt.');
+      }
+      if (req.body.status === 'Đã thanh lý') {
+        const today = companyDay();
+        const earliest = disposal.approvedDate && companyDay(disposal.approvedDate);
+        if (!req.body.execution || req.body.execution.performedOn > today || (earliest && req.body.execution.performedOn < earliest)) {
+          throw workflowError(400, 'Cần ghi chứng từ, nơi nhận hoặc đơn vị tiêu hủy và ngày thực hiện từ ngày duyệt đến hôm nay.');
+        }
+        disposal.execution = req.body.execution;
       }
 
       let equipment;
@@ -582,8 +666,12 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
         equipment = await Equipment.findOne({
           ...equipmentLookup,
           archivedAt: null,
-        }).session(session);
+        }).select('+assetMovements').session(session);
         if (!equipment) throw workflowError(409, 'Tài sản không còn hoạt động hoặc đã được lưu trữ.');
+        if (req.body.status === 'Đã thanh lý') {
+          const { pending, loan } = movementState(equipment);
+          if (pending || loan) throw workflowError(409, 'Cần đối chiếu phiếu giao nhận và hoàn tất trả tài sản đang mượn trước khi ghi thanh lý.');
+        }
 
         equipment = await reserveEquipment({
           equipmentId: equipment._id,
@@ -615,6 +703,7 @@ router.put('/disposals/:id', authMiddleware, validateBody(updateDisposalRequestS
       disposal.note = req.body.note || disposal.note;
       if (req.body.status === 'TGĐ phê duyệt') {
         disposal.approvedBy = req.user.username;
+        disposal.decisionReference = req.body.decisionReference;
         disposal.approvedDate = new Date();
       }
       if (req.body.status === 'Từ chối') {

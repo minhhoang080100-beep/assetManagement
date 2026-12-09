@@ -1,6 +1,7 @@
 import type { Worksheet } from 'exceljs';
 import type { InventoryAudit, InventoryQuantityDefinition } from './types';
 import { readWorkbookCell } from './excel.ts';
+import { normalizeTag } from './inventoryDeviceNames.ts';
 
 const sheetName = 'Sổ kế toán';
 const headers = ['Tham chiếu dòng sổ', 'Tên tài sản', 'Số lượng theo sổ kế toán', 'Cách kiểm', 'Mã thiết bị'];
@@ -89,7 +90,7 @@ function historicalLines(sheet: Worksheet, audit: InventoryAudit): InventoryLedg
   const unit = normalize(audit.department ?? '');
   const codesByRow = new Map<number, string[]>();
   for (const item of audit.items) {
-    const source = /^KK24-(\d{4})-\d{3}$/.exec(item.equipmentCode);
+    const source = /^KK24-(\d{4})-\d{3}$/i.exec(item.importedCode || item.equipmentCode);
     if (source && item.department === audit.department) {
       const row = Number(source[1]);
       const codes = codesByRow.get(row) ?? [];
@@ -131,6 +132,8 @@ export async function readLedgerWorkbook(file: File, audit: InventoryAudit): Pro
   if (!preview.referenceOnly) {
     const refs = new Set((audit.quantityLines ?? []).map(line => referenceKey(line.reference)));
     const available = new Set(audit.items.map(item => item.equipmentCode));
+    const sourceCodes = new Map(audit.items.flatMap(item => item.importedCode
+      ? [[normalizeTag(item.importedCode), item.equipmentCode] as const] : []));
     const used = new Set((audit.quantityLines ?? []).flatMap(line => line.equipmentCodes));
     for (const line of preview.lines) {
       if (line.reference.length > 200 || line.name.length > 500 || (line.unit?.length ?? 0) > 100) {
@@ -138,11 +141,13 @@ export async function readLedgerWorkbook(file: File, audit: InventoryAudit): Pro
       }
       if (refs.has(referenceKey(line.reference))) throw new Error('Trùng tham chiếu dòng sổ “' + line.reference + '”.');
       refs.add(referenceKey(line.reference));
-      for (const code of line.equipmentCodes) {
-        if (!available.has(code)) throw new Error(line.reference + ': Mã ' + code + ' không thuộc biên bản này.');
-        if (used.has(code)) throw new Error(line.reference + ': Mã ' + code + ' đã thuộc một dòng sổ.');
+      line.equipmentCodes = line.equipmentCodes.map(tag => {
+        const code = available.has(tag) ? tag : sourceCodes.get(normalizeTag(tag));
+        if (!code) throw new Error(line.reference + ': Mã ' + tag + ' không thuộc biên bản này.');
+        if (used.has(code)) throw new Error(line.reference + ': Mã ' + tag + ' đã thuộc một dòng sổ.');
         used.add(code);
-      }
+        return code;
+      });
     }
     const payload = JSON.stringify({ expectedRevision: audit.revision ?? 0, lines: preview.lines });
     if (new TextEncoder().encode(payload).byteLength > 1024 * 1024) {

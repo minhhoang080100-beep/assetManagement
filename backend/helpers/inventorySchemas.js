@@ -34,6 +34,29 @@ export const inventoryExtraSchema = z.object({
 });
 
 export const inventoryRevisionSchema = z.object({ expectedRevision });
+const fieldLocation = nonEmptyString.max(500);
+const identityEvidence = nonEmptyString.max(500);
+const tagCode = nonEmptyString.max(200);
+export const fieldItemSchema = z.discriminatedUnion('method', [
+  z.object({ expectedRevision, method: z.literal('tag'), location: fieldLocation, tag: tagCode, note: optionalNote }).strict(),
+  z.object({ expectedRevision, method: z.literal('evidence'), location: fieldLocation, evidence: identityEvidence, note: optionalNote }).strict(),
+  z.object({ expectedRevision, method: z.literal('missing'), location: fieldLocation, note: nonEmptyString.max(3000) }).strict(),
+]);
+export const fieldObservationSchema = z.object({
+  expectedRevision, equipmentName: nonEmptyString.max(500), location: fieldLocation,
+  tag: tagCode.optional(), evidence: identityEvidence,
+  photo: z.string().regex(/^\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]{0,247}\.(?:jpe?g|png|gif|webp)$/i).optional(),
+}).strict();
+export const roomCountRevisionSchema = inventoryRevisionSchema.extend({ location: fieldLocation.optional() }).strict();
+const resolution = { expectedRevision, reason: nonEmptyString.max(1000) };
+export const resolveFieldObservationSchema = z.discriminatedUnion('outcome', [
+  z.object({ ...resolution, outcome: z.literal('matched'), reportId: z.string().regex(/^[a-f\d]{24}$/i), equipmentCode: tagCode,
+    targetRevision: expectedRevision, tagCorrection: z.object({
+      observedTag: tagCode, verifiedCode: tagCode, evidence: nonEmptyString.max(1000),
+    }).strict().optional() }).strict(),
+  z.object({ ...resolution, outcome: z.literal('extra') }).strict(),
+  z.object({ ...resolution, outcome: z.literal('excluded') }).strict(),
+]);
 export const inventoryInspectorCorrectionSchema = z.object({
   expectedRevision, kind: z.enum(['item', 'extra', 'group', 'ledger']), key: nonEmptyString.max(200),
   inspectorName: requiredInspectorName,
@@ -41,7 +64,7 @@ export const inventoryInspectorCorrectionSchema = z.object({
 
 const quantity = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const productCountSchema = z.object({
-  expectedRevision, actualQuantity: quantity, unit: z.string().trim().max(100).optional(), note: optionalNote,
+  expectedRevision, actualQuantity: quantity, location: fieldLocation.optional(), unit: z.string().trim().max(100).optional(), note: optionalNote,
   inspectorName: z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value, inspectorName),
 }).strict();
 const ledgerLineSchema = z.object({

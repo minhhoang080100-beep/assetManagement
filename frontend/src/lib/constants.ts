@@ -117,5 +117,9 @@ export const EQUIPMENT_TYPE_MAP: Record<string, string> = {
   "CM": "Camera",
   "MĐ": "Máy đo/Máy đếm",
   "OT": "Ô tô / Xe",
+  "PCCC": "Bình chữa cháy",
+  "LAN": "Thiết bị mạng",
+  "UPS": "Bộ lưu điện",
+  "TV": "Tivi, màn hình trình chiếu",
   "TB": "Thiết bị khác",
 };

@@ -140,7 +140,7 @@ test('release index resume is attempt-bound, CAS-protected and idempotently comp
 
 test('release migration pre-creates the transactional audit outbox collection', async () => {
   const { db } = createIndexMigrationDb();
-  assert.deepEqual(await inspectReleaseCollections(db), [{ name: 'auditoutboxes', exists: false }]);
+  assert.deepEqual(await inspectReleaseCollections(db), REQUIRED_RELEASE_COLLECTIONS.map(name => ({ name, exists: false })));
 });
 
 test('repairing drift after an older completed migration preserves the original DDL evidence', async () => {

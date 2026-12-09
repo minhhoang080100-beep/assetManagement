@@ -15,14 +15,17 @@ import InventoryCounterForm from './InventoryCounterForm';
 import InventoryQuantitySection, { type QuantityEditor } from './InventoryQuantitySection';
 import { countButton, countInput, saveButton, InspectorField, InventoryExtraForm } from './InventoryCountForms';
 import InventoryProductList, { type PhysicalEditor } from './InventoryProductList';
+import InventoryFieldPanel, { type FieldEditor } from './InventoryFieldPanel';
 
 type Editor = { revision: number } & (
   | PhysicalEditor
+  | FieldEditor
   | { kind: 'extra'; entry?: InventoryExtra }
   | { kind: 'remove'; entry: InventoryExtra }
   | { kind: 'counters' }
   | { kind: 'inspector' }
   | { kind: 'close' }
+  | { kind: 'visit'; location: string }
   | QuantityEditor
 );
 type Request = { method: 'patch' | 'post' | 'put'; suffix?: string; body: object; message: string };
@@ -58,7 +61,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const editable = audit.status === 'Đang kiểm kê' && (isHcth || (audit.canRecord === true && user.isNamedAccount === true));
   const quantityScope = Boolean(audit.department && (audit.creationScope === 'department' || audit.creationScope === 'selection')
     && audit.items.every(item => item.department === audit.department));
-  const managementEditor = draftEditor?.kind === 'counters' || draftEditor?.kind === 'close' || draftEditor?.kind === 'inspector'
+  const managementEditor = draftEditor?.kind === 'counters' || draftEditor?.kind === 'close' || draftEditor?.kind === 'inspector' || draftEditor?.kind === 'resolve'
     || (draftEditor?.kind === 'quantity' && draftEditor.action !== 'count');
   const editor = (managementEditor ? canManage : editable) && (draftEditor?.kind !== 'quantity' || quantityScope) ? draftEditor : null;
   const assigned = audit.counters ?? [];
@@ -76,7 +79,12 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
   const awaitingCounts = quantities.filter(line => !line.confirmed).length;
   const empty = audit.items.length + extras.length + quantities.length === 0;
   const missingInspectors = inspectorTargets(audit, extraNames);
-  const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || missingInspectors.length > 0 || empty;
+  const pendingField = audit.fieldObservations?.some(row => row.status === 'pending');
+  const scopeRooms = audit.fieldLocations?.length ? audit.fieldLocations : [audit.department || ''];
+  const roomsToVisit = scopeRooms.filter(location => !audit.roomVisits?.some(v => v.location === location)
+    && !groups.some(group => group.locationCounts?.some(row => row.location === location)));
+  const closeDisabled = remainingRows > 0 || awaitingCounts > 0 || missingInspectors.length > 0 || pendingField
+    || (empty || scopeRooms.length > 1) && roomsToVisit.length > 0;
   const legacyClosed = audit.inventoryMode !== 'quantity' && hasLegacyInventoryResults(audit);
   const revision = audit.revision ?? 0;
   const mutation = useMutation({
@@ -89,6 +97,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
       await queryClient.cancelQueries({ queryKey: ['inventory-audits'], exact: true });
       queryClient.setQueryData<InventoryAudit[]>(['inventory-audits'], (current = []) => current.map(old =>
         old._id === updated._id && (old.revision ?? 0) <= (updated.revision ?? 0) ? updated : old));
+      if (request.suffix?.endsWith('/resolve')) await queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
       setEditor(null);
       setError('');
       setStale(false);
@@ -151,6 +160,13 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
         {outdated && <><p>Kiểm tra lại phiên bản mới nhất trước khi tiếp tục nhập liệu.</p>
           <button type="button" className={countButton} onClick={() => { edit(null); void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] }); }}>Đóng biểu mẫu và tải lại</button></>}
       </div>}
+      {audit.fieldWorkflow && <InventoryFieldPanel audit={audit} reports={queryClient.getQueryData<InventoryAudit[]>(['inventory-audits']) ?? [audit]}
+        editor={editor?.kind === 'field' || editor?.kind === 'observe' || editor?.kind === 'resolve' ? editor : null}
+        editable={editable} manage={canManage} blocked={Boolean(editor)} disabled={busy || outdated}
+        onEdit={next => edit(next ? { ...next, revision } : null)}
+        onSave={request => {
+          if (editor && !busy && !outdated) mutation.mutate({ ...request, body: { ...request.body, expectedRevision: editor.revision } });
+        }} />}
       <InventoryProductList audit={audit} editable={editable} legacyClosed={legacyClosed}
         editor={editor?.kind === 'product' || editor?.kind === 'removeProduct' ? editor : null}
         blocked={Boolean(editor)} disabled={busy || outdated}
@@ -173,7 +189,7 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
           {entry.note && <p className="whitespace-pre-wrap break-words">{entry.note}</p>}
           <p className="break-words">Người kiểm kê: {entry.inspectorName || 'Chưa ghi nhận họ tên'}</p>
           <p className="break-words text-muted-foreground">Ghi nhận trên hệ thống: {inventoryRecorder(entry)} · {dateTime(entry.checkedAt)}</p>
-          {editable && !editor && <div className="flex flex-wrap gap-2">
+          {editable && !editor && !audit.fieldObservations?.some(row => row.extraId === entry._id) && <div className="flex flex-wrap gap-2">
             <button type="button" className={countButton} onClick={() => edit({ kind: 'extra', entry, revision })}>Sửa dòng</button>
             <button type="button" className={countButton} onClick={() => edit({ kind: 'remove', entry, revision })}>Bỏ dòng</button>
           </div>}
@@ -198,7 +214,17 @@ export default function InventoryAuditCard({ audit, user, open, onToggle }: {
           <button type="button" className={countButton} disabled={busy} onClick={() => edit(null)}>Hủy</button>
         </div>}
       </section>
-      {canManage && empty && <p className="text-sm text-muted-foreground">Thêm dòng sổ hoặc tài sản thực kiểm để có thể chốt biên bản.</p>}
+      {editable && (empty || scopeRooms.length > 1) && audit.fieldWorkflow && !editor && roomsToVisit.map(location =>
+        <button key={location} className={countButton} disabled={busy || outdated}
+          onClick={() => edit({ kind: 'visit', revision, location })}>Xác nhận đã kiểm hết {location}</button>)}
+      {editable && editor?.kind === 'visit' && <div className="space-y-2 rounded-md border p-3">
+        <p>Đã kiểm hết {editor.location} và ghi lại mọi thiết bị tìm thấy tại đây?</p>
+        <button className={saveButton} disabled={busy || outdated} onClick={() => mutation.mutate({ method: 'put', suffix: '/room-visit',
+          body: { expectedRevision: editor.revision, location: editor.location }, message: 'Đã ghi nhận việc kiểm tra phòng' })}>Xác nhận đã đi kiểm</button>{' '}
+        <button className={countButton} disabled={busy} onClick={() => edit(null)}>Hủy</button>
+      </div>}
+      {audit.roomVisits?.map(visit => <p key={visit.location} className="text-sm">Đã kiểm hết {visit.location} · {visit.checkedBy} · {dateTime(visit.checkedAt)}</p>)}
+      {canManage && empty && !audit.fieldWorkflow && <p className="text-sm text-muted-foreground">Thêm dòng sổ hoặc tài sản thực kiểm để có thể chốt biên bản.</p>}
       {canManage && awaitingCounts > 0 && <p className="text-sm text-amber-900">Cần xác nhận thực kiểm {awaitingCounts} dòng sổ trước khi chốt.</p>}
       {canManage && missingInspectors.length > 0 && <section aria-label="Bổ sung người kiểm kê" className="space-y-2 rounded-md border border-amber-300 p-3">
         <p className="text-sm font-medium">Cần bổ sung họ tên người trực tiếp kiểm kê cho {missingInspectors.length} kết quả trước khi chốt.</p>

@@ -4,6 +4,7 @@ import Equipment from '../models/Equipment.js';
 import { bulkEquipmentSchema } from './schemas.js';
 import {
   findDuplicateEquipmentCodes,
+  equipmentImportRowIds,
   normalizeEquipmentCode,
   summarizeCodeConflicts,
 } from './equipmentImport.js';
@@ -38,9 +39,18 @@ test('bulk catalog blanks survive model construction while measured zero remains
     for (const key of fields) assert.equal(item[key], null);
   }
   assert.deepEqual(fields.map(field => rows[2][field]), ['Kém phẩm chất', 0, 0, 2024]);
-  for (const invalid of [{ code: ' ' }, { name: '' }, { department: ' ' },
+  for (const invalid of [{ name: '' }, { department: ' ' },
     { price: false }, { price: '5 triệu' }, { condition: 101 }, { condition: true },
     { purchaseYear: 2023.5 }, { status: 'Thanh lý' }, { status: 'Đang sửa chữa' }]) {
     assert.equal(bulkEquipmentSchema.safeParse([{ ...base, code: 'D', ...invalid }]).success, false);
   }
+});
+
+test('import rows remain identifiable across retries, including equipment without source codes', () => {
+  const one = equipmentImportRowIds([{ code: ' Ａ-1 ' }, {}, {}], 'first');
+  const two = equipmentImportRowIds([{}, { code: 'a-1' }, { code: '' }], 'first');
+  assert.deepEqual(one, [two[1], two[0], two[2]]);
+  assert.equal(new Set(one).size, 3);
+  assert.notDeepEqual(equipmentImportRowIds([{}], 'second'), [one[1]]);
+  assert.throws(() => equipmentImportRowIds([{}]), /importId/);
 });

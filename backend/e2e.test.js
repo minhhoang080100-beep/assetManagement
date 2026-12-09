@@ -7,6 +7,7 @@ import bcrypt from 'bcrypt';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { buildIsolatedE2eMongoTarget } from './helpers/databaseSafety.js';
+import { inventorySnapshotItem } from './helpers/inventoryResults.js';
 
 dotenv.config();
 
@@ -73,6 +74,37 @@ const [
   import('./models/RepairRequest.js'),
   import('./models/AttachmentUpload.js'),
 ]);
+
+async function checkDepartmentEquipmentAllocation() {
+  const { allocateDepartmentEquipmentBatch } = await import('./helpers/equipmentCodes.js');
+  const { withRequiredTransaction } = await import('./helpers/transaction.js');
+  const first = 'Cửa Lò - Phòng Quỹ';
+  const second = 'Văn phòng Cảng - Phòng Quỹ';
+  const prefix = 'CNT-TB-CL-Q-';
+  // An old label still belongs to its original series after a transfer or archive.
+  await Equipment.create({ code: prefix + '000998', name: 'Fixture', department: second, archivedAt: new Date() });
+  async function issue(department, count, session) {
+    const { codes, department: owner } = await allocateDepartmentEquipmentBatch(department, count, session);
+    await Equipment.insertMany(codes.map(code => ({ code, department: owner, name: 'Fixture' })), { session });
+    return codes;
+  }
+  const batches = await Promise.all([3, 2, 1].map(count =>
+    withRequiredTransaction(session => issue(first, count, session))));
+  const numbers = batches.flat().map(code => Number(code.slice(prefix.length))).sort((a, b) => a - b);
+  assert.deepEqual(numbers, [999, 1000, 1001, 1002, 1003, 1004], 'concurrent first allocations get distinct ranges');
+  assert.deepEqual(await withRequiredTransaction(session => issue(second.toUpperCase(), 1, session)), ['CNT-TB-VPC-Q-001']);
+  assert.equal((await Equipment.findOne({ code: 'CNT-TB-VPC-Q-001' }).lean()).department, second);
+  await Equipment.deleteOne({ code: prefix + '1004' });
+  assert.deepEqual(await withRequiredTransaction(session => issue(first, 1, session)), [prefix + '1005']);
+
+  // A restored equipment record can be ahead of the saved counter.
+  await Equipment.create({ code: prefix + '001100', name: 'Fixture', department: second });
+  await assert.rejects(withRequiredTransaction(async session => {
+    assert.deepEqual(await issue(first, 2, session), [prefix + '1101', prefix + '1102']);
+    throw new Error('abort test allocation');
+  }), /abort test allocation/);
+  assert.deepEqual(await withRequiredTransaction(session => issue(first, 2, session)), [prefix + '1101', prefix + '1102']);
+}
 
 async function prepareDisposableDatabase() {
   const client = new mongoose.mongo.MongoClient(testMongoUri);
@@ -704,7 +736,68 @@ async function run() {
     201,
     'HCTH creates equipment',
   );
-  assert.ok(equipment.code, 'created equipment has generated code');
+  assert.equal(equipment.code, 'CNT-TB-VPC-HCTH-001');
+  const reservedCode = expectStatus(await request('POST', '/api/equipments', {
+    token: hcthToken, body: { code: 'CNT-TB-VPC-HCTH-999', name: 'Mã nhập tay', department: deptA },
+  }), 400, 'manual creation cannot set its own equipment identifier');
+  assert.ok(reservedCode.errors.some(error => error.path === 'code'));
+  const otherDepartmentAsset = expectStatus(await request('POST', '/api/equipments', {
+    token: hcthToken, body: { name: 'Ghế kế toán', department: deptB },
+  }), 201, 'a second department has its own equipment sequence');
+  assert.equal(otherDepartmentAsset.code, 'CNT-TB-VPC-TCKT-001');
+  const profileUrl = `/api/equipments/${encodeURIComponent(equipment.code)}/profile`;
+  const directory = '/api/equipments/locations/directory';
+  const room = { id: 'BT-02', site: 'Bến Thủy', building: 'Nhà A', floor: '2', room: 'Hội trường', active: true,
+    effectiveOn: '2024-01-01', reference: 'Biên bản tiếp nhận địa điểm' };
+  expectStatus(await request('POST', directory, { token: userToken, body: room }), 403, 'physical location maintenance restricted to HCTH');
+  expectStatus(await request('POST', directory, { token: hcthToken, body: room }), 201, 'create physical location');
+  const { id: roomId, ...roomVersion } = room;
+  const rename = { ...roomVersion, room: 'Phòng họp', effectiveOn: '2025-01-01', expectedRevision: 1, reference: 'Quyết định đổi tên' };
+  expectStatus(await request('PUT', directory + '/' + roomId, { token: hcthToken, body: rename }), 200, 'record dated room rename');
+  expectStatus(await request('PUT', directory + '/' + roomId, { token: hcthToken, body: rename }), 409, 'stale room revision rejected');
+  const originalRoom = expectStatus(await request('GET', directory + '?on=2024-12-31', { token: userToken }), 200, 'lookup past physical room');
+  assert.equal(originalRoom.find(row => row.id === roomId)?.room, 'Hội trường');
+  const fieldEvidence = {
+    expectedRevision: 0, typeCode: 'MT', values: { serial: runId, ram: '16 GB', tagLocation: deptA },
+    source: 'Nhãn máy tại phòng', assessment: 'VERIFIED', observedOn: new Date().toISOString().slice(0, 10),
+    tagStatus: 'VERIFIED', scannedCode: equipment.code, locationId: roomId,
+  };
+  const photoForm = new FormData();
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3kAAAAASUVORK5CYII=', 'base64');
+  photoForm.append('file', new Blob([pixel], { type: 'image/png' }), 'fixture.png');
+  const photoUpload = await fetch(baseUrl + '/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + hcthToken }, body: photoForm });
+  assert.equal(photoUpload.status, 200);
+  const { url: photoUrl } = await photoUpload.json();
+  expectStatus(await request('PUT', profileUrl, { token: userToken, body: fieldEvidence }), 403, 'department may read but cannot approve profile evidence');
+  const saves = await Promise.all([1, 2].map(() => request('PUT', profileUrl, { token: hcthToken, body: { ...fieldEvidence, photos: [photoUrl] } })));
+  assert.deepEqual(saves.map(r => r.status).sort(), [200, 409]);
+  const updatedProfile = saves.find(r => r.status === 200).data.assetProfile;
+  assert.equal(updatedProfile.revision, 1);
+  assert.equal(updatedProfile.values.serial, runId);
+  assert.equal(updatedProfile.values.tagLocation, 'Bến Thủy / Nhà A / 2 / Phòng họp');
+  assert.equal(updatedProfile.values.locationId, roomId);
+  assert.equal(updatedProfile.changes.filter(row => row.source === fieldEvidence.source).length, 1);
+  assert.ok(updatedProfile.changes.some(row => row.assessment === 'REPORTED' && row.fields.some(field => field.key === 'typeCode')));
+  expectStatus(await request('GET', photoUrl, { token: userToken }), 200, 'owning department reads equipment image');
+  expectStatus(await request('GET', photoUrl, { token: otherToken }), 404, 'other department cannot read equipment image');
+  const monitor = expectStatus(await request('POST', '/api/equipments', { token: hcthToken,
+    body: { name: 'Màn hình E2E', department: deptA, typeCode: 'TV' } }), 201, 'register separate monitor');
+  assert.equal(monitor.code, 'CNT-TB-VPC-HCTH-002', 'type and purchase year share the same department sequence');
+  assert.equal(monitor.purchaseYear, null);
+  const link = (code, typeCode, expectedRevision, parentCode) => request('PUT', `/api/equipments/${code}/profile`, {
+    token: hcthToken, body: { ...fieldEvidence, typeCode, expectedRevision, tagStatus: undefined,
+      values: { parentCode }, scannedCode: undefined, locationId: undefined },
+  });
+  expectStatus(await link(monitor.code, 'TV', 0, equipment.code), 200, 'attach existing monitor to computer');
+  const compositionUrl = `/api/equipments/${equipment.code}/components`;
+  const linked = expectStatus(await request('GET', compositionUrl, { token: userToken }), 200, 'view composition');
+  assert.deepEqual(linked.components.map(row => row.code), [monitor.code]);
+  expectStatus(await link(equipment.code, 'MT', 2, monitor.code), 409, 'reject recursive assembly');
+  expectStatus(await link(monitor.code, 'TV', 1, ''), 200, 'detach monitor');
+  const detached = expectStatus(await request('GET', compositionUrl, { token: hcthToken }), 200, 'view detached composition');
+  assert.equal(detached.components.length, 0);
+  const former = await Equipment.findOne({ code: equipment.code }).lean();
+  assert.ok(former.assetProfile.changes.some(row => row.fields.some(field => field.key === 'component' && field.before === monitor.code && field.after === '')));
   const duplicateBulkCode = `${runId}-BULK-001`;
   expectStatus(
     await request('POST', '/api/equipments/bulk', {
@@ -837,7 +930,7 @@ async function run() {
   );
   if (departmentRaceRepair.status === 201) {
     expectStatus(
-      await request('DELETE', `/api/repairs/${departmentRaceRepair.body._id}?reason=${encodeURIComponent('Kết thúc kiểm thử chuyển đơn vị')}`, {
+      await request('DELETE', `/api/repairs/${departmentRaceRepair.data._id}?reason=${encodeURIComponent('Kết thúc kiểm thử chuyển đơn vị')}`, {
         token: hcthToken,
       }),
       200,
@@ -1396,6 +1489,7 @@ async function run() {
     itemAcceptances: [{
       itemId: plannedProcurement.items[0]._id,
       acceptedQuantity: 2,
+      typeCode: 'MI',
       condition: 'Mới 100%, chạy thử đạt',
       serialNumbers: ['E2E-001', 'E2E-002'],
     }],
@@ -1410,20 +1504,35 @@ async function run() {
     $unset: { executionStartedAt: 1 },
   });
   const thresholdHandover = { ...handoverPayload, itemAcceptances: [{
-    itemId: thresholdRequest.items[0]._id, acceptedQuantity: 1, condition: 'Mới',
+    itemId: thresholdRequest.items[0]._id, acceptedQuantity: 1, condition: 'Mới', typeCode: 'MT',
   }] };
   const beforeSignoff = expectStatus(await importRequest(thresholdId, { ...thresholdHandover, handoverDate: procurementDaysAgo(4).toISOString() }), 400, 'handover cannot precede contract signoff');
   assert.match(beforeSignoff.message, /duyệt hợp đồng/);
   await ProcurementRequest.updateOne({ _id: thresholdId }, { $set: { executionStartedAt: procurementDaysAgo(2) } });
   expectStatus(await importRequest(thresholdId, { ...thresholdHandover, handoverDate: procurementDaysAgo(3).toISOString() }), 400, 'handover cannot precede execution');
   expectStatus(await importRequest(thresholdId, thresholdHandover), 200, 'signed contract accepts valid handover');
+  const receivedComputer = await Equipment.findOne({ 'procurementSource.requestId': thresholdId }).lean();
+  assert.equal(receivedComputer.assetProfile.typeCode, 'MT');
+  assert.equal(inventorySnapshotItem(receivedComputer).countPolicy, 'individual',
+    'accepted computer remains individually tracked even when its identifier contains no type');
   expectStatus(await importRequest(legacyId, {
     ...handoverPayload, handoverDate: procurementDaysAgo(1).toISOString(),
     itemAcceptances: [{ itemId: legacyConfirmed.items[0]._id, acceptedQuantity: 1, condition: 'Đạt' }],
   }), 200, 'today’s confirmation of a historical contract preserves genuine earlier handover dates');
   expectStatus(await importRequest(lowCostProcurement._id, handoverPayload), 200, 'HCTH imports completed procurement into equipment inventory');
-  const importedEquipments = await Equipment.find({ name: 'Máy in laser' }).lean();
+  const importedEquipments = await Equipment.find({ 'procurementSource.requestId': lowCostProcurement._id })
+    .sort({ 'procurementSource.unitIndex': 1 }).lean();
   assert.equal(importedEquipments.length, 2, 'procurement import creates one equipment per quantity');
+  const serialOf = code => {
+    assert.match(code, /^CNT-TB-VPC-HCTH-\d{3,}$/);
+    return Number(code.split('-').at(-1));
+  };
+  assert.equal(serialOf(importedEquipments[1].code), serialOf(importedEquipments[0].code) + 1,
+    'receipt assigns consecutive equipment codes in handover order');
+  const repeatedReceipt = expectStatus(await importRequest(lowCostProcurement._id, handoverPayload), 200, 'receipt retry');
+  assert.equal(repeatedReceipt.alreadyImported, true);
+  assert.deepEqual(importedEquipments.map(row => row.assetProfile.values.serial).sort(), ['E2E-001', 'E2E-002']);
+  assert.ok(importedEquipments.every(row => row.assetProfile.typeCode === 'MI'));
   assert.equal(importedEquipments[0].specs, 'In laser A4, kết nối mạng', 'procurement import carries item technical specs into equipment');
   assert.ok(importedEquipments[0].history.some((event) => event.type === 'Nghiệm thu mới'), 'procurement import records acceptance handover history');
   const procurementAfterImport = await ProcurementRequest.findById(lowCostProcurement._id).lean();
@@ -1452,6 +1561,8 @@ async function run() {
     201,
     'HCTH creates equipment for maintenance canonical validation',
   );
+  assert.equal(serialOf(maintenanceDriftEquipment.code), serialOf(importedEquipments[1].code) + 1,
+    'manual creation follows procurement codes in the same sequence and retry does not consume a number');
   const maintenanceDriftPlan = expectStatus(
     await request('POST', '/api/maintenance-plans', {
       token: hcthToken,
@@ -1728,15 +1839,11 @@ async function run() {
   );
   const equipmentBeforeAudit = await Equipment.findOne({ code: equipment.code }).lean();
   const updatedInventoryAudit = expectStatus(
-    await request('PATCH', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}`, {
+    await request('PUT', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}/field-result`, {
       token: hcthToken,
       body: {
         expectedRevision: inventoryAudit.revision ?? 0,
-        inspectorName: 'Người kiểm kê E2E',
-        actualStatus: S.poor,
-        condition: 32,
-        note: 'Đã kiểm tra thực tế, thiết bị xuống cấp',
-        recommendation: 'Thanh lý',
+        method: 'tag', tag: equipment.code, location: deptA, note: 'Đã đối chiếu tem tại phòng',
       },
     }),
     200,
@@ -1744,14 +1851,11 @@ async function run() {
   );
   assert.equal(updatedInventoryAudit.revision, 1, 'inventory result update advances the revision');
   expectStatus(
-    await request('PATCH', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}`, {
+    await request('PUT', `/api/inventory/audits/${inventoryAudit._id}/items/${encodeURIComponent(equipment.code)}/field-result`, {
       token: hcthToken,
       body: {
         expectedRevision: inventoryAudit.revision ?? 0,
-        inspectorName: 'Người kiểm kê E2E',
-        actualStatus: S.good,
-        condition: 100,
-        recommendation: S.no,
+        method: 'tag', tag: equipment.code, location: deptA,
       },
     }),
     409,
@@ -1775,7 +1879,7 @@ async function run() {
   );
 
   const equipmentAfterAudit = await Equipment.findOne({ code: equipment.code }).lean();
-  assert.deepEqual(equipmentAfterAudit, equipmentBeforeAudit, 'closing preserves the catalog even for a result sent by an older client');
+  assert.deepEqual(equipmentAfterAudit, equipmentBeforeAudit, 'closing an identified physical count preserves the catalog');
 
   await verifyYearEndInventory(hcthToken, userToken);
 
@@ -1829,6 +1933,7 @@ async function run() {
         equipmentName: 'Tên giả phải bị bỏ qua',
         department: 'Đơn vị giả phải bị bỏ qua',
         reason: 'Thanh lý sau kiểm kê E2E',
+        inspectionFinding: 'HCTH đã đối chiếu thiết bị tại phòng',
       },
     }),
     201,
@@ -1855,7 +1960,7 @@ async function run() {
   expectStatus(
     await request('PUT', `/api/inventory/disposals/${disposal._id}`, {
       token: directorToken,
-      body: { status: S.directorApproved },
+      body: { status: S.directorApproved, decisionReference: 'QD-KK-E2E' },
     }),
     200,
     'DIRECTOR approves disposal request',
@@ -1868,20 +1973,22 @@ async function run() {
     403,
     'DIRECTOR cannot complete disposal after approval',
   );
-  expectStatus(
-    await request('PUT', `/api/inventory/disposals/${disposal._id}`, {
-      token: hcthToken,
-      body: { status: S.disposed },
-    }),
-    200,
-    'HCTH completes approved disposal request',
-  );
+  expectStatus(await request('PUT', `/api/inventory/disposals/${disposal._id}`, {
+    token: hcthToken, body: { status: S.disposed },
+  }), 400, 'approval alone does not remove the asset from inventory');
+  expectStatus(await request('PUT', `/api/inventory/disposals/${disposal._id}`, {
+    token: hcthToken, body: { status: S.disposed, execution: { method: 'Tiêu hủy', reference: 'BB-E2E',
+      recipient: 'Tổ xử lý', performedOn: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date()) } },
+  }), 200, 'HCTH completes approved disposal request with a dated record');
 
   const equipmentAfterDisposal = await Equipment.findOne({ code: equipment.code }).lean();
   assert.equal(equipmentAfterDisposal.status, S.liquidated, 'disposal marks equipment as liquidated');
   assert.ok(equipmentAfterDisposal.history.some((event) => event.type === S.liquidated), 'equipment history includes disposal event');
 
   await checkInventoryCustody({ inventoryId: inventoryAudit._id, disposalId: disposal._id, hcthToken, directorToken, userToken, otherToken });
+  const importedComputer = await checkCatalogImport(hcthToken);
+  await checkImportedTag(importedComputer, hcthToken, userToken, otherToken);
+  await checkNewIssuingDepartment(hcthToken, userToken);
 
   expectStatus(await request('GET', '/api/auditlogs', { token: userToken }), 403, 'USER cannot read audit logs');
   const auditLogs = expectStatus(await request('GET', '/api/auditlogs', { token: adminToken }), 200, 'ADMIN reads audit logs');
@@ -1952,6 +2059,100 @@ async function run() {
   ]);
 }
 
+async function checkNewIssuingDepartment(token, unitToken) {
+  const path = '/api/equipments/departments/codes';
+  const department = 'Bến Thủy - Phòng Quản lý hạ tầng';
+  const anotherDepartment = 'Bến Thủy - Phòng Chuyển đổi số';
+  await Equipment.insertMany([department, anotherDepartment].map((owner, index) => ({
+    name: 'Ghế từ hồ sơ điều chuyển', department: owner, code: `${runId}-old-tag-${index}`,
+  })));
+  const lookup = () => request('GET', path, { token });
+  const register = (body, actor = token) => request('POST', path, { token: actor, body });
+  const first = { department, unit: 'Bến Thủy', abbreviation: 'QLHT' };
+  const rows = expectStatus(await lookup(), 200, 'list issuing departments');
+  assert.ok(rows.some(row => row.department === department && !row.prefix));
+  expectStatus(await register(first, unitToken), 403, 'only HCTH registers an issuing department');
+  expectStatus(await register({ ...first, unit: 'Cửa Lò' }), 400, 'reject a mismatched unit');
+  expectStatus(await register({ ...first, abbreviation: 'KTH' }), 409, 'protect built-in department codes');
+  expectStatus(await request('POST', '/api/equipments', { token, body: { name: 'Máy in', department } }),
+    400, 'never invent a shared prefix for an unregistered department');
+  const claims = await Promise.all([register(first), register({ ...first, department: anotherDepartment })]);
+  assert.deepEqual(claims.map(result => result.status).sort(), [201, 409]);
+  const winner = claims[0].status === 201 ? department : anotherDepartment;
+  expectStatus(await register({ ...first, department: winner, abbreviation: 'KHAC' }), 409, 'keep the department prefix immutable');
+  const result = expectStatus(await request('POST', '/api/equipments', {
+    token, body: { name: 'Máy in', department: winner.toLocaleUpperCase('vi') },
+  }), 201, 'issue a code for a newly registered department');
+  assert.equal(result.code, 'CNT-TB-BT-QLHT-001');
+  assert.equal(result.department, winner);
+  assert.equal((await lookup()).data.find(row => row.department === winner).prefix, 'CNT-TB-BT-QLHT');
+}
+
+async function checkCatalogImport(token) {
+  const post = body => request('POST', '/api/equipments/bulk', { token, body });
+  const source = `${runId}-MT.25-007`;
+  const chair = { name: `${runId} catalog chair`, department: deptA };
+  const imported = {
+    importId: 'a'.repeat(64),
+    items: [{ ...chair, code: source, department: deptA.toUpperCase() }, { ...chair, department: deptB }, chair],
+  };
+  expectStatus(await post(imported), 201, 'import rows with and without source identifiers');
+  const rows = await Equipment.find({ name: chair.name }).lean();
+  const first = rows.find(row => row.importedCode === source);
+  assert.equal(first.department, deptA);
+  assert.equal(first.assetProfile.typeCode, 'MT');
+  const next = rows.find(row => !row.importedCode && row.department === deptA);
+  const other = rows.find(row => row.department === deptB);
+  const parts = code => code.split('-').slice(0, -1).join('-');
+  assert.ok(first.code.startsWith('CNT-TB-'));
+  assert.equal(parts(first.code), parts(next.code));
+  assert.notEqual(parts(first.code), parts(other.code));
+  assert.equal(Number(next.code.split('-').at(-1)), Number(first.code.split('-').at(-1)) + 1);
+  expectStatus(await post(imported), 409, 'retry does not duplicate imported assets');
+  expectStatus(await post([{ ...chair, code: source.toUpperCase(), department: deptB }]), 409, 'same source in another file and department');
+  expectStatus(await post([{ ...chair, code: first.code }]), 409, 'reimport exported catalog code');
+  expectStatus(await post([{ ...chair, code: 'CNT-TB-CL-XYZ-999999' }]), 400, 'reserve unissued department code');
+  assert.equal(await Equipment.countDocuments({ name: chair.name }), 3);
+  const anonymous = { items: [chair, chair], importId: 'b'.repeat(64) };
+  const concurrent = await Promise.all([post(anonymous), post(anonymous)]);
+  assert.deepEqual(concurrent.map(response => response.status).sort(), [201, 409]);
+  expectStatus(await post({ ...anonymous, importId: 'c'.repeat(64) }), 201, 'an independent later delivery may contain identical assets');
+  assert.equal(await Equipment.countDocuments({ name: chair.name }), 7);
+  return first;
+}
+
+async function checkImportedTag(asset, token, userToken, otherToken) {
+  const tag = asset.importedCode.toUpperCase();
+  const aliasUrl = '/api/equipments/' + encodeURIComponent(tag);
+  const visible = expectStatus(await request('GET', aliasUrl, { token: userToken }), 200, 'read record from source label');
+  assert.equal(visible.code, asset.code);
+  expectStatus(await request('GET', aliasUrl, { token: otherToken }), 403, 'source label enforces department scope');
+  const report = expectStatus(await request('POST', '/api/inventory/audits', { token, body: {
+    title: 'Đối chiếu tem cũ', period: 'Kiểm tem nguồn', department: deptA,
+    items: [{ equipmentCode: asset.code, equipmentName: asset.name, department: deptA, actualStatus: S.good }],
+  } }), 201, 'create report including imported computer');
+  assert.equal(report.items[0].importedCode, asset.importedCode);
+  const url = '/api/inventory/audits/' + report._id;
+  const observe = (suffix, body, method = 'POST') => request(method, url + suffix, { token, body });
+  expectStatus(await observe('/extras', { expectedRevision: 0, equipmentName: asset.name, equipmentCode: tag }), 409,
+    'source label cannot be entered as an unidentified extra');
+  const counted = expectStatus(await observe('/items/' + encodeURIComponent(asset.code) + '/field-result', {
+    expectedRevision: 0, method: 'tag', tag, location: deptA,
+  }, 'PUT'), 200, 'old label counts the correct individually tracked equipment');
+  assert.equal(counted.items[0].identityEvidence, tag);
+  const found = expectStatus(await observe('/field-observations', { expectedRevision: 1, tag, location: deptA,
+    equipmentName: asset.name, evidence: 'Nhãn kiểm kê từ sổ cũ' }), 200, 'record source label in field');
+  expectStatus(await observe('/field-observations', { expectedRevision: 2, tag: asset.code, location: deptA,
+    equipmentName: asset.name, evidence: 'Tem hiện hành' }), 409, 'both tags identify the same pending observation');
+  const resolve = '/field-observations/' + found.fieldObservations[0]._id + '/resolve';
+  expectStatus(await observe(resolve, { outcome: 'extra', reason: 'Thử phân loại', expectedRevision: 2 }), 409,
+    'field observations cannot classify an imported label as extra');
+  const matched = expectStatus(await observe(resolve, { expectedRevision: 2, reason: 'Đã khớp tem cũ', outcome: 'matched',
+    reportId: report._id, targetRevision: 2, equipmentCode: asset.code }), 200, 'source label is valid without a tag correction');
+  assert.equal(matched.fieldObservations[0].targetCode, asset.code);
+  assert.equal(matched.fieldObservations[0].tagCorrection, undefined);
+}
+
 let failed = false;
 let ownsTestDatabase = false;
 try {
@@ -1959,6 +2160,7 @@ try {
   ownsTestDatabase = true;
   server = await startServer({ host: '127.0.0.1' });
   await run();
+  await checkDepartmentEquipmentAllocation();
 } catch (error) {
   console.error('E2E FAIL:', error);
   failed = true;

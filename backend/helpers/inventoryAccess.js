@@ -43,7 +43,7 @@ export function inventoryCounterWriteScope(user) {
 }
 
 export function inventoryReportView(report, user) {
-  const { counters, completionToken, productCounts, ...record } = report;
+  const { counters, completionToken, productCounts, roomProductCounts, ...record } = report;
   const hcth = isHcth(user);
   const assigned = isEligibleInventoryCounter(user) && counters?.some(
     counter => String(counter.userId) === user.id && counter.identityVersion === (user.inventoryIdentityVersion ?? 0)

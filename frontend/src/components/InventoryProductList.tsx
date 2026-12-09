@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { InventoryAudit, InventoryItem, InventoryPresence, InventoryProductGroup, InventoryQuantityLine } from '../lib/types';
 import { inventoryItemResult, inventoryRecorder } from '../lib/inventoryReport';
 import { countUnitConflicts, productActualQuantity } from '../lib/inventoryQuantityReport';
-import { exactInventoryCodes, inventoryDeviceNames } from '../lib/inventoryDeviceNames';
+import { exactInventoryCodes, inventoryDeviceNames, inventoryTagCode } from '../lib/inventoryDeviceNames';
 import { countButton, countInput, InventoryProductCountForm } from './InventoryCountForms';
 
 export type PhysicalEditor = { kind: 'product' | 'removeProduct'; group: InventoryProductGroup };
@@ -21,7 +21,9 @@ interface ListProps {
 
 const presenceLabel = { unchecked: 'Chưa kiểm', found: 'Đã thấy', missing: 'Không tìm thấy' };
 const dateTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
-const searchText = (text: string) => text.trim().normalize('NFC').toLocaleLowerCase('vi');
+const searchText = (text: string) => text.trim().normalize('NFKC').toLocaleLowerCase('vi');
+const tagContains = (item: InventoryItem, term: string) =>
+  searchText(item.equipmentCode).includes(term) || Boolean(item.importedCode && searchText(item.importedCode).includes(term));
 const pageSize = 25;
 
 function IndividualItem({ item, displayName, groupCounted, controls }: {
@@ -43,6 +45,8 @@ function IndividualItem({ item, displayName, groupCounted, controls }: {
     {historical && (item.bookStatus || item.bookCondition != null) && <p className="text-sm text-muted-foreground">Theo sổ: {[item.bookStatus, item.bookCondition != null ? item.bookCondition + '%' : ''].filter(Boolean).join(' · ')}</p>}
     {historical && (result === 'found' || result === 'historical') && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
     {result !== 'group' && <>
+      {item.observedLocation && <p className="text-sm">Vị trí đã kiểm · {item.observedLocation}</p>}
+      {item.identityEvidence && <p className="text-sm">Căn cứ nhận diện · {item.identityEvidence}</p>}
       {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
       {result !== 'unchecked' && <p className="break-words text-sm">Người kiểm kê: {item.inspectorName || 'Chưa ghi nhận họ tên'}</p>}
       {(item.checkedBy || item.checkedByName || item.checkedAt) && <p className="break-words text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(item), item.checkedAt && dateTime(item.checkedAt)].filter(Boolean).join(' · ')}</p>}
@@ -57,14 +61,15 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
 }) {
   const { audit, editor, onEdit, onSave, editable, disabled, blocked, legacyClosed } = controls;
   const [disclosure, setDisclosure] = useState<{ term: string; open: boolean } | null>(null);
+  const [removeLocation, setRemoveLocation] = useState('');
   const matchedCodes = exactCodes.size ? items.filter(item => exactCodes.has(item.equipmentCode)) : term && !searchText(group.name).includes(term)
-    ? items.filter(item => searchText(item.equipmentCode).includes(term)) : [];
+    ? items.filter(item => tagContains(item, term)) : [];
   const open = disclosure?.term === term ? disclosure.open : matchedCodes.length > 0;
   const members = matchedCodes.length ? matchedCodes : items;
   const checked = group.individualFound + group.individualMissing;
   const actual = productActualQuantity(group);
   const editing = editor?.group.key === group.key ? editor : null;
-  const canCount = editable && !blocked;
+  const canCount = editable && !blocked && group.countPolicy !== 'individual';
   const matchesBookRow = line && line.equipmentCodes.length === group.equipmentCodes.length && !line.extraIds.length;
   const bookQuantity = matchesBookRow ? line.bookQuantity : null;
   const bookLabel = bookQuantity ?? (line && !matchesBookRow ? 'Xem dòng sổ liên kết' : 'Chưa có số sổ');
@@ -72,6 +77,8 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
   const unitMismatch = countUnitConflicts(group.count?.unit, line);
   const delta = !unitMismatch && line?.confirmed && bookQuantity != null && actual != null ? actual - bookQuantity : null;
   const showMembers = items.length > 1 || checked > 0;
+  const readings = group.locationCounts ?? [];
+  const removing = readings.find(row => row.location === removeLocation) ?? readings[0];
   const names = [...new Set(items.filter(item => item.presence === 'found' || item.presence === 'missing')
     .map(item => item.inspectorName?.trim()).filter(Boolean))];
   const inspector = group.count ? group.count.inspectorName : names.join(', ');
@@ -81,37 +88,42 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
         <p className="font-semibold">{group.name}</p>
         {group.department !== audit.department && <p className="text-sm">{group.department}</p>}
         {group.specs && <p className="text-sm">{group.specs}</p>}
+        {group.countPolicy === 'individual' && <p className="text-sm">Kiểm từng chiếc · {checked}/{items.length} đã ghi nhận</p>}
         {group.ledgerReference && <p className="text-sm text-muted-foreground">Dòng sổ {group.ledgerReference}</p>}
         <p className="text-sm tabular-nums">Danh mục: {items.length} · Theo sổ kế toán: <b>{bookLabel}</b>{bookQuantity != null && line?.unit && ' ' + line.unit} · Thực kiểm: <b>{actual ?? (legacyClosed ? 'Xem kết quả từng thiết bị' : checked ? 'Đang kiểm' : 'Chưa kiểm')}</b>{actual != null && unit && ' ' + unit}</p>
         {unitMismatch && <p className="text-sm text-amber-900">Các kết quả dùng đơn vị tính khác nhau. Hãy kiểm đếm lại và lưu số lượng trước khi xác nhận dòng sổ.</p>}
         {delta != null && <p className="text-sm">{delta === 0 ? 'Khớp số sổ' : delta > 0 ? 'Thừa ' + delta + ' so với sổ' : 'Thiếu ' + -delta + ' so với sổ'}</p>}
         {inspector && <p className="text-sm">Người kiểm kê: {inspector}</p>}
         {group.count?.note && <p className="whitespace-pre-wrap text-sm">{group.count.note}</p>}
+        {audit.fieldLocations && audit.fieldLocations.length > 1 && group.countPolicy !== 'individual' &&
+          <ul className="text-sm">{audit.fieldLocations.map(room => <li key={room}>{room} · {readings.find(row => row.location === room)?.actualQuantity ?? 'Chưa đếm'}</li>)}</ul>}
       </div>
       {canCount && <button type="button" className={countButton} aria-label={'Ghi số lượng cho ' + group.name}
         onClick={() => onEdit({ kind: 'product', group })}>{group.count ? 'Sửa số lượng' : 'Ghi số lượng'}</button>}
     </div>
-    {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} hasExtras={Boolean(audit.extras?.length)}
+    {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} locations={audit.fieldLocations} hasExtras={Boolean(audit.extras?.length)}
       disabled={disabled} onCancel={() => onEdit(null)} onSave={body => onSave({
         method: 'put', suffix: '/product-groups/' + encodeURIComponent(group.key) + '/count',
         body: unitMismatch ? { ...body, unit: '' } : body, message: 'Đã lưu số lượng thực kiểm',
       })} />}
     {matchedCodes.length > 0 && <p className="text-sm">Tìm thấy {matchedCodes.length} thiết bị trong nhóm.</p>}
-    {(showMembers || group.count) && <button type="button" disabled={blocked} className="min-h-11 text-left text-sm font-medium underline underline-offset-4"
+    {(showMembers || group.count || readings.length > 0) && <button type="button" disabled={blocked} className="min-h-11 text-left text-sm font-medium underline underline-offset-4"
       aria-expanded={open} onClick={() => setDisclosure({ term, open: !open })}>
       {showMembers ? (open ? 'Thu gọn danh sách thiết bị' : 'Xem ' + members.length + ' thiết bị')
         : (open ? 'Thu gọn lần ghi' : 'Chi tiết lần ghi')}
     </button>}
     {open && <div className="space-y-2">
-      {group.count && <>
-        <p className="text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(group.count), group.count.checkedAt && dateTime(group.count.checkedAt)].filter(Boolean).join(' · ')}</p>
+      {(group.count || readings.length > 0) && <>
+        {group.count && <p className="text-sm text-muted-foreground">Ghi nhận trên hệ thống: {[inventoryRecorder(group.count), group.count.checkedAt && dateTime(group.count.checkedAt)].filter(Boolean).join(' · ')}</p>}
         {editable && !blocked && <button type="button" className={countButton}
           onClick={() => onEdit({ kind: 'removeProduct', group })}>Bỏ số lượng đã ghi</button>}
       </>}
       {editing?.kind === 'removeProduct' && <div className="space-y-2 rounded-md border p-3">
-        <p>Bỏ số lượng thực kiểm {group.count?.actualQuantity} đã ghi cho {group.name}?</p>
+        {readings.length > 0 && <label className="text-sm">Vị trí cần bỏ kết quả<select className={countInput} value={removing.location}
+          onChange={e => setRemoveLocation(e.target.value)}>{readings.map(row => <option key={row.location}>{row.location}</option>)}</select></label>}
+        <p>Bỏ số lượng thực kiểm {removing?.actualQuantity ?? group.count?.actualQuantity} đã ghi cho {group.name}?</p>
         <button type="button" className={countButton} disabled={disabled} onClick={() => onSave({ method: 'post',
-          suffix: '/product-groups/' + encodeURIComponent(group.key) + '/remove', body: {}, message: 'Đã bỏ số đếm nhóm' })}>Xác nhận bỏ số lượng</button>{' '}
+          suffix: '/product-groups/' + encodeURIComponent(group.key) + '/remove', body: removing ? { location: removing.location } : {}, message: 'Đã bỏ số đếm nhóm' })}>Xác nhận bỏ số lượng</button>{' '}
         <button type="button" className={countButton} disabled={disabled} onClick={() => onEdit(null)}>Hủy</button>
       </div>}
       {showMembers && <ul className="max-h-96 divide-y overflow-y-auto rounded-md border">{members.map(item => <li key={item.equipmentCode}>
@@ -126,13 +138,13 @@ export default function InventoryProductList(controls: ListProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [page, setPage] = useState(1);
-  const term = searchText(search);
+  const term = searchText(inventoryTagCode(search) || search);
   const items = new Map(audit.items.map(item => [item.equipmentCode, item]));
   const ledgerByCode = new Map((audit.quantityLines ?? []).flatMap(line => line.equipmentCodes.map(code => [code, line] as const)));
   const quantityOnly = audit.inventoryMode === 'quantity' || audit.status === 'Đang kiểm kê';
   const deviceNames = inventoryDeviceNames(audit.items);
   // A scanned tag should select its device even when other tags share that prefix.
-  const exactCodes = exactInventoryCodes([...items.keys()], search);
+  const exactCodes = exactInventoryCodes(audit.items, search);
   const byCode = new Map<string, InventoryProductGroup>();
   for (const group of audit.productGroups ?? []) for (const code of group.equipmentCodes) byCode.set(code, group);
   const rows: ({ item: InventoryItem } | { group: InventoryProductGroup; members: InventoryItem[] })[] = [];
@@ -142,7 +154,7 @@ export default function InventoryProductList(controls: ListProps) {
     if (!group) {
       if (exactCodes.size && !exactCodes.has(item.equipmentCode)) continue;
       if ((filter === 'all' || (filter === 'counted' && ['found','missing'].includes(item.presence ?? '')) || filter === (item.presence ?? 'unchecked'))
-        && searchText([item.equipmentCode, item.equipmentName, item.specs].filter(Boolean).join(' ')).includes(term)) rows.push({ item });
+        && (tagContains(item, term) || searchText([item.equipmentName, item.specs].filter(Boolean).join(' ')).includes(term))) rows.push({ item });
       continue;
     }
     if (seen.has(group.key)) continue;
@@ -155,7 +167,7 @@ export default function InventoryProductList(controls: ListProps) {
     if (filter === 'missing' && !group.individualMissing) continue;
     if (filter === 'found' && !group.individualFound) continue;
     if (searchText([group.name, group.specs, group.ledgerReference].filter(Boolean).join(' ')).includes(term)
-      || group.equipmentCodes.some(code => searchText(code).includes(term))) rows.push({ group, members });
+      || members.some(item => tagContains(item, term))) rows.push({ group, members });
   }
   const last = Math.max(1, Math.ceil(rows.length / pageSize));
   const current = Math.min(page, last);

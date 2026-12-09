@@ -440,10 +440,13 @@ export default function UserManagementPage() {
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Phòng ban</label>
-                  <select value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} className="w-full h-10 rounded-md border px-3 py-2 text-sm">
-                    {departments.map((department) => <option key={department} value={department}>{department}</option>)}
-                  </select>
+                  <label htmlFor="account-department" className="text-sm font-medium">Phòng ban</label>
+                  <input id="account-department" list="account-departments" required maxLength={300} value={form.department}
+                    onChange={(e) => setForm({ ...form, department: e.target.value })} className="w-full h-11 rounded-md border px-3 py-2 text-sm" />
+                  <datalist id="account-departments">
+                    {[...new Set([...departments, ...(userQuery.data || []).map(account => account.department)])].map(department => <option key={department} value={department} />)}
+                  </datalist>
+                  <p className="text-xs text-muted-foreground">Chọn phòng hiện có hoặc nhập tên đơn vị mới theo quyết định tổ chức, gồm cả tên cơ sở.</p>
                 </div>
                 {personalRole && <label className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={named} onChange={e => setForm({ ...form, isNamedAccount: e.target.checked })} />

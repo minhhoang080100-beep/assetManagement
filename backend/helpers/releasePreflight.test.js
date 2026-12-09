@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { REQUIRED_RELEASE_INDEXES } from './releaseIndexes.js';
+import { REQUIRED_RELEASE_COLLECTIONS, REQUIRED_RELEASE_INDEXES } from './releaseIndexes.js';
 import {
   buildReleasePreflightReport,
   formatReleasePreflightReport,
@@ -37,7 +37,7 @@ function readyInput() {
     indexReport: {
       dryRun: true,
       targetFingerprint: FINGERPRINT,
-      collections: [{ name: 'auditoutboxes', exists: true }],
+      collections: REQUIRED_RELEASE_COLLECTIONS.map(name => ({ name, exists: true })),
       indexes: REQUIRED_RELEASE_INDEXES.map(({ collection, options }) => ({
         collection, name: options.name, exists: true, duplicateCount: 0,
       })),

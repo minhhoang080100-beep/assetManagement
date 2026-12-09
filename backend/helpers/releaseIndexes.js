@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const RELEASE_INDEX_MIGRATION_ID = '2026-11-23-required-unique-indexes-v1';
 export const RELEASE_INDEX_LEGACY_ATTEMPT_ID = 'LEGACY_NO_ATTEMPT_ID';
-export const REQUIRED_RELEASE_COLLECTIONS = Object.freeze(['auditoutboxes']);
+export const REQUIRED_RELEASE_COLLECTIONS = Object.freeze(['auditoutboxes', 'inventorycampaigns', 'disposalobservations', 'assetlocations']);
 
 const singleUniqueIndex = (collection, field) => Object.freeze({
   collection,
@@ -14,6 +14,7 @@ export const REQUIRED_RELEASE_INDEXES = Object.freeze([
   singleUniqueIndex('counters', 'key'),
   singleUniqueIndex('users', 'username'),
   singleUniqueIndex('equipment', 'code'),
+  singleUniqueIndex('equipmentdepartments', 'prefix'),
   singleUniqueIndex('repairrequests', 'reqCode'),
   singleUniqueIndex('procurementnotices', 'targetYear'),
   Object.freeze({

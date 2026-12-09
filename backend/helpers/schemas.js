@@ -54,7 +54,7 @@ const targetYearSchema = z.coerce.number().int().min(2020).max(2100).optional();
 export const idParamSchema = z.object({ id: mongoId });
 
 export const createEquipmentSchema = z.object({
-  code: z.string().trim().optional(),
+  code: z.string().trim().max(0, 'Mã thiết bị do hệ thống cấp khi lưu. Để lưu mã từ sổ cũ, hãy nhập danh mục từ Excel.').optional(),
   name: nonEmptyString,
   specs: optionalString,
   department: nonEmptyString,
@@ -62,9 +62,9 @@ export const createEquipmentSchema = z.object({
   // "Đang sửa chữa" belongs to a repair request and "Thanh lý" belongs to an
   // approved disposal request.
   status: operationalEquipmentStatusSchema.optional(),
-  condition: z.coerce.number().min(0).max(100).optional(),
-  purchaseYear: z.coerce.number().int().min(1990).max(2100).optional(),
-  price: z.coerce.number().min(0).optional(),
+  condition: importedNumber(z.number().min(0).max(100)).optional(),
+  purchaseYear: importedNumber(z.number().int().min(1990).max(2100)).optional(),
+  price: importedNumber(z.number().min(0)).optional(),
   typeCode: z.enum(VALID_EQUIPMENT_TYPES).optional(),
   images: z.array(z.string().trim()).optional(),
 });
@@ -88,17 +88,22 @@ function importedNumber(range) {
     const text = value.trim();
     if (!text) return null;
     return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : text;
-  }, range.nullable()).default(null);
+  }, range.nullable());
 }
 
 export const bulkEquipmentSchema = z.array(createEquipmentSchema.extend({
-  code: nonEmptyString,
+  code: z.string().trim().max(200).default(''),
   status: z.preprocess((value) => typeof value === 'string' ? value.trim() || null : value,
     operationalEquipmentStatusSchema.nullable()).default(null),
-  condition: importedNumber(z.number().min(0).max(100)),
-  price: importedNumber(z.number().min(0)),
-  purchaseYear: importedNumber(z.number().int().min(1990).max(2100)),
+  condition: importedNumber(z.number().min(0).max(100)).default(null),
+  price: importedNumber(z.number().min(0)).default(null),
+  purchaseYear: importedNumber(z.number().int().min(1990).max(2100)).default(null),
 }).omit({ typeCode: true })).min(1).max(1000);
+
+export const equipmentImportRequestSchema = z.union([
+  bulkEquipmentSchema,
+  z.object({ items: bulkEquipmentSchema, importId: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+]);
 
 export const createRepairSchema = z.object({
   equipmentId: mongoId,
@@ -204,6 +209,7 @@ export const reviseRejectedProcurementSchema = createProcurementSchema.pick({
 
 const itemAcceptanceSchema = z.object({
   itemId: mongoId,
+  typeCode: z.enum(VALID_EQUIPMENT_TYPES).optional(),
   acceptedQuantity: z.coerce.number().int().min(1).max(1000),
   condition: nonEmptyString.max(1000),
   serialNumbers: z.array(nonEmptyString.max(200)).max(1000).optional(),
@@ -399,6 +405,8 @@ export const updateInventoryAuditSchema = z.object({
 });
 
 export const createDisposalRequestSchema = z.object({
+  observationId: mongoId.optional(),
+  inspectionFinding: nonEmptyString.max(3000).optional(),
   equipmentId: mongoId.optional(),
   equipmentCode: nonEmptyString.optional(),
   reason: nonEmptyString.max(3000),
@@ -409,6 +417,11 @@ export const createDisposalRequestSchema = z.object({
 });
 
 export const updateDisposalRequestSchema = z.object({
+  decisionReference: nonEmptyString.max(300).optional(),
+  execution: z.object({
+    method: z.enum(['Bàn giao thu hồi', 'Tiêu hủy']), reference: nonEmptyString.max(300),
+    recipient: nonEmptyString.max(300), performedOn: z.iso.date(),
+  }).strict().optional(),
   status: z.enum(['TGĐ phê duyệt', 'Từ chối', 'Đã thanh lý']),
   note: optionalString,
   rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),

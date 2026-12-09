@@ -12,6 +12,7 @@ import ProcurementPrintTemplate from '../components/templates/ProcurementPrintTe
 import ProcurementPlanPrintTemplate from '../components/templates/ProcurementPlanPrintTemplate';
 import ProcurementHandoverPrintTemplate from '../components/templates/ProcurementHandoverPrintTemplate';
 import { canApproveScope, isHcthRole } from '../lib/access';
+import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
 import type { AuthUser, Procurement, ProcurementHandover, ProcurementItem, ProcurementNotice, ProcurementPlan, Quotation, UploadResponse } from '../lib/types';
 import { writeWorkbook } from '../lib/excel';
 import { getErrorMessage } from '../lib/errors';
@@ -683,8 +684,14 @@ export default function ProcurementRequest() {
     if (!handoverDraft.warrantyMonths && !handoverDraft.warrantyUntil) errors.push('Nhập số tháng hoặc ngày kết thúc bảo hành.');
     if (!handoverDraft.usageGuidanceConfirmed) errors.push('Xác nhận đã hướng dẫn vận hành.');
     if (!handoverDraft.receiverCommitmentConfirmed) errors.push('Xác nhận bên nhận đã đồng ý cam kết sử dụng.');
-    if ((handoverDraft.itemAcceptances || []).some((item, index) => !item.itemId || item.acceptedQuantity !== handoverProc.items[index]?.quantity || !item.condition.trim())) {
+    const itemAcceptances = (handoverDraft.itemAcceptances || []).map(item => ({
+      ...item, serialNumbers: (item.serialNumbers || []).map(value => value.trim()).filter(Boolean),
+    }));
+    if (itemAcceptances.some((item, index) => !item.itemId || item.acceptedQuantity !== handoverProc.items[index]?.quantity || !item.condition.trim())) {
       errors.push('Mỗi hạng mục phải có đủ mã dòng, số lượng nghiệm thu và tình trạng.');
+    }
+    if (itemAcceptances.some(item => item.serialNumbers.length && item.serialNumbers.length !== item.acceptedQuantity)) {
+      errors.push('Khi có serial, nhập đủ một serial cho mỗi chiếc trong hạng mục.');
     }
     setHandoverErrors(errors);
     if (errors.length > 0) return;
@@ -707,7 +714,7 @@ export default function ProcurementRequest() {
         acceptanceNote: handoverDraft.acceptanceNote!,
         handoverDate: new Date(handoverDraft.handoverDate!).toISOString(),
         handoverAttachment: handoverDraft.handoverAttachment!,
-        itemAcceptances: handoverDraft.itemAcceptances!,
+        itemAcceptances,
       },
     });
   };
@@ -1346,7 +1353,13 @@ export default function ProcurementRequest() {
                     <div className="sm:col-span-3 text-sm"><p className="font-medium">{handoverProc.items[index]?.name}</p><p className="text-xs text-muted-foreground">Yêu cầu: {handoverProc.items[index]?.quantity} {handoverProc.items[index]?.unit || 'Cái'}</p></div>
                     <div className="sm:col-span-2 space-y-1"><label htmlFor={`accepted-quantity-${index}`} className="text-xs">SL nghiệm thu</label><input id={`accepted-quantity-${index}`} type="number" min={1} max={handoverProc.items[index]?.quantity} value={accepted.acceptedQuantity} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, acceptedQuantity: Number(e.target.value) } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
                     <div className="sm:col-span-4 space-y-1"><label htmlFor={`accepted-condition-${index}`} className="text-xs">Tình trạng kỹ thuật</label><input id={`accepted-condition-${index}`} value={accepted.condition} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, condition: e.target.value } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
-                    <div className="sm:col-span-3 space-y-1"><label htmlFor={`serials-${index}`} className="text-xs">Serial (cách nhau bằng dấu phẩy)</label><input id={`serials-${index}`} value={(accepted.serialNumbers || []).join(', ')} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, serialNumbers: e.target.value.split(',').map(value => value.trim()).filter(Boolean) } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <div className="sm:col-span-3 space-y-1"><label htmlFor={`serials-${index}`} className="text-xs">Serial (cách nhau bằng dấu phẩy)</label><input id={`serials-${index}`} value={(accepted.serialNumbers || []).join(',')} onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, serialNumbers: e.target.value.split(',') } : item) })} className="w-full border rounded px-2 py-1 text-sm" /></div>
+                    <label className="sm:col-span-4 text-xs">Mẫu hồ sơ thiết bị
+                      <select className="mt-1 min-h-11 w-full rounded border px-2 text-sm" value={accepted.typeCode || 'TB'}
+                        onChange={e => setHandoverDraft({ ...handoverDraft, itemAcceptances: handoverDraft.itemAcceptances!.map((item, i) => i === index ? { ...item, typeCode: e.target.value } : item) })}>
+                        {Object.entries(EQUIPMENT_TYPE_MAP).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                      </select>
+                    </label>
                   </div>
                 ))}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

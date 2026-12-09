@@ -3,6 +3,10 @@ import ProcurementNotice from '../models/ProcurementNotice.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import RepairRequest from '../models/RepairRequest.js';
 import AttachmentUpload from '../models/AttachmentUpload.js';
+import Equipment from '../models/Equipment.js';
+import InventoryAudit from '../models/InventoryAudit.js';
+import { inventoryReadScope } from './inventoryAccess.js';
+import { equipmentReadScope, identifiableEquipment } from './equipmentReadScope.js';
 import { canReadWorkflow, departmentScopedQuery, isPrivileged } from './accessControl.js';
 
 function sameDepartment(user, department) {
@@ -122,7 +126,7 @@ export async function canAccessStoredAttachment(user, filename) {
       ],
     };
 
-  const [repairs, procurements, notices, maintenancePlans, upload] = await Promise.all([
+  const [repairs, procurements, notices, maintenancePlans, upload, equipmentPhoto] = await Promise.all([
     RepairRequest.find({
       ...departmentScopedQuery(user, 'REPAIR'),
       $or: [
@@ -160,8 +164,13 @@ export async function canAccessStoredAttachment(user, filename) {
       .select('path uploadedBy uploadedDepartment uploadedAsHcth')
       .lean()
       .exec(),
+    equipmentReadScope(user).then(scope => Equipment.exists({ $and: [scope, identifiableEquipment], 'assetProfile.photos': attachmentPath })),
   ]);
 
+  if (equipmentPhoto && upload?.path === attachmentPath && upload.uploadedAsHcth) return true;
+  if (upload?.path === attachmentPath && await InventoryAudit.exists({
+    ...inventoryReadScope(user), 'fieldObservations.photo': attachmentPath,
+  })) return true;
   return canAccessAttachmentReferences(user, attachmentPath, {
     repairs,
     procurements,

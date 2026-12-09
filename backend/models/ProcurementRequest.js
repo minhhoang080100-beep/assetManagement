@@ -21,6 +21,7 @@ const itemAcceptanceSchema = new mongoose.Schema({
     itemId: { type: mongoose.Schema.Types.ObjectId, required: true },
     acceptedQuantity: { type: Number, required: true, min: 1 },
     condition: { type: String, required: true, trim: true },
+    typeCode: { type: String, trim: true },
     serialNumbers: [{ type: String, trim: true }]
 }, { _id: false });
 

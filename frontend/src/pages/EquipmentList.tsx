@@ -4,14 +4,16 @@ import toast from 'react-hot-toast';
 import { NavLink, useOutletContext } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
-import { FLAT_DEPARTMENTS, UNIT_CODE_MAP, DEPT_CODE_MAP, EQUIPMENT_TYPE_MAP } from '../lib/constants';
+import { FLAT_DEPARTMENTS, EQUIPMENT_TYPE_MAP } from '../lib/constants';
 import type { AuthUser, Equipment } from '../lib/types';
-import { readEquipmentWorkbook, exportEquipmentWorkbook } from '../lib/equipmentWorkbook';
+import { equipmentWorkbookImportId, readEquipmentWorkbook, exportEquipmentWorkbook } from '../lib/equipmentWorkbook';
 import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
+import AssetLocationDirectory from '../components/AssetLocationDirectory';
+import EquipmentDepartmentCodes, { departmentCodesPath, type EquipmentDepartmentOption } from '../components/EquipmentDepartmentCodes';
 
 interface OutletCtx {
   user: AuthUser;
@@ -22,8 +24,6 @@ interface CreateEquipmentPayload {
   specs: string;
   department: string;
   typeCode: string;
-  status: 'Tốt';
-  purchaseYear: number;
 }
 
 const ITEMS_PER_PAGE = 20;
@@ -48,11 +48,16 @@ export default function EquipmentList() {
   const [editName, setEditName] = useState('');
   const [editSpecs, setEditSpecs] = useState('');
   const [editStatus, setEditStatus] = useState<Equipment['status']>(null);
-  const [editDept, setEditDept] = useState('');
 
 
 
   const queryClient = useQueryClient();
+  const codeDirectory = useQuery({
+    queryKey: ['equipment-department-codes'],
+    queryFn: () => api.get<EquipmentDepartmentOption[]>(departmentCodesPath),
+    enabled: isHcthRole(user.role),
+  });
+  const issuingDepartments = codeDirectory.data?.filter(row => row.prefix).map(row => row.department) ?? FLAT_DEPARTMENTS;
 
   const equipmentQuery = useQuery({
     queryKey: ['equipments'],
@@ -65,9 +70,9 @@ export default function EquipmentList() {
 
   // --- Search + Filter + Pagination ---
   const searched = equipments.filter((item) => {
-    const matchSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.department || '').toLowerCase().includes(searchTerm.toLowerCase());
+    const identity = item.assetProfile?.values;
+    const matchSearch = [item.name, item.code, item.importedCode, item.department, identity?.localName, identity?.serial,
+      identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
     const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
     return matchSearch && matchDept && matchStatus;
@@ -77,21 +82,6 @@ export default function EquipmentList() {
   const paged = searched.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
 
   // --- Add Equipment ---
-  const getDeptPrefix = (dept: string) => {
-    const [unitName, deptName] = dept.split(' - ');
-    const unitCode = UNIT_CODE_MAP[unitName] || 'CNT';
-    const deptCode = DEPT_CODE_MAP[deptName] || 'KH';
-    return `${unitCode}.${deptCode}`;
-  };
-
-  const generateCode = () => {
-    const year = new Date().getFullYear().toString().slice(-2);
-    const prefix = `${getDeptPrefix(formDept)}-${formType}.${year}`;
-    const existing = equipments.filter((e) => e.code.startsWith(prefix));
-    const nextSeq = String(existing.length + 1).padStart(3, '0');
-    return `${prefix}-${nextSeq}`;
-  };
-
   const addMutation = useMutation({
     mutationFn: (newEquip: CreateEquipmentPayload) => api.post<Equipment, CreateEquipmentPayload>('/api/equipments', newEquip),
     onSuccess: (data) => {
@@ -100,7 +90,7 @@ export default function EquipmentList() {
       setFormName(''); setFormSpecs('');
       toast.success(`Đã thêm thiết bị ${data.code} thành công!`);
     },
-    onError: () => toast.error('Lỗi khi thêm thiết bị.'),
+    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi khi thêm thiết bị.')),
     onSettled: () => setFormSubmitting(false)
   });
 
@@ -112,8 +102,6 @@ export default function EquipmentList() {
       specs: formSpecs,
       department: formDept,
       typeCode: formType,
-      status: 'Tốt',
-      purchaseYear: new Date().getFullYear(),
     } satisfies CreateEquipmentPayload;
     addMutation.mutate(newEquip);
   };
@@ -124,7 +112,6 @@ export default function EquipmentList() {
     setEditName(equip.name);
     setEditSpecs(equip.specs || '');
     setEditStatus(equip.status);
-    setEditDept(equip.department || '');
   };
 
   const editMutation = useMutation({
@@ -141,7 +128,7 @@ export default function EquipmentList() {
   const handleSaveEdit = async () => {
     if (!editEquip) return;
     setFormSubmitting(true);
-    const data: Partial<Equipment> = { name: editName, specs: editSpecs, department: editDept };
+    const data: Partial<Equipment> = { name: editName, specs: editSpecs };
     if (editStatus !== editEquip.status && (editStatus === 'Tốt' || editStatus === 'Kém phẩm chất')) {
       data.status = editStatus;
     }
@@ -182,7 +169,10 @@ export default function EquipmentList() {
       try {
         const itemsToImport = await readEquipmentWorkbook(file);
 
-        const res = await api.post<{ message?: string; count?: number }, typeof itemsToImport>('/api/equipments/bulk', itemsToImport);
+        const payload = itemsToImport.some(item => !item.code)
+          ? { items: itemsToImport, importId: await equipmentWorkbookImportId(file) }
+          : itemsToImport;
+        const res = await api.post<{ message?: string; count?: number }, typeof payload>('/api/equipments/bulk', payload);
         toast.success(res.message || `Đã nhập thành công ${res.count || itemsToImport.length} thiết bị!`);
         queryClient.invalidateQueries({ queryKey: ['equipments'] });
       } catch (err: unknown) {
@@ -231,7 +221,7 @@ export default function EquipmentList() {
                 accept=".xlsx"
                 onChange={handleImportExcel}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                title="Nhập dữ liệu từ file Excel"
+                title="Nhập thiết bị mới từ Excel. Có thể để trống mã. Mỗi đợt nhập thiết bị chưa có mã dùng một tệp riêng."
               />
               <button className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2">
                 Nhập Excel
@@ -255,13 +245,17 @@ export default function EquipmentList() {
         </div>
       </div>
 
+      <AssetLocationDirectory editable={isHcthRole(user.role)} />
+      {isHcthRole(user.role) && <EquipmentDepartmentCodes rows={codeDirectory.data ?? []} unavailable={codeDirectory.isError}
+        onRetry={() => { void codeDirectory.refetch(); }} />}
       <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
          <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap">
             <div className="relative w-full sm:max-w-xs">
                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                <input
                    type="text"
-                   placeholder="Tìm theo mã, tên..."
+                   placeholder="Tìm mã, tên, model, serial..."
+                   aria-label="Tìm thiết bị theo mã, tên, model hoặc serial"
                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm pl-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                    value={searchTerm}
                    onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
@@ -320,7 +314,10 @@ export default function EquipmentList() {
                         </tr>
                     ) : paged.map((item) => (
                         <tr key={item._id || item.id} className="border-b transition-colors hover:bg-muted/50">
-                            <td className="p-4 align-middle font-mono font-medium text-sm">{item.code}</td>
+                            <td className="p-4 align-middle font-mono font-medium text-sm">
+                              {item.code}
+                              {item.importedCode && <span className="block text-xs text-muted-foreground">Mã nguồn {item.importedCode}</span>}
+                            </td>
                             <td className="p-4 align-middle">{item.name}</td>
                             <td className="p-4 align-middle text-muted-foreground hidden md:table-cell text-sm">{item.specs || '—'}</td>
                             <td className="p-4 align-middle hidden lg:table-cell text-sm">{item.department}</td>
@@ -406,14 +403,14 @@ export default function EquipmentList() {
              <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
                 <div className="p-6 border-b">
                    <h2 className="text-xl font-bold">Thêm thiết bị mới</h2>
-                   <p className="text-sm text-muted-foreground mt-1">Điền thông tin để tạo mã thiết bị tự động.</p>
+                   <p className="text-sm text-muted-foreground mt-1">Khi lưu, hệ thống cấp mã theo số thứ tự riêng của phòng ban đã chọn.</p>
                 </div>
                 <div className="p-6 space-y-4">
                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
-                         <label className="text-sm font-medium leading-none">Đơn vị / Phòng ban</label>
-                         <select value={formDept} onChange={e => setFormDept(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                            {FLAT_DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+                         <label htmlFor="issuing-department" className="text-sm font-medium leading-none">Đơn vị / Phòng ban</label>
+                         <select id="issuing-department" value={formDept} onChange={e => setFormDept(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                            {issuingDepartments.map(d => <option key={d} value={d}>{d}</option>)}
                          </select>
                       </div>
                       <div className="space-y-2">
@@ -422,11 +419,6 @@ export default function EquipmentList() {
                             {Object.entries(EQUIPMENT_TYPE_MAP).map(([k, v]) => <option key={k} value={k}>{v} ({k})</option>)}
                          </select>
                       </div>
-                   </div>
-
-                   <div className="space-y-2 p-3 bg-slate-50 border rounded-lg flex justify-between items-center">
-                      <span className="text-sm font-medium text-muted-foreground">Mã dự kiến:</span>
-                      <span className="font-mono font-bold text-primary tracking-wider">{generateCode()}</span>
                    </div>
 
                    <div className="space-y-2">
@@ -481,8 +473,9 @@ export default function EquipmentList() {
                          <p className="text-xs text-muted-foreground">Trạng thái sửa chữa và thanh lý chỉ được cập nhật qua hồ sơ nghiệp vụ tương ứng.</p>
                       </div>
                       <div className="space-y-2">
-                         <label className="text-sm font-medium">Đơn vị sử dụng</label>
-                         <input type="text" value={editDept} onChange={e => setEditDept(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" />
+                         <p className="text-sm font-medium">Đơn vị quản lý</p>
+                         <p className="text-sm">{editEquip.department || 'Chưa xác định'}</p>
+                         <NavLink className="inline-flex min-h-11 items-center text-sm text-primary underline" to={`/movements?code=${encodeURIComponent(editEquip.code)}`}>Lập phiếu điều chuyển</NavLink>
                       </div>
                    </div>
                 </div>
@@ -490,7 +483,7 @@ export default function EquipmentList() {
                    <button onClick={() => setEditEquip(null)} className="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent h-10 px-4 py-2">
                       Hủy bỏ
                    </button>
-                   <button onClick={handleSaveEdit} disabled={formSubmitting || !editName || !editDept} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 disabled:opacity-50">
+                   <button onClick={handleSaveEdit} disabled={formSubmitting || !editName} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 disabled:opacity-50">
                       {formSubmitting ? 'Đang lưu...' : 'Lưu thay đổi'}
                    </button>
                 </div>
