@@ -1,11 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Search, Shield, UserPlus, Users, X } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
-import { DEPARTMENTS } from '../lib/constants';
 import { getRoleName } from '../lib/access';
 import { getErrorMessage } from '../lib/errors';
 import type { ApprovalDelegation, ApprovalScope, AuthUser, UserAccount, UserRole } from '../lib/types';
@@ -90,10 +89,11 @@ export default function UserManagementPage() {
   const [deletionReason, setDeletionReason] = useState('');
   const [form, setForm] = useState<UserFormState>(emptyForm);
 
-  const departments = useMemo(
-    () => DEPARTMENTS.flatMap((group) => group.items.map((item) => `${group.group} - ${item}`)),
-    [],
-  );
+  const departments = useQuery({
+    queryKey: ['user-department-options'],
+    queryFn: () => api.get<string[]>('/api/users/departments'),
+    enabled: user.role === 'ADMIN' && isModalOpen,
+  });
 
   const userQuery = useQuery({
     queryKey: ['users'],
@@ -180,7 +180,7 @@ export default function UserManagementPage() {
 
   const openCreateModal = () => {
     setEditingUser(null);
-    setForm({ ...emptyForm, department: departments[0] || '' });
+    setForm({ ...emptyForm, department: '' });
     setIsModalOpen(true);
   };
 
@@ -444,7 +444,7 @@ export default function UserManagementPage() {
                   <input id="account-department" list="account-departments" required maxLength={300} value={form.department}
                     onChange={(e) => setForm({ ...form, department: e.target.value })} className="w-full h-11 rounded-md border px-3 py-2 text-sm" />
                   <datalist id="account-departments">
-                    {[...new Set([...departments, ...(userQuery.data || []).map(account => account.department)])].map(department => <option key={department} value={department} />)}
+                    {[...new Set([...(departments.data || []), ...users.map(account => account.department)])].map(department => <option key={department} value={department} />)}
                   </datalist>
                   <p className="text-xs text-muted-foreground">Chọn phòng hiện có hoặc nhập tên đơn vị mới theo quyết định tổ chức, gồm cả tên cơ sở.</p>
                 </div>

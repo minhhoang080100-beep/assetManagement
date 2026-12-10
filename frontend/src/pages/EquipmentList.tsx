@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { NavLink, useOutletContext } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
-import { FLAT_DEPARTMENTS, EQUIPMENT_TYPE_MAP } from '../lib/constants';
+import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
 import type { AuthUser, Equipment } from '../lib/types';
 import { equipmentWorkbookImportId, readEquipmentWorkbook, exportEquipmentWorkbook } from '../lib/equipmentWorkbook';
 import { getErrorMessage } from '../lib/errors';
@@ -13,6 +13,7 @@ import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
+import PendingCatalog2025 from '../components/PendingCatalog2025';
 import EquipmentDepartmentCodes, { departmentCodesPath, type EquipmentDepartmentOption } from '../components/EquipmentDepartmentCodes';
 import { canSubmitEquipmentInfo } from '../lib/equipmentSubmissions';
 
@@ -38,7 +39,7 @@ export default function EquipmentList() {
   // Form state
   const [formName, setFormName] = useState('');
   const [formSpecs, setFormSpecs] = useState('');
-  const [formDept, setFormDept] = useState(FLAT_DEPARTMENTS[0]);
+  const [formDept, setFormDept] = useState('');
   const [formType, setFormType] = useState('MT');
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [deptFilter, setDeptFilter] = useState('all');
@@ -58,7 +59,7 @@ export default function EquipmentList() {
     queryFn: () => api.get<EquipmentDepartmentOption[]>(departmentCodesPath),
     enabled: isHcthRole(user.role),
   });
-  const issuingDepartments = codeDirectory.data?.filter(row => row.prefix).map(row => row.department) ?? FLAT_DEPARTMENTS;
+  const issuingDepartments = codeDirectory.data?.filter(row => row.prefix).map(row => row.department) ?? [];
 
   const equipmentQuery = useQuery({
     queryKey: ['equipments'],
@@ -96,7 +97,7 @@ export default function EquipmentList() {
   });
 
   const handleAddEquipment = async () => {
-    if (!formName) return;
+    if (!formName || !issuingDepartments.includes(formDept)) return;
     setFormSubmitting(true);
     const newEquip = {
       name: formName,
@@ -242,7 +243,7 @@ export default function EquipmentList() {
           </button>
           {isHcthRole(user.role) && (
             <button
-                onClick={() => setIsAddModalOpen(true)}
+                onClick={() => { setFormDept(''); setIsAddModalOpen(true); }}
                 className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
             >
               <Plus className="mr-2 h-4 w-4" /> Thêm Thiết bị
@@ -252,6 +253,7 @@ export default function EquipmentList() {
       </div>
 
       <AssetLocationDirectory editable={isHcthRole(user.role)} />
+      {(user.role === 'ADMIN' || isHcthRole(user.role)) && <PendingCatalog2025 />}
       {isHcthRole(user.role) && <EquipmentDepartmentCodes rows={codeDirectory.data ?? []} unavailable={codeDirectory.isError}
         onRetry={() => { void codeDirectory.refetch(); }} />}
       <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
@@ -417,8 +419,11 @@ export default function EquipmentList() {
                       <div className="space-y-2">
                          <label htmlFor="issuing-department" className="text-sm font-medium leading-none">Đơn vị / Phòng ban</label>
                          <select id="issuing-department" value={formDept} onChange={e => setFormDept(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                            <option value="">{codeDirectory.isLoading ? 'Đang tải phòng ban…' : 'Chọn phòng ban cấp mã'}</option>
                             {issuingDepartments.map(d => <option key={d} value={d}>{d}</option>)}
                          </select>
+                         {codeDirectory.isError && <button type="button" className="min-h-11 text-sm underline"
+                           onClick={() => { void codeDirectory.refetch(); }}>Tải lại danh mục phòng ban</button>}
                       </div>
                       <div className="space-y-2">
                          <label className="text-sm font-medium leading-none">Loại thiết bị</label>
@@ -442,7 +447,7 @@ export default function EquipmentList() {
                    <button onClick={() => setIsAddModalOpen(false)} className="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2">
                       Hủy bỏ
                    </button>
-                   <button onClick={handleAddEquipment} disabled={formSubmitting || !formName} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2 disabled:opacity-50">
+                   <button onClick={handleAddEquipment} disabled={formSubmitting || !formName || !issuingDepartments.includes(formDept)} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2 disabled:opacity-50">
                       {formSubmitting ? 'Đang lưu...' : 'Lưu Thiết bị'}
                    </button>
                 </div>

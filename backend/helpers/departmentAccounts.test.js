@@ -9,6 +9,7 @@ import {
 
 test('HCTH department seed account is not a system administrator', () => {
   const accounts = buildDepartmentAccounts('hash');
+  assert.equal(accounts.some((account) => account.department.startsWith('A7 - ')), false);
   const hcth = accounts.find((account) => account.username === 'admin_hcth');
   assert.ok(hcth);
   assert.equal(hcth.role, 'HCTH');

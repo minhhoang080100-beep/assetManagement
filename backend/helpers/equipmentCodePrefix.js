@@ -56,8 +56,8 @@ export async function listDepartmentCodeOptions(knownDepartments) {
 
 export async function registerDepartmentCode(department, unit, abbreviation, session) {
   const prefix = `CNT-TB-${UNIT_CODE_MAP[unit]}-${abbreviation}`;
-  const existingUnit = DEPARTMENTS.find(({ group }) => normalizeLabel(department).startsWith(normalizeLabel(group) + ' - '));
-  if (existingUnit && existingUnit.group !== unit) {
+  const existingUnit = Object.keys(UNIT_CODE_MAP).find(group => normalizeLabel(department).startsWith(normalizeLabel(group) + ' - '));
+  if (existingUnit && existingUnit !== unit) {
     throw Object.assign(new Error('Đơn vị cấp mã phải khớp với đơn vị của phòng ban.'), { statusCode: 400 });
   }
   if (usedPrefixes.has(prefix) || registeredDepartment(department)) {

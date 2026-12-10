@@ -1990,6 +1990,7 @@ async function run() {
   await checkImportedTag(importedComputer, hcthToken, userToken, otherToken);
   await checkRenumberedAsset(hcthToken, userToken, otherToken);
   await checkNewIssuingDepartment(hcthToken, userToken);
+  await checkPendingCatalog(hcthToken, adminToken, [directorToken, deputyToken, managerToken, userToken]);
   await checkEquipmentSupplements(hcthToken, userToken, otherToken);
 
   expectStatus(await request('GET', '/api/auditlogs', { token: userToken }), 403, 'USER cannot read audit logs');
@@ -2154,6 +2155,28 @@ async function checkNewIssuingDepartment(token, unitToken) {
   const first = { department, unit: 'Bến Thủy', abbreviation: 'QLHT' };
   const rows = expectStatus(await lookup(), 200, 'list issuing departments');
   assert.ok(rows.some(row => row.department === department && !row.prefix));
+  const room = 'A7 - Khu thử X';
+  const combinedRoom = 'A7 - Khu thử X + Y';
+  const issuers = mongoose.connection.db.collection('equipmentdepartments');
+  await issuers.insertMany([[room, 'X'], [combinedRoom, 'XY']].map(([label, abbreviation]) => ({
+    _id: label.toLocaleLowerCase('vi'), department: label, prefix: 'CNT-TB-A7-' + abbreviation,
+  })));
+  const options = expectStatus(await lookup(), 200, 'list the runtime A7 issuers');
+  assert.ok(options.some(row => row.department === combinedRoom && row.prefix === 'CNT-TB-A7-XY'));
+  const inventoryUnits = expectStatus(await request('GET', '/api/inventory/departments', { token }), 200,
+    'empty registered A7 rooms are available to inventory');
+  assert.ok(inventoryUnits.includes(room) && inventoryUnits.includes(combinedRoom));
+  const issue = owner => request('POST', '/api/equipments', { token, body: { name: 'Ghế A7', department: owner } });
+  const single = expectStatus(await issue(room), 201, 'issue an A7 room label');
+  const combined = expectStatus(await issue(combinedRoom), 201, 'issue a distinct label for the combined room');
+  assert.equal(single.code, 'CNT-TB-A7-X-001');
+  assert.equal(combined.code, 'CNT-TB-A7-XY-001');
+  const report = expectStatus(await request('POST', '/api/inventory/audits', { token, body: {
+    title: 'Kiểm kê phòng thử', period: 'Kiểm A7', department: room,
+  } }), 201, 'snapshot only the selected A7 room');
+  assert.deepEqual(report.items.map(item => item.equipmentCode), [single.code]);
+  expectStatus(await request('GET', '/api/equipments/' + single.code, { token: unitToken }), 403,
+    'another department cannot read equipment by its A7 tag');
   expectStatus(await register(first, unitToken), 403, 'only HCTH registers an issuing department');
   expectStatus(await register({ ...first, unit: 'Cửa Lò' }), 400, 'reject a mismatched unit');
   expectStatus(await register({ ...first, abbreviation: 'KTH' }), 409, 'protect built-in department codes');
@@ -2169,6 +2192,32 @@ async function checkNewIssuingDepartment(token, unitToken) {
   assert.equal(result.code, 'CNT-TB-BT-QLHT-001');
   assert.equal(result.department, winner);
   assert.equal((await lookup()).data.find(row => row.department === winner).prefix, 'CNT-TB-BT-QLHT');
+}
+
+async function checkPendingCatalog(hcthToken, adminToken, restrictedTokens) {
+  const path = '/api/equipments/catalog/pending-2025';
+  const read = token => request('GET', path, { token });
+  expectStatus(await read(), 401, 'pending catalog requires sign-in');
+  for (const token of restrictedTokens) expectStatus(await read(token), 403, 'pending catalog is limited to HCTH and ADMIN');
+  assert.deepEqual(expectStatus(await read(adminToken), 200, 'no replacement yet'), { totalQuantity: 0, rows: [] });
+  const rooms = expectStatus(await request('GET', '/api/users/departments', { token: adminToken }), 200, 'account form reads registered rooms');
+  assert.ok(rooms.includes('A7 - Khu thử X'));
+  expectStatus(await request('GET', '/api/users/departments', { token: restrictedTokens[0] }), 403, 'account options require ADMIN');
+
+  const group = { sourceRef: 'VP!10', sheet: 'VP', name: 'Thiết bị thử', sourceDepartment: 'Phòng thử', reason: 'Chờ xác nhận nơi giữ' };
+  const receipts = mongoose.connection.db.collection('release_migrations');
+  const item = ordinal => ({ ...group, ordinal, sourceKey: 'fixture-' + ordinal, proposedCode: null, historical: { privateNote: 'private' } });
+  const first = { _id: 'fresh-catalog-2025-' + 'a'.repeat(64), kind: 'catalog-replacement', period: 2025, at: new Date(0), pending: [item(1)] };
+  const latest = { ...first, _id: 'fresh-catalog-2025-' + 'b'.repeat(64), at: new Date(1), rows: ['private'], pending: [
+    item(1), item(2), { ...item(3), sourceRef: 'VP!11' }, { ...item(4), proposedCode: 'CNT-TB-TEST-X-001' },
+  ] };
+  await receipts.insertMany([first, latest, { ...latest, _id: 'another-period', at: new Date(2), period: 2024 }]);
+  for (const token of [adminToken, hcthToken]) {
+    const actual = expectStatus(await read(token), 200, 'latest authorized snapshot only includes grouped public fields');
+    assert.deepEqual(actual, { totalQuantity: 3, rows: [{ ...group, quantity: 2 }, { ...group, sourceRef: 'VP!11', quantity: 1 }] });
+  }
+  await receipts.insertOne({ ...first, _id: 'fresh-catalog-2025-' + 'c'.repeat(64), at: new Date(3), pending: [] });
+  assert.deepEqual(expectStatus(await read(hcthToken), 200, 'a later empty list supersedes earlier pending entries'), { totalQuantity: 0, rows: [] });
 }
 
 async function checkCatalogImport(token) {

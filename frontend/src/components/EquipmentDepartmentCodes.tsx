@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
-import { DEPARTMENTS } from '../lib/constants';
+import { UNIT_CODE_MAP } from '../lib/constants';
 import { getErrorMessage } from '../lib/errors';
 
 export type EquipmentDepartmentOption = { department: string; prefix?: string };
@@ -19,7 +19,8 @@ export default function EquipmentDepartmentCodes({ rows, unavailable, onRetry }:
   const [notice, setNotice] = useState('');
   const client = useQueryClient();
   const row = rows.find(option => option.department === selected);
-  const knownUnit = DEPARTMENTS.find(group => selected.toLocaleLowerCase('vi').startsWith(group.group.toLocaleLowerCase('vi') + ' - '))?.group;
+  const units = Object.keys(UNIT_CODE_MAP);
+  const knownUnit = units.find(unit => selected.toLocaleLowerCase('vi').startsWith(unit.toLocaleLowerCase('vi') + ' - '));
   const mutation = useMutation({
     mutationFn: () => api.post<EquipmentDepartmentOption>(departmentCodesPath, { department: selected, unit: knownUnit || unit, abbreviation }),
     onSuccess: async saved => {
@@ -44,7 +45,7 @@ export default function EquipmentDepartmentCodes({ rows, unavailable, onRetry }:
         <label className="block">Đơn vị cấp mã
           <select className={inputClass} required disabled={Boolean(knownUnit) || mutation.isPending} value={knownUnit || unit} onChange={e => setUnit(e.target.value)}>
             <option value="">Chọn đơn vị</option>
-            {DEPARTMENTS.map(group => <option key={group.group} value={group.group}>{group.group}</option>)}
+            {units.map(unit => <option key={unit} value={unit}>{unit}</option>)}
           </select>
         </label>
         <label className="block">Mã viết tắt của phòng ban

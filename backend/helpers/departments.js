@@ -61,6 +61,7 @@ export const UNIT_CODE_MAP = {
   'Cửa Lò': 'CL',
   'Bến Thủy': 'BT',
   'Văn phòng Cảng': 'VPC',
+  A7: 'A7',
 };
 
 export const DEPT_CODE_MAP = {

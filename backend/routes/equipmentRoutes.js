@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import Equipment from '../models/Equipment.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   equipmentImportRequestSchema,
@@ -26,6 +26,31 @@ import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
 const router = Router();
 router.use('/locations/directory', assetLocationRoutes);
 router.use('/departments/codes', equipmentDepartmentRoutes);
+
+router.get('/catalog/pending-2025', authMiddleware, authorizeRoles('HCTH', 'ADMIN'), async (_req, res, next) => {
+  try {
+    const rows = await Equipment.db.collection('release_migrations').aggregate([
+      { $match: { kind: 'catalog-replacement', period: 2025 } },
+      { $sort: { at: -1, _id: -1 } },
+      { $limit: 1 },
+      { $project: {
+        'pending.sourceRef': 1, 'pending.sheet': 1, 'pending.sourceDepartment': 1,
+        'pending.name': 1, 'pending.reason': 1, 'pending.proposedCode': 1,
+      } },
+      { $unwind: { path: '$pending', includeArrayIndex: 'position' } },
+      { $match: { 'pending.proposedCode': null } },
+      { $group: {
+        _id: { sourceRef: '$pending.sourceRef', sheet: '$pending.sheet', sourceDepartment: '$pending.sourceDepartment',
+          name: '$pending.name', reason: '$pending.reason' },
+        quantity: { $sum: 1 }, firstPosition: { $min: '$position' },
+      } },
+      { $sort: { firstPosition: 1 } },
+      { $replaceWith: { $mergeObjects: ['$_id', { quantity: '$quantity' }] } },
+    ]).toArray();
+    const totalQuantity = rows.reduce((total, row) => total + row.quantity, 0);
+    res.set('Cache-Control', 'private, no-store').json({ totalQuantity, rows });
+  } catch (error) { next(error); }
+});
 
 // GET /api/equipments
 router.get('/', authMiddleware, async (req, res, next) => {

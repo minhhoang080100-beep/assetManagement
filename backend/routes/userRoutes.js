@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { passwordVersionFilter } from '../helpers/passwordVersion.js';
 import bcrypt from 'bcrypt';
 import User from '../models/User.js';
+import Equipment from '../models/Equipment.js';
+import { inventoryDepartments } from '../helpers/inventoryDepartments.js';
 import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createUserSchema, deleteUserSchema, resetUserPasswordSchema, updateUserSchema } from '../helpers/schemas.js';
@@ -21,6 +23,14 @@ import {
 
 const router = Router();
 const SALT_ROUNDS = 12;
+
+router.get('/departments', authMiddleware, authorizeRoles('ADMIN'), async (_req, res, next) => {
+  try {
+    const owners = await Equipment.distinct('department', { archivedAt: null });
+    const departments = await inventoryDepartments(owners);
+    res.json([...departments].sort((a, b) => a.localeCompare(b, 'vi')));
+  } catch (error) { next(error); }
+});
 
 function publicUserQuery() {
   return User.find().select('-password -passwordVersion').sort({ role: 1, department: 1, username: 1 });

@@ -62,7 +62,8 @@ export const FLAT_DEPARTMENTS = DEPARTMENTS.flatMap(d => d.items.map(item => `${
 export const UNIT_CODE_MAP: Record<string, string> = {
   "Cửa Lò": "CL",
   "Bến Thủy": "BT",
-  "Văn phòng Cảng": "VPC"
+  "Văn phòng Cảng": "VPC",
+  "A7": "A7"
 };
 
 export const DEPT_CODE_MAP: Record<string, string> = {
