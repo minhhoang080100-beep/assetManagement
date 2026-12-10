@@ -3,6 +3,37 @@ import { test } from 'node:test';
 import ExcelJS from 'exceljs';
 import { createServer } from 'vite';
 
+test('signed Excel distinguishes company exclusions from selected scope and preserves identity follow-ups', async t => {
+  const vite = await createServer({ envDir: false, server: { middlewareMode: true, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { appendCampaignCloseSheet } = await vite.ssrLoadModule('/src/lib/inventoryCampaignExport.ts');
+  const base = { title: 'Kiểm kê', period: '2026', openedAt: '2026-12-01T02:00:00Z', closedAt: '2026-12-08T02:00:00Z',
+    closedBy: 'HCTH', rooms: [{ department: 'Cửa Lò', location: 'Kho A', reportId: 'BB01', visitedBy: 'HCTH', visitedAt: '2026-12-06T02:00:00Z' }],
+    followups: [
+      { department: 'Cửa Lò', subject: 'Máy A · thiếu mã PC-A', owner: 'Đầu mối A', dueDate: '2026-12-11' },
+      { department: 'Cửa Lò', subject: 'Máy B · ngoài sổ', owner: 'Đầu mối B', dueDate: '2026-12-12',
+        resolution: 'Đã đối chiếu giấy bàn giao BB02', resolvedAt: '2026-12-09T03:00:00Z', resolvedBy: 'HCTH' },
+    ] };
+  async function contents(campaign) {
+    const wb = new ExcelJS.Workbook();
+    appendCampaignCloseSheet(wb, campaign);
+    const restored = new ExcelJS.Workbook();
+    await restored.xlsx.load(await wb.xlsx.writeBuffer());
+    return restored.getWorksheet('Chốt kỳ').getSheetValues().filter(Boolean).map(row => row.slice(1));
+  }
+  const rows = await contents({ ...base, scope: 'company', coverage: {
+    departments: ['Cửa Lò', 'Bến Thủy'], locations: [{ id: 'BT-KHO', label: 'Kho Bến Thủy' }], roomListReference: 'Danh sách phòng, kho số 12',
+    exclusions: [{ kind: 'department', key: 'Bến Thủy', reason: 'Kiểm riêng ngày 15/12' },
+      { kind: 'location', key: 'BT-KHO', reason: 'Kho niêm phong' }] } });
+  assert.ok(rows.some(r => r.includes('Toàn Công ty, có loại trừ')));
+  assert.ok(rows.some(r => r.includes('Bến Thủy') && r.includes('Kiểm riêng ngày 15/12')));
+  assert.ok(rows.some(r => r.includes('Kho Bến Thủy') && r.includes('Kho niêm phong')));
+  assert.ok(rows.some(r => r.includes('Danh sách phòng, kho số 12')));
+  for (const task of base.followups) assert.ok(rows.some(r => r.includes(task.subject) && r.includes(task.owner) && r.includes(task.dueDate)));
+  assert.ok(rows.some(r => r.includes(base.followups[1].resolution)));
+  assert.ok((await contents(base)).some(r => r.includes('Theo các đơn vị và vị trí đã chọn')));
+});
+
 test('CL workbook reconciles quantity evidence once and retains department, unit and period boundaries', async t => {
   const vite = await createServer({ envDir: false, server: { middlewareMode: true, ws: false, watch: null } });
   t.after(() => vite.close());

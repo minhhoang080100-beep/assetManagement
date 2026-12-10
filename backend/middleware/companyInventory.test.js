@@ -66,6 +66,7 @@ test('company inventory signs fixed department reports and preserves the quantit
     const campaign = { period: 'T2-sáp nhập', title: scope.title, rooms: [{ department: successor, location: 'Phòng mới' }] };
     await request(hcth, 'POST', inv + 'campaigns', { ...campaign, rooms: [{ department: dormant, location: 'Phòng cũ' }] }, 409);
     const opened = await request(hcth, 'POST', inv + 'campaigns', campaign, 201);
+    assert.equal(opened.scope, 'selected');
     const reportPath = inv + 'audits/' + opened.rooms[0].reportId;
     assert.equal((await request(successorUser, 'GET', reportPath, undefined, 200)).items.length, 0);
     await request(user, 'GET', reportPath, undefined, 404);
@@ -73,6 +74,51 @@ test('company inventory signs fixed department reports and preserves the quantit
     await request(hcth, 'PUT', reportPath, { status: 'Hoàn tất', expectedRevision: seen.revision }, 200);
     const closed = await request(hcth, 'POST', inv + 'campaigns/' + opened._id + '/close', {}, 200);
     assert.equal(closed.closedBy, 'hcth');
+  });
+  await t.test('company coverage without a location directory records the external room list, even when all units are selected', async () => {
+    const units = await request(hcth, 'GET', inv + 'departments', undefined, 200);
+    const input = { period: 'Căn cứ 01', title: 'Kiểm toàn bộ', scope: 'company',
+      rooms: units.map(department => ({ department, location: department })) };
+    await request(hcth, 'POST', inv + 'campaigns', input, 409);
+    await request(hcth, 'POST', inv + 'campaigns', { ...input, roomListReference: '   ' }, 400);
+    const reference = 'DS phòng và kho HCTH ngày 10/12/2026';
+    const row = await request(hcth, 'POST', inv + 'campaigns', { ...input, roomListReference: ' ' + reference + ' ' }, 201);
+    assert.deepEqual(row.coverage.locations, []);
+    assert.equal(row.coverage.roomListReference, reference);
+  });
+  await t.test('company scope covers every department and registered physical location at the opening cutoff', async () => {
+    const url = inv + 'campaigns';
+    const receiving = 'Đơn vị có tài sản chưa có tài khoản';
+    await db.collection('equipment').insertOne({ code: 'QA-CUT-OFF', name: 'Tủ', department: receiving });
+    const registry = 'equipments/locations/directory';
+    const register = id => request(hcth, 'POST', registry, { id, site: 'Cửa Lò', room: id, reference: 'Hồ sơ phòng',
+      effectiveOn: '2020-01-01', active: true }, 201);
+    const warehouse = await register('KHO-X');
+    const garage = await register('NHA-XE');
+    const expected = await request(hcth, 'GET', inv + 'departments', undefined, 200);
+    assert.ok(expected.includes(receiving));
+    const input = { period: 'Phạm vi 01', title: 'Kiểm kho toàn công ty', scope: 'company',
+      rooms: [{ department: accounts, location: warehouse.label, locationId: warehouse.id }] };
+    await request(hcth, 'POST', url, input, 409);
+    const units = expected.filter(name => name !== accounts).map(key => ({ kind: 'department', key, reason: 'Kiểm riêng theo quyết định 02' }));
+    await request(hcth, 'POST', url, { ...input, exclusions: units }, 409);
+    const exclusions = [...units, { kind: 'location', key: garage.id, reason: 'Nhà xe đang bàn giao theo biên bản 03' }];
+    await request(hcth, 'POST', url, { ...input, exclusions: [...exclusions, units[0]] }, 409);
+    await request(hcth, 'POST', url, { ...input, exclusions: [...exclusions, { kind: 'location', key: warehouse.id, reason: 'Trùng địa điểm' }] }, 409);
+    const company = await request(hcth, 'POST', url, { ...input, exclusions }, 201);
+    assert.deepEqual(company.coverage.departments, expected);
+    assert.deepEqual(company.coverage.exclusions, exclusions);
+    assert.deepEqual(company.coverage.locations.map(l => l.id).sort(), [warehouse.id, garage.id].sort());
+    // Later registered rooms and accounts do not change an earlier equipment cutoff.
+    await register('PHONG-SAU-MOC');
+    await identity('new-unit-later', 'MANAGER', 'Phòng được lập sau ngày mở kỳ');
+    const report = inv + 'audits/' + company.rooms[0].reportId;
+    const seen = await request(hcth, 'PUT', report + '/room-visit', { expectedRevision: 0, location: warehouse.label }, 200);
+    await request(hcth, 'PUT', report, { status: 'Hoàn tất', expectedRevision: seen.revision }, 200);
+    const before = await request(hcth, 'GET', url + '/' + company._id + '/close-preview', undefined, 200);
+    const signed = await request(hcth, 'POST', url + '/' + company._id + '/close', { basis: before.basis }, 200);
+    assert.deepEqual(signed.coverage, company.coverage);
+    assert.deepEqual(await request(hcth, 'GET', url + '/' + company._id + '/close-preview', undefined, 200), before);
   });
   await t.test('create, count zero, sign with accountable owner, resolve without rewriting signed counts', async () => {
     const path = inv + 'campaigns';

@@ -158,3 +158,7 @@ Chọn hai phòng có mượn hoặc chuyển tài sản qua lại, có cả má
 Bên giao lập phiếu mượn/trả, bên nhận xác nhận thực nhận. Với điều chuyển chính thức hoặc tiếp nhận sau sáp nhập, HCTH ghi căn cứ đã được phê duyệt. Hai phòng thí điểm dùng để kiểm tra luồng làm việc, điều kiện mạng và đối chiếu tệp CL. Danh mục, mã và báo cáo dùng chung cho toàn Công ty.
 
 **Quyết định chốt kỳ ngày 09/12/2026.** Khi đã đi đủ vị trí và có đủ biên bản đã chốt, HCTH được chốt kỳ còn chênh lệch đã xác định số lượng. Từng dòng chờ xử lý có đầu mối và hạn đối chiếu. HCTH có thể phân một đầu mối chung hoặc phân riêng theo dòng. Kết quả xử lý sau đó dẫn về biên bản gốc.
+
+**Áp dụng từ 10/12/2026.** HCTH chọn **Theo đơn vị, địa điểm đã chọn** khi kiểm thử hoặc kiểm riêng một số phòng. Với kỳ **Toàn Công ty**, phần mềm lưu danh sách đơn vị và địa điểm đã đăng ký tại lúc mở kỳ. HCTH đưa từng mục vào kế hoạch hoặc ghi lý do loại trừ. Khi chưa có địa điểm vật lý đã đăng ký, HCTH ghi căn cứ danh sách phòng, kho thực tế và thêm các vị trí cần đi kiểm. Phụ lục **Chốt kỳ** trong tệp Excel CL ghi phạm vi đã ký, các vị trí đã đi và lý do loại trừ.
+
+Với thiết bị kiểm từng chiếc, dòng sổ có thể khớp số lượng nhưng còn sai mã. Ví dụ, máy A chưa tìm thấy và máy B mới phát hiện cùng nằm trên dòng sổ có số lượng 1. HCTH giao riêng việc tìm A và xác minh B, ghi đầu mối và hạn cho từng việc. Nếu cả hai việc có cùng người phụ trách, có thể dùng đầu mối và hạn chung. Khi đủ căn cứ, HCTH ghi kết quả xử lý vào từng việc để tra cứu cùng số liệu gốc.

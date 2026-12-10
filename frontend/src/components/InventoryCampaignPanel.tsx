@@ -6,6 +6,8 @@ import { formatStoredDate } from '../lib/storedDate';
 import { clExportFilename, downloadInventoryWorkbook } from '../lib/inventoryExport';
 import { inventoryClWorkbook } from '../lib/inventoryClWorkbook';
 import { appendReconciliation } from '../lib/campaignReconciliation';
+import { appendCampaignCloseSheet } from '../lib/inventoryCampaignExport';
+import { missingCampaignAreas } from '../../../backend/helpers/campaignCoverage.js';
 import CampaignReconciliationPanel from './CampaignReconciliationPanel';
 import type { InventoryAudit } from '../lib/types';
 import { countButton, countInput } from './InventoryCountForms';
@@ -18,6 +20,9 @@ interface Followup {
 }
 interface Campaign {
   _id: string; title: string; period: string; openedAt: string; closedAt?: string; closedBy?: string;
+  scope?: 'company' | 'selected';
+  coverage?: { departments: string[]; locations: { id: string; label: string }[]; roomListReference?: string;
+    exclusions: { kind: 'department' | 'location'; key: string; reason: string }[] };
   rooms: Room[]; followups?: Followup[];
 }
 
@@ -43,13 +48,7 @@ function CampaignDetail({ row, editable, audits, openReport }: {
       throw new Error('Chưa tải được đủ các biên bản đã chốt của kỳ.');
     }
     const workbook = await inventoryClWorkbook(signed);
-    const appendix = workbook.addWorksheet('Chốt kỳ');
-    appendix.columns = [{ width: 40 }, { width: 55 }, { width: 32 }, { width: 20 }, { width: 60 }];
-    appendix.addRows([['Kỳ', row.period, row.title], ['Lấy danh mục lúc', row.openedAt], ['HCTH chốt', row.closedBy, row.closedAt],
-      [], ['Đơn vị phụ trách', 'Vị trí thực kiểm', 'Mã biên bản', 'Đã đi kiểm lúc', 'Người xác nhận'],
-      ...row.rooms.map(r => [r.department, r.location, r.reportId, r.visitedAt, r.visitedBy]),
-      [], ['Đơn vị', 'Chênh lệch tại thời điểm chốt', 'Đầu mối', 'Hạn xử lý'],
-      ...(row.followups ?? []).map(f => [f.department, f.subject, f.owner, f.dueDate])]);
+    appendCampaignCloseSheet(workbook, row);
     await appendReconciliation(workbook, row._id);
     await downloadInventoryWorkbook(workbook, clExportFilename(signed));
   } });
@@ -61,13 +60,25 @@ function CampaignDetail({ row, editable, audits, openReport }: {
   const individual = pinned.flatMap(a => a?.items.filter(i => i.countPolicy === 'individual') ?? []);
   const groups = pinned.flatMap(a => a?.productGroups?.filter(g => g.countPolicy !== 'individual') ?? []);
   const ready = rooms.every(r => r.visitedAt && reports.get(r.reportId)?.status === 'Hoàn tất');
-  const preview = useQuery({ queryKey: ['campaign-close-preview', row._id, ...rooms.map(r => r.reportId)],
+  const scopeName = row.scope === 'company'
+    ? ('toàn Công ty' + (row.coverage?.exclusions.length ? ' có loại trừ' : ''))
+    : 'theo phạm vi đã chọn';
+  const preview = useQuery({ queryKey: ['campaign-close-preview', row._id, ...pinned.map(r => r && r._id + '/' + (r.revision ?? 0))],
     enabled: editable && ready && !row.closedAt,
     queryFn: () => api.get<{ basis: string; issues: { key: string; department: string; subject: string }[]; duplicateCode?: string }>(
       '/api/inventory/campaigns/' + row._id + '/close-preview') });
   return <details className="rounded-md border px-3">
-    <summary className="cursor-pointer py-3 text-sm font-medium">{row.title} · {row.period} · {row.closedAt ? 'Đã chốt' : 'Đang kiểm'} · {rooms.filter(r => r.visitedAt).length}/{rooms.length} vị trí đã đi</summary>
+    <summary className="cursor-pointer py-3 text-sm font-medium">{row.title} · {row.period} · Kỳ {scopeName} · {row.closedAt ? 'Đã chốt' : 'Đang kiểm'} · {rooms.filter(r => r.visitedAt).length}/{rooms.length} vị trí đã đi</summary>
     <p className="mb-3 text-sm">Danh mục lấy lúc {new Date(row.openedAt).toLocaleString('vi-VN')}{row.closedAt && ' · ' + row.closedBy + ' chốt ngày ' + formatStoredDate(row.closedAt)}</p>
+    {row.scope === 'company' && row.coverage && <div className="mb-3 space-y-1 text-sm">
+      <p>Đơn vị trong kế hoạch · {new Set(rooms.map(r => r.department)).size}/{row.coverage.departments.length}.
+        {' '}Địa điểm có mã trong kế hoạch · {rooms.filter(r => r.locationId).length}/{row.coverage.locations.length}.</p>
+      {row.coverage.roomListReference && <p>Danh sách phòng, kho làm căn cứ · {row.coverage.roomListReference}</p>}
+      {row.coverage.exclusions.length > 0 && <ul aria-label="Đơn vị và địa điểm loại trừ" className="list-disc pl-5">
+        {row.coverage.exclusions.map(x => <li key={x.kind + '/' + x.key}>Loại trừ {x.kind === 'department' ? 'đơn vị ' + x.key
+          : 'địa điểm ' + (row.coverage?.locations.find(site => site.id === x.key)?.label ?? x.key)} · {x.reason}</li>)}
+      </ul>}
+    </div>}
     {pinned.every(Boolean) && <div className="mb-3 grid gap-1 text-sm sm:grid-cols-2" aria-label="Tiến độ theo cách kiểm">
       <p>Thiết bị kiểm riêng · {individual.filter(i => i.presence === 'found').length}/{individual.length} chiếc đã nhận diện
         {individual.some(i => i.presence === 'missing') && ' · ' + individual.filter(i => i.presence === 'missing').length + ' chiếc đã tìm, chưa thấy'}</p>
@@ -87,13 +98,13 @@ function CampaignDetail({ row, editable, audits, openReport }: {
       {excel.isError && <p role="alert" className="text-sm text-red-700">{getErrorMessage(excel.error, 'Chưa xuất được tệp CL.')}</p>}
       {editable && !row.closedAt && <form className="space-y-2 border-t pt-3" onSubmit={e => {
         e.preventDefault();
-        if (window.confirm('Chốt kỳ và lưu các biên bản này làm căn cứ đối chiếu?')) update.mutate({ path: '/close', body: {
+        if (window.confirm('Chốt kỳ ' + scopeName + ' và lưu các biên bản này làm căn cứ đối chiếu?')) update.mutate({ path: '/close', body: {
           basis: preview.data?.basis,
           ...(owner.trim() && { owner: owner.trim() }), ...(dueDate && { dueDate }),
           assignments: (preview.data?.issues ?? []).filter(i => overrides[i.key]).map(i => ({ key: i.key, ...overrides[i.key] })),
         } });
       }}>
-        <p className="text-sm">{ready ? 'Nếu còn chênh lệch hoặc thiếu số sổ, ghi người hoặc đơn vị xử lý và ngày hẹn.' : 'Cần đi đủ các vị trí và chốt từng biên bản trước khi chốt kỳ.'}</p>
+        <p className="text-sm">{ready ? 'Giao đầu mối và hạn xử lý cho từng thiết bị cần xác minh, dòng thiếu số sổ hoặc chênh lệch số lượng.' : 'Cần đi đủ các vị trí và chốt từng biên bản trước khi chốt kỳ.'}</p>
         {ready && preview.isError && <button type="button" className={countButton} onClick={() => void preview.refetch()}>Tải lại kết quả đối chiếu</button>}
         {preview.data?.duplicateCode && <p role="alert">Cần đối chiếu mã xuất hiện nhiều lần · {preview.data.duplicateCode}</p>}
         {preview.data && <details className="rounded border px-2"><summary className="cursor-pointer py-2">Xem các dòng cần xử lý ({preview.data.issues.length})</summary>
@@ -112,9 +123,9 @@ function CampaignDetail({ row, editable, audits, openReport }: {
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="text-sm">Đầu mối xử lý chênh lệch<input className={countInput} value={owner} maxLength={300} onChange={e => setOwner(e.target.value)} /></label>
           <label className="text-sm">Hạn xử lý<input className={countInput} type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} /></label>
-        </div><button className={countButton} disabled={!ready || !preview.isSuccess || !!preview.data.duplicateCode || update.isPending}>Chốt kỳ toàn Công ty</button>
+        </div><button className={countButton} disabled={!ready || !preview.isSuccess || !!preview.data.duplicateCode || update.isPending}>Chốt kỳ {scopeName}</button>
       </form>}
-      {!!row.followups?.length && <section className="space-y-2 border-t pt-3"><h4 className="font-medium">Chênh lệch sau chốt kỳ</h4>
+      {!!row.followups?.length && <section className="space-y-2 border-t pt-3"><h4 className="font-medium">Việc cần đối chiếu sau chốt kỳ</h4>
         {row.followups.map(task => <div key={task._id} className="rounded-md border p-3 text-sm"><strong>{task.department} · {task.subject}</strong>
           <p>{task.owner} · Hạn {formatStoredDate(task.dueDate)}</p>
           {task.reportId && <button type="button" className="min-h-11 underline" onClick={() => openReport(task.reportId!)}>Mở biên bản gốc</button>}
@@ -136,29 +147,51 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
   const list = useQuery({ queryKey: ['inventory-campaigns'], queryFn: () => api.get<Campaign[]>('/api/inventory/campaigns') });
   const [period, setPeriod] = useState('');
   const [title, setTitle] = useState('');
+  const [scope, setScope] = useState<'selected' | 'company'>('selected');
+  const [roomListReference, setRoomListReference] = useState('');
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [places, setPlaces] = useState<Place[]>([]);
   const [department, setDepartment] = useState('');
   const [location, setLocation] = useState('');
   const [locationId, setLocationId] = useState('');
   const directory = useQuery({ queryKey: ['asset-locations', 'campaign-current', 'active'], enabled: editable,
     queryFn: () => api.get<{ id: string; label: string; active: boolean }[]>('/api/equipments/locations/directory') });
+  const company = scope === 'company';
+  const activeLocations = (directory.data ?? []).filter(r => r.active);
+  const missing = company ? missingCampaignAreas(departments, activeLocations, places) : [];
+  const exclusions = missing.map(({ kind, key }) => ({ kind, key, reason: (reasons[kind + '/' + key] ?? '').trim() }));
+  const reference = roomListReference.trim();
+  const needsReference = company && directory.isSuccess && !activeLocations.length;
+  const validReference = reference.length >= 5 || (!needsReference && !reference);
+  const canCreate = places.length > 0 && (!company || directory.isSuccess && exclusions.every(x => x.reason) && validReference);
   const create = useMutation({
-    mutationFn: () => api.post<Campaign, { title: string; period: string; rooms: Place[] }>('/api/inventory/campaigns', { title, period, rooms: places }),
+    mutationFn: () => api.post<Campaign, object>('/api/inventory/campaigns', { title, period, rooms: places, scope, exclusions,
+      ...(company && reference && { roomListReference: reference }) }),
     onSuccess: row => {
       client.setQueryData<Campaign[]>(['inventory-campaigns'], (current = []) => [row, ...current.filter(c => c._id !== row._id)]);
       void client.invalidateQueries({ queryKey: ['inventory-audits'] });
-      setPlaces([]); setPeriod(''); setTitle('');
+      setPlaces([]); setPeriod(''); setTitle(''); setScope('selected'); setReasons({}); setRoomListReference('');
+    },
+    onError: () => {
+      void client.invalidateQueries({ queryKey: ['inventory-departments'] });
+      void client.invalidateQueries({ queryKey: ['asset-locations', 'campaign-current', 'active'] });
     },
   });
   const chosen = directory.data?.find(r => r.active && r.id === locationId);
   const add = chosen?.label || location.trim() || department;
+  const remainingUnits = departments.filter(d => !places.some(p => p.department === d || p.location === d));
   return <section className="space-y-3 rounded-xl border bg-card p-4">
-    <h2 className="font-semibold">Kỳ kiểm kê toàn Công ty</h2>
+    <h2 className="font-semibold">Kỳ kiểm kê</h2>
     {list.isPending && <p role="status">Đang tải các kỳ kiểm kê…</p>}
     {list.isError && <button className={countButton} onClick={() => void list.refetch()}>Tải lại các kỳ kiểm kê</button>}
     {editable && list.isSuccess && <details className="rounded-md border px-3">
       <summary className="cursor-pointer py-3 text-sm font-medium">Mở kỳ và chọn địa điểm</summary>
-      <form className="space-y-3 pb-3" onSubmit={e => { e.preventDefault(); if (places.length && !create.isPending) create.mutate(); }}>
+      <form className="space-y-3 pb-3" onSubmit={e => { e.preventDefault(); if (canCreate && !create.isPending) create.mutate(); }}>
+        <label className="block max-w-sm text-sm">Phạm vi kỳ kiểm kê
+          <select className={countInput} value={scope} onChange={e => setScope(e.target.value === 'company' ? 'company' : 'selected')}>
+            <option value="selected">Theo đơn vị, địa điểm đã chọn</option><option value="company">Toàn Công ty</option>
+          </select>
+        </label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">Tên kỳ<input required maxLength={300} className={countInput} value={title} onChange={e => setTitle(e.target.value)} /></label>
           <label className="text-sm">Mã kỳ<input required maxLength={100} className={countInput} value={period} onChange={e => setPeriod(e.target.value)} placeholder="Ví dụ KK-2026-CuoiNam" /></label>
@@ -169,11 +202,36 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
           {!chosen && <label className="text-sm">Cơ sở và vị trí thực kiểm<input className={countInput} value={location} maxLength={300} placeholder={department} onChange={e => setLocation(e.target.value)} /></label>}
         </div><div className="flex flex-wrap gap-2"><button type="button" className={countButton} disabled={!department || places.some(p => p.location === add)}
           onClick={() => { setPlaces([...places, { department, location: add, ...(chosen && { locationId: chosen.id }) }]); setLocation(''); setLocationId(''); }}>Thêm vị trí</button>
-          {!places.length && <button type="button" className={countButton} onClick={() => setPlaces(departments.map(d => ({ department: d, location: d })))}>Thêm địa điểm theo danh sách đơn vị</button>}</div>
+          {remainingUnits.length > 0 && <button type="button" className={countButton}
+            onClick={() => setPlaces([...places, ...remainingUnits.map(d => ({ department: d, location: d }))])}>
+            Thêm địa điểm theo danh sách đơn vị ({remainingUnits.length})
+          </button>}</div>
         {places.length > 0 && <ul className="max-h-48 overflow-auto text-sm">{places.map(p => <li key={p.location} className="flex items-center justify-between border-b">
           {p.location} · {p.department}<button type="button" className="min-h-11 px-3 underline" aria-label={'Bỏ ' + p.location}
             onClick={() => setPlaces(places.filter(item => item !== p))}>Bỏ</button></li>)}</ul>}
-        <button className={countButton} disabled={create.isPending || !places.length}>Mở kỳ và lập biên bản ({places.length} vị trí)</button>
+        {company && <section className="space-y-2 rounded-md border p-3 text-sm" aria-label="Đối chiếu phạm vi toàn Công ty">
+          <p>Phạm vi được lưu cùng danh mục tại thời điểm mở kỳ. Bổ sung kho, phòng dùng chung hoặc vị trí chưa đăng ký vào danh sách thực kiểm.</p>
+          {directory.isPending && <p role="status">Đang đối chiếu danh mục địa điểm…</p>}
+          {directory.isError && <button className={countButton} type="button" onClick={() => void directory.refetch()}>Tải lại danh mục địa điểm</button>}
+          {directory.isSuccess && <p role="status">{new Set(places.map(p => p.department)).size}/{departments.length} đơn vị đã chọn
+            {activeLocations.length ? ' · ' + places.filter(p => p.locationId).length + '/' + activeLocations.length + ' địa điểm có mã đã chọn.'
+              : ' · Chưa có địa điểm vật lý trong danh mục. Chỉ các phòng, kho đưa vào kỳ mới được theo dõi việc đi kiểm.'}</p>}
+          {directory.isSuccess && <label className="block">Căn cứ danh sách phòng, kho {needsReference ? '(bắt buộc)' : '(nếu có)'}
+            <input className={countInput} minLength={5} maxLength={300} required={needsReference}
+              placeholder="Tên, ngày lập hoặc số văn bản của danh sách HCTH đã đối chiếu" value={roomListReference}
+              onChange={e => setRoomListReference(e.target.value)} />
+          </label>}
+          {!!missing.length && <details>
+            <summary className="cursor-pointer py-2 font-medium">Còn {missing.length} mục ngoài kế hoạch · Ghi lý do loại trừ</summary>
+            <p className="mb-2">Thêm mục cần kiểm vào danh sách ở trên. Với từng mục được loại trừ, ghi căn cứ để HCTH ký và xuất cùng kết quả.</p>
+            <div className="space-y-2">{missing.map(({ kind, key, label }) => <label key={kind + '/' + key} className="block">
+              {kind === 'department' ? 'Đơn vị' : 'Địa điểm'} · {label}
+              <input className={countInput} placeholder="Lý do loại trừ" maxLength={1000} value={reasons[kind + '/' + key] ?? ''}
+                onChange={e => setReasons({ ...reasons, [kind + '/' + key]: e.target.value })} />
+            </label>)}</div>
+          </details>}
+        </section>}
+        <button className={countButton} disabled={create.isPending || !canCreate}>Mở kỳ và lập biên bản ({places.length} vị trí)</button>
         {create.isError && <p role="alert" className="text-sm text-red-700">{getErrorMessage(create.error, 'Chưa mở được kỳ.')}</p>}
       </form>
     </details>}
