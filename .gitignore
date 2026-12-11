@@ -22,6 +22,7 @@ logs/
 *.log
 
 # Internal documents/data not needed for deploy
+*.doc
 *.docx
 *.xlsx
 

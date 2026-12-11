@@ -8,7 +8,8 @@ import { runtimeConfigInternals } from './helpers/runtimeConfig.js';
 const serviceId = 'srv-dc78a7rrjlhs7396v0p0';
 const officialOrigin = 'https://cang-nghe-tinh-qlts-api.onrender.com';
 const receiver = 'catalog-2025-v1';
-const operationPath = '/_ops/catalog-2025';
+const replacement = { marker: receiver, path: '/_ops/catalog-2025' };
+export const purchaseImport = { marker: 'purchase-import-v1', path: '/_ops/purchase-import' };
 const maxBytes = 5 * 1024 * 1024;
 const hexDigest = /^[a-f0-9]{64}$/;
 const hash = value => createHash('sha256').update(value).digest();
@@ -37,14 +38,14 @@ export function catalogReceiverSettings(env) {
     bodyHash: Buffer.from(env.CATALOG_BODY_SHA256, 'hex'), corsOrigins: runtimeConfigInternals.parseCorsOrigins(env.CORS_ORIGIN) };
 }
 
-export async function verifyPublicCatalogGate(commit, request = fetch) {
+export async function verifyPublicCatalogGate(commit, request = fetch, expectedReceiver = receiver) {
   const probe = path => request(officialOrigin + path, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });
   const [ready, blocked] = await Promise.all([probe('/health/ready'), probe('/api/equipments')]);
   if (ready.status !== 200 || blocked.status !== 503) throw new Error('GATE_UNCONFIRMED');
   const [health, gate] = await Promise.all([ready.json(), blocked.json()]);
   if (health.status !== 'ready' || health.maintenance !== true || health.adminPilot !== false
-    || health.commit !== commit || health.receiver !== receiver || gate.code !== 'RELEASE_MAINTENANCE'
-    || gate.receiver !== receiver || gate.commit !== commit) throw new Error('GATE_UNCONFIRMED');
+    || health.commit !== commit || health.receiver !== expectedReceiver || gate.code !== 'RELEASE_MAINTENANCE'
+    || gate.receiver !== expectedReceiver || gate.commit !== commit) throw new Error('GATE_UNCONFIRMED');
 }
 
 class RequestError extends Error {
@@ -77,11 +78,15 @@ function receiveBytes(req, timeoutMs) {
   });
 }
 
-function checkedPayload(bytes, expectedHash) {
+function checkedPayload(bytes, expectedHash, operation) {
   if (!timingSafeEqual(hash(bytes), expectedHash)) throw new RequestError(422, 'BODY_DIGEST_MISMATCH');
   let value;
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw new RequestError(400, 'INVALID_JSON'); }
+  if (operation === purchaseImport) {
+    if (!value?.dataset || Object.keys(value).join(',') !== 'dataset') throw new RequestError(400, 'INVALID_PAYLOAD');
+    return value;
+  }
   if (!value || Object.keys(value).sort().join(',') !== 'backupReference,baseline,dataset,retain'
     || !value.dataset || !value.baseline || !value.retain || typeof value.backupReference !== 'string') {
     throw new RequestError(400, 'INVALID_PAYLOAD');
@@ -103,10 +108,12 @@ function reportFailure(step, error) {
 }
 
 export function createCatalogReceiver(settings, {
-  apply, verifyGate = verifyPublicCatalogGate, now = Date.now, uploadTimeoutMs = 45000, onError = reportFailure,
+  apply, operation = replacement, verifyGate = commit => verifyPublicCatalogGate(commit, fetch, operation.marker),
+  now = Date.now, uploadTimeoutMs = 45000, onError = reportFailure,
 }) {
   let active;
-  const marker = { receiver, commit: settings.commit };
+  const marker = { receiver: operation.marker, commit: settings.commit };
+  const operationPath = operation.path;
   function checkDeadline() {
     if (now() >= settings.deadline) throw new RequestError(410, 'CATALOG_WINDOW_CLOSED');
   }
@@ -133,7 +140,7 @@ export function createCatalogReceiver(settings, {
       if (active) throw new RequestError(409, 'OPERATION_IN_PROGRESS');
       active = new Promise(resolve => { release = resolve; });
       step = 'upload';
-      const payload = checkedPayload(await receiveBytes(req, uploadTimeoutMs), settings.bodyHash);
+      const payload = checkedPayload(await receiveBytes(req, uploadTimeoutMs), settings.bodyHash, operation);
       checkDeadline();
       step = 'gate';
       await verifyGate(settings.commit);
@@ -142,7 +149,7 @@ export function createCatalogReceiver(settings, {
       // Once accepted, finish the transaction even if the HTTP client disconnects.
       const result = await apply(payload);
       const publicResult = {};
-      for (const key of ['issued', 'active', 'pending', 'registered', 'retained', 'removed']) {
+      for (const key of ['issued', 'active', 'pending', 'registered', 'retained', 'removed', 'existing']) {
         if (Number.isSafeInteger(result?.[key])) publicResult[key] = result[key];
       }
       writeJson(res, 200, { ok: true, status: result?.alreadyApplied ? 'already-applied' : 'applied', ...publicResult });
@@ -162,12 +169,11 @@ export function createCatalogReceiver(settings, {
   return server;
 }
 
-async function main() {
+export async function runReceiver(operation, apply) {
   const settings = catalogReceiverSettings(process.env);
-  const { applyCatalog2025 } = await import('./helpers/applyCatalog2025.js');
   await mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false,
-    serverSelectionTimeoutMS: 12000, readPreference: 'primary', appName: 'qlts-render-catalog-2025' });
-  const server = createCatalogReceiver(settings, { apply: applyCatalog2025 });
+    serverSelectionTimeoutMS: 12000, readPreference: 'primary', appName: 'qlts-render-' + operation.marker });
+  const server = createCatalogReceiver(settings, { apply, operation });
   server.listen(settings.port, '0.0.0.0');
   server.once('error', async error => { reportFailure('listen', error); await mongoose.disconnect(); process.exitCode = 1; });
   process.once('SIGTERM', () => server.close(async () => {
@@ -177,5 +183,6 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(error => { reportFailure('startup', error); process.exitCode = 1; });
+  import('./helpers/applyCatalog2025.js').then(({ applyCatalog2025 }) => runReceiver(replacement, applyCatalog2025))
+    .catch(error => { reportFailure('startup', error); process.exitCode = 1; });
 }

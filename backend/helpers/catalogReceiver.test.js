@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { mongoTargetFingerprint } from './databaseSafety.js';
-import { catalogReceiverSettings, createCatalogReceiver, verifyPublicCatalogGate } from '../run-catalog-2025-receiver.js';
+import { catalogReceiverSettings, createCatalogReceiver, purchaseImport, verifyPublicCatalogGate } from '../run-catalog-2025-receiver.js';
 
 const digest = value => createHash('sha256').update(value).digest();
 const token = randomBytes(32).toString('hex');
@@ -78,6 +78,28 @@ test('HTTP receiver authenticates retries, only accepts the exact bytes and proj
   assert.equal((await send(body, {})).status, 401);
   assert.deepEqual(await (await send()).json(), { ok: true, status: 'already-applied', removed: 2 });
   assert.deepEqual(calls, [data, data]);
+});
+
+test('the purchase receiver accepts only a purchase envelope on its own route', async t => {
+  const purchaseBody = JSON.stringify({ dataset: { items: [] } });
+  const calls = [];
+  const receiverFor = async payload => {
+    const server = createCatalogReceiver({ commit, deadline: 100, tokenHash: digest(token), bodyHash: digest(payload) }, {
+      operation: purchaseImport, now: () => 0, verifyGate: async () => {},
+      apply: async data => { calls.push(data); return { issued: 3, existing: 2 }; },
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    return 'http://127.0.0.1:' + server.address().port;
+  };
+  const base = await receiverFor(purchaseBody);
+  assert.equal((await (await fetch(base + '/health/ready')).json()).receiver, purchaseImport.marker);
+  assert.equal((await fetch(base + path, { method: 'POST', headers, body: purchaseBody })).status, 503);
+  const send = (host, payload) => fetch(host + purchaseImport.path, { method: 'POST', headers, body: payload });
+  assert.deepEqual(await (await send(base, purchaseBody)).json(), { ok: true, status: 'applied', issued: 3, existing: 2 });
+  assert.equal((await send(await receiverFor(body), body)).status, 400);
+  assert.equal(calls.length, 1);
 });
 
 test('incomplete upload times out and releases the operation for a subsequent request', async t => {
