@@ -9,6 +9,7 @@ import type { AuthUser, DisposalRequest, Equipment, InventoryAudit } from '../li
 import InventoryAuditCard from '../components/InventoryAuditCard';
 import InventoryPeriodExport from '../components/InventoryPeriodExport';
 import InventoryCampaignPanel from '../components/InventoryCampaignPanel';
+import InventoryConditionDrafts from '../components/InventoryConditionDrafts';
 import { DisposalEvidence, DisposalFieldPanel } from '../components/DisposalFieldPanel';
 import { inventoryPeriodKey } from '../lib/inventoryExport';
 import InventoryDepartmentPreview from '../components/InventoryDepartmentPreview';
@@ -184,6 +185,7 @@ export default function InventoryDisposalPage() {
       {isHcth && departmentQuery.isError && <QueryErrorState message="Chưa tải được danh sách đơn vị để mở kỳ hoặc lập biên bản."
         onRetry={() => { void departmentQuery.refetch(); }} isRetrying={departmentQuery.isFetching} />}
       {(isHcth || user.role === 'DIRECTOR') && <InventoryCampaignPanel departments={departments} editable={isHcth} audits={audits} openReport={openReport} />}
+      {(isHcth || user.role === 'DIRECTOR') && <InventoryConditionDrafts editable={isHcth} />}
       {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">
           <form onSubmit={event => {

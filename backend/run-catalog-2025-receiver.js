@@ -10,6 +10,7 @@ const officialOrigin = 'https://cang-nghe-tinh-qlts-api.onrender.com';
 const receiver = 'catalog-2025-v1';
 const replacement = { marker: receiver, path: '/_ops/catalog-2025' };
 export const purchaseImport = { marker: 'purchase-import-v1', path: '/_ops/purchase-import' };
+export const conditionImport = { marker: 'inventory-condition-drafts-v1', path: '/_ops/condition-drafts' };
 const maxBytes = 5 * 1024 * 1024;
 const hexDigest = /^[a-f0-9]{64}$/;
 const hash = value => createHash('sha256').update(value).digest();
@@ -83,7 +84,7 @@ function checkedPayload(bytes, expectedHash, operation) {
   let value;
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw new RequestError(400, 'INVALID_JSON'); }
-  if (operation === purchaseImport) {
+  if (operation === purchaseImport || operation === conditionImport) {
     if (!value?.dataset || Object.keys(value).join(',') !== 'dataset') throw new RequestError(400, 'INVALID_PAYLOAD');
     return value;
   }
