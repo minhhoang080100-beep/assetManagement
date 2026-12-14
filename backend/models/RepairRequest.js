@@ -12,6 +12,13 @@ const repairRequestSchema = new mongoose.Schema({
   status: { type: String, enum: ['Chờ duyệt', 'Đã tiếp nhận', 'TGĐ phê duyệt', 'Từ chối', 'Đang sửa chữa', 'Đã hoàn thành'], default: 'Chờ duyệt' },
   requestedDate: { type: Date, default: Date.now },
   requestedBy: { type: String, trim: true },
+  sourceAssessment: {
+    assessmentId: mongoose.Schema.Types.ObjectId,
+    observedOn: String,
+    reportedDepartment: String,
+    photos: { type: [String], default: undefined },
+  },
+  assignedTo: { type: String, trim: true },
   departmentConfirmation: departmentConfirmationSchema,
   requesterName: { type: String, trim: true },
   hcthAssessment: { type: String, enum: ['Đúng thực tế', 'Khác'] },

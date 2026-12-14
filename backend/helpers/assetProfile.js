@@ -86,6 +86,22 @@ function fieldValue(equipment, key) {
   return value == null ? '' : String(value);
 }
 
+// A later unverified report must not replace the last confirmed result in statistics.
+export function verifiedCondition(changes) {
+  const latest = {};
+  const observations = (changes ?? []).filter(entry => entry?.assessment === 'VERIFIED' && entry.observedOn
+    && entry.fields?.some(field => field.key === 'qualityGrade' || field.key === 'operatingCondition'));
+  observations.sort((a, b) => a.observedOn.localeCompare(b.observedOn)
+    || new Date(a.recordedAt ?? 0).getTime() - new Date(b.recordedAt ?? 0).getTime());
+  for (const observation of observations) {
+    for (const { key, after } of observation.fields) {
+      if (key === 'qualityGrade') latest.qualityGrade = after || 'Chưa đánh giá';
+      if (key === 'operatingCondition') latest.operatingCondition = after || 'Chưa kiểm tra được';
+    }
+  }
+  return latest;
+}
+
 export function buildAssetProfileUpdate(asset, body, username, now = new Date(), { confirmExistingPhotos = false } = {}) {
   const profile = asset.assetProfile || {};
   if ((profile.revision || 0) !== body.expectedRevision) {

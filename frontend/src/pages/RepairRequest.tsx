@@ -3,7 +3,7 @@ import { Search, AlertTriangle, Printer, CheckCircle2, X, Wrench, Clock } from '
 import toast from 'react-hot-toast';
 import { useReactToPrint } from 'react-to-print';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -36,6 +36,7 @@ interface CreateRepairPayload {
 
 interface UpdateRepairPayload {
   status: Repair['status'];
+  assignedTo?: string;
   rejectionReason?: string;
   hcthAssessment?: Repair['hcthAssessment'];
   hcthAssessmentNote?: string;
@@ -52,11 +53,17 @@ interface OutletCtx {
 }
 
 export default function RepairRequest() {
+  const [params, setParams] = useSearchParams();
+  return <RepairPage key={params.toString()} equipmentId={params.get('equipmentId') || ''} ticket={params.get('ticket') || ''}
+    clearEquipment={() => setParams(previous => { const next = new URLSearchParams(previous); next.delete('equipmentId'); return next; }, { replace: true })} />;
+}
+
+function RepairPage({ equipmentId, ticket, clearEquipment }: { equipmentId: string; ticket: string; clearEquipment: () => void }) {
   const { user } = useOutletContext<OutletCtx>();
   const isHcth = isHcthRole(user.role);
   const canApprove = canApproveScope(user, 'REPAIR');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [isModalOpen, setIsModalOpen] = useState(Boolean(equipmentId));
+  const [searchTerm, setSearchTerm] = useState(ticket);
   const [statusFilter, setStatusFilter] = useState<'all' | Repair['status']>('all');
   const [selectedRepair, setSelectedRepair] = useState<Repair | null>(null);
   const printRef = useRef(null);
@@ -65,7 +72,7 @@ export default function RepairRequest() {
   // Form state (react-hook-form + zod)
   const { register, handleSubmit: handleFormSubmit, reset: resetForm, formState: { errors, isSubmitting: formSubmitting } } = useForm<RepairFormData>({
     resolver: zodResolver(repairFormSchema),
-    defaultValues: { equipmentId: '', requesterName: '', issue: '', requestType: 'Sửa chữa' }
+    defaultValues: { equipmentId, requesterName: user.fullName || '', issue: '', requestType: 'Sửa chữa' }
   });
   const [formAttachment, setFormAttachment] = useState('');
   const [isUploading, setIsUploading] = useState(false);
@@ -83,6 +90,7 @@ export default function RepairRequest() {
   const [assessmentResult, setAssessmentResult] = useState<Repair['hcthAssessment']>('Đúng thực tế');
   const [assessmentNote, setAssessmentNote] = useState('');
   const [assessmentProposal, setAssessmentProposal] = useState('');
+  const [assignedTo, setAssignedTo] = useState('');
   const [rejectingRepair, setRejectingRepair] = useState<Repair | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
 
@@ -109,11 +117,12 @@ export default function RepairRequest() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['repairs'] });
       setIsModalOpen(false);
+      if (equipmentId) clearEquipment();
       resetForm();
       setFormAttachment('');
       toast.success('Đã gửi phiếu yêu cầu sửa chữa thành công!');
     },
-    onError: () => toast.error('Lỗi gửi phiếu.')
+    onError: error => toast.error(getErrorMessage(error, 'Lỗi gửi phiếu.'))
   });
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -147,6 +156,7 @@ export default function RepairRequest() {
     mutationFn: ({ id, data }: { id: string, data: UpdateRepairPayload }) => api.put<Repair, UpdateRepairPayload>(`/api/repairs/${id}`, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['repairs'] });
+      queryClient.invalidateQueries({ queryKey: ['repair-recommendations'] });
       toast.success(`Đã cập nhật trạng thái phiếu thành công!`);
     },
     onError: (error: unknown) => {
@@ -182,6 +192,7 @@ export default function RepairRequest() {
     }
     if (newStatus === 'Đã tiếp nhận') {
       setAssessmentRepair(repair);
+      setAssignedTo(repair.assignedTo || '');
       setAssessmentResult(repair.hcthAssessment || 'Đúng thực tế');
       setAssessmentNote(repair.hcthAssessmentNote || '');
       setAssessmentProposal(repair.hcthProposal || 'Kiểm tra thực tế và trình lãnh đạo phê duyệt sửa chữa');
@@ -222,6 +233,7 @@ export default function RepairRequest() {
         hcthAssessment: assessmentResult || 'Đúng thực tế',
         hcthAssessmentNote: assessmentNote,
         hcthProposal: assessmentProposal,
+        assignedTo: assignedTo.trim(),
       },
     }, {
       onSuccess: () => {
@@ -468,6 +480,7 @@ export default function RepairRequest() {
                                     <button onClick={() => handleUpdateStatus(item, 'Đã hoàn thành')} disabled={updateStatusMutation.isPending} className="text-xs font-medium px-2.5 py-1.5 rounded-md bg-green-100 text-green-700 hover:bg-green-200 transition-colors disabled:cursor-not-allowed disabled:opacity-50">→ Hoàn thành</button>
                                   )}
                                   <AttachmentLink path={item.attachment} label="Phiếu" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60" />
+                                  {item.sourceAssessment?.photos?.map((path, i) => <AttachmentLink key={path} path={path} label={'Ảnh đề nghị ' + (i + 1)} />)}
                                   <AttachmentLink path={item.acceptance?.attachment} label="Nghiệm thu" className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-60" />
                                   <button onClick={() => { setSelectedRepair(item); setTimeout(() => handlePrint(), 100); }} className="p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="In phiếu">
                                       <Printer className="w-4 h-4"/>
@@ -483,7 +496,8 @@ export default function RepairRequest() {
       </div>
 
       {/* Modal Báo hỏng */}
-      {isModalOpen && (
+      {isModalOpen && equipmentQuery.isLoading && <p role="status">Đang tải thiết bị để lập phiếu…</p>}
+      {isModalOpen && !equipmentQuery.isLoading && (
           <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
              <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
                 <div className="p-6 border-b">
@@ -541,7 +555,7 @@ export default function RepairRequest() {
                    </div>
                 </div>
                 <div className="p-6 border-t bg-slate-50 flex justify-end gap-2">
-                   <button type="button" onClick={() => setIsModalOpen(false)} disabled={addMutation.isPending || isUploading} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+                   <button type="button" onClick={() => { setIsModalOpen(false); if (equipmentId) clearEquipment(); }} disabled={addMutation.isPending || isUploading} className="px-4 py-2 text-sm border rounded-md hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
                    <button type="submit" disabled={formSubmitting || addMutation.isPending || isUploading} className="px-4 py-2 text-sm bg-orange-500 text-white rounded-md hover:bg-orange-600 disabled:opacity-50">
                      {formSubmitting || addMutation.isPending ? 'Đang gửi...' : 'Gửi Yêu Cầu'}
                    </button>
@@ -604,7 +618,9 @@ export default function RepairRequest() {
               </div>
                <div className="p-6 space-y-4 max-h-[70vh] overflow-auto">
                  <div className="space-y-2">
-                   <label className="text-sm font-medium">Kết quả kiểm tra thực tế</label>
+                  <label className="block text-sm">Đầu mối xử lý<input className="mt-1 block min-h-11 w-full rounded-md border px-3" maxLength={200}
+                    value={assignedTo} onChange={e => setAssignedTo(e.target.value)} placeholder="Người hoặc tổ phụ trách" /></label>
+                   <span className="block text-sm font-medium">Kết quả kiểm tra thực tế</span>
                    <div className="flex gap-4">
                      <label className="flex items-center gap-2 text-sm cursor-pointer">
                        <input

@@ -119,7 +119,19 @@ test('annual condition drafts preserve source facts, limit role access and retry
   await drafts.updateOne({ _id: assetId }, { $set: { holdSuggestion: true } });
   assert.deepEqual((await ownDetail()).inventoryCondition, { ...group, percent: null, source: 'unresolved' });
   await drafts.updateOne({ _id: assetId }, { $unset: { previousPercent: '' }, $set: { basis: 'purchased', suggestedPercent: 100, holdSuggestion: false } });
+  await catalog.updateOne({ _id: initial.equipmentId }, { $set: { purchaseYear: 2026 } });
   assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, previousPercent: null, basis: 'purchased', percent: 100, source: 'estimated' });
+  await catalog.updateOne({ _id: initial.equipmentId }, { $set: { purchaseYear: 2024 } });
+  const corrected = (await (await request(hcth)).json()).records.find(row => row._id === String(assetId));
+  assert.equal(corrected.currentSuggestedPercent, null);
+  assert.equal(corrected.currentBasis, 'unresolved');
+  assert.equal(corrected.suggestedPercent, 100); // Preserve original source snapshot.
+  assert.equal((await ownDetail()).inventoryCondition.percent, null);
+  await drafts.updateOne({ _id: assetId }, { $set: { sourcePercent: 60 } });
+  assert.equal((await ownDetail()).inventoryCondition.percent, 60);
+  await drafts.updateOne({ _id: assetId }, { $set: { manualPercent: 0 } });
+  assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, previousPercent: null, basis: 'unresolved', percent: 0, source: 'manual' });
+  await drafts.updateOne({ _id: assetId }, { $unset: { sourcePercent: '', manualPercent: '' } });
   await drafts.updateOne({ _id: assetId }, { $unset: { basis: '', suggestedPercent: '' } });
   assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, previousPercent: null, basis: null, percent: null, source: 'unresolved' });
   assert.equal(await db.collection('inventoryaudits').countDocuments({}), 0);
@@ -144,4 +156,42 @@ test('annual condition drafts preserve source facts, limit role access and retry
     ]);
     assert.deepEqual(added.map(r => r.previousPercent), [null, null]);
   } finally { await session.endSession(); }
+
+  const movedIn = { _id: new mongoose.Types.ObjectId(), code: 'RECEIVED-PRINTER', name: 'Máy in mượn',
+    department: 'Cửa Lò - Kho', purchaseYear: 2026, assetProfile: { values: { observedLocation: 'Kệ số 3' } },
+    assetMovements: [
+      { kind: 'transfer', status: 'received', effectiveOn: '2026-08-01', fromDepartment: 'A7 - Kho',
+        toDepartment: 'Cửa Lò - Kho', reference: 'DC-1' },
+      { kind: 'loan', status: 'received', effectiveOn: '2026-09-01', fromDepartment: 'Cửa Lò - Kho',
+        toDepartment: 'Bến Thủy - Kho', reference: 'MUON-2' },
+    ] };
+  await catalog.insertOne(movedIn);
+  const findAnnual = async id => (await (await request(hcth)).json()).records.find(row => row.equipmentId === String(id));
+  const incoming = await findAnnual(movedIn._id);
+  assert.equal(incoming.currentDepartment, 'Cửa Lò - Kho');
+  assert.equal(incoming.borrowedBy, 'Bến Thủy - Kho');
+  assert.equal(incoming.observedLocation, 'Kệ số 3');
+  assert.equal(incoming.currentBasis, 'purchased');
+  assert.equal(await drafts.countDocuments({ equipmentId: movedIn._id }), 0);
+  const equipmentRead = async () => (await (await fetch(new URL('/api/equipments/' + movedIn.code, url), {
+    headers: { Authorization: 'Bearer ' + hcth },
+  })).json()).inventoryCondition;
+  assert.equal((await equipmentRead()).percent, 100);
+  const link = incoming._id + '?receivedEquipment=' + movedIn._id;
+  const input = { expectedRevision: 0, percent: 76, omitPercent: false, note: 'Đánh giá tại nơi mượn' };
+  const saved = await Promise.all([request(hcth, link, input), request(hcth, link, input)]);
+  for (const res of saved) {
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).manualPercent, 76);
+  }
+  assert.equal(await drafts.countDocuments({ equipmentId: movedIn._id }), 1);
+  await catalog.updateOne({ _id: movedIn._id }, { $set: { department: 'Văn phòng cảng - Kho', purchaseYear: 2020 },
+    $push: { assetMovements: { kind: 'transfer', status: 'received', effectiveOn: '2026-12-01', fromDepartment: 'Cửa Lò - Kho',
+      toDepartment: 'Văn phòng cảng - Kho', reference: 'DC-3' } } });
+  const outbound = await findAnnual(movedIn._id);
+  assert.equal(outbound.department, 'Cửa Lò - Kho');
+  assert.equal(outbound.currentDepartment, 'Văn phòng cảng - Kho');
+  assert.equal(outbound.borrowedBy, null);
+  assert.equal(outbound.currentSuggestedPercent, null);
+  assert.equal((await equipmentRead()).percent, 76);
 });

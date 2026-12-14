@@ -20,7 +20,8 @@ function useBatchWrite(onSaved: () => void) {
     onSuccess: async result => {
       toast.success('Đã ghi giao nhận cho ' + result.count + ' thiết bị.');
       onSaved();
-      await Promise.all([client.invalidateQueries({ queryKey: ['asset-movements'] }), client.invalidateQueries({ queryKey: ['equipments'] })]);
+      await Promise.all([client.invalidateQueries({ queryKey: ['asset-movements'] }), client.invalidateQueries({ queryKey: ['equipments'] }),
+        client.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] })]);
     },
     onError: () => { void client.invalidateQueries({ queryKey: ['asset-movements'] }); },
   });

@@ -1,5 +1,6 @@
 import type { Equipment, MaintenanceItem, MaintenancePlan, Repair } from '../../lib/types';
 import { formatStoredDate } from '../../lib/storedDate';
+import { equipmentWorkflowStatus } from '../../lib/equipmentCondition';
 
 function Signatures({ chief, author }: { chief: string; author: string }) {
   return <footer><div><b>{chief}</b></div><div><i>Ngày …… tháng …… năm …………</i><br /><b>{author}</b></div></footer>;
@@ -20,7 +21,9 @@ export function EquipmentRegisterPrint({ equipment }: { equipment: Equipment[] }
   return <>{[...groups].sort(([a], [b]) => a.localeCompare(b, 'vi')).map(([department, assets]) => {
     const rows = assets.sort((a, b) => a.code.localeCompare(b.code, 'vi', { numeric: true })).map((asset, i) => <tr key={asset.code}>
       <td>{i + 1}</td><td>{asset.name}</td><td>{asset.code}</td><td>{asset.specs}</td><td>{asset.purchaseYear}</td>
-      <td>{[asset.status, asset.condition != null && `${asset.condition}%`].filter(Boolean).join(' · ')}</td><td />
+      <td>{(asset.verifiedCondition?.qualityGrade || asset.verifiedCondition?.operatingCondition
+        ? [asset.verifiedCondition.qualityGrade, asset.verifiedCondition.operatingCondition, equipmentWorkflowStatus(asset)]
+        : [asset.status, asset.condition != null && `${asset.condition}%`]).filter(Boolean).join(' · ')}</td><td />
     </tr>);
     return <article className="equipment-paper" key={department} lang="vi">
     <p className="equipment-form-code">BM.HCTH.05.05</p>

@@ -45,7 +45,7 @@ function IndividualItem({ item, displayName, groupCounted, controls }: {
     {historical && (item.bookStatus || item.bookCondition != null) && <p className="text-sm text-muted-foreground">Theo sổ: {[item.bookStatus, item.bookCondition != null ? item.bookCondition + '%' : ''].filter(Boolean).join(' · ')}</p>}
     {historical && (result === 'found' || result === 'historical') && item.actualStatus && <p className="text-sm">Tình trạng ghi nhận: {[item.actualStatus, item.condition != null ? item.condition + '%' : '', item.recommendation && item.recommendation !== 'Không' ? 'Đề xuất ' + item.recommendation : ''].filter(Boolean).join(' · ')}</p>}
     {result !== 'group' && <>
-      {item.observedLocation && <p className="text-sm">Vị trí đã kiểm · {item.observedLocation}</p>}
+      {item.observedLocation && <p className="text-sm">Đơn vị quản lý · {item.department}<br />Nơi thực thấy / đã kiểm · {[item.observedDepartment === item.observedLocation ? '' : item.observedDepartment, item.observedLocation].filter(Boolean).join(' · ')}</p>}
       {item.identityEvidence && <p className="text-sm">Căn cứ nhận diện · {item.identityEvidence}</p>}
       {item.note && <p className="whitespace-pre-wrap break-words text-sm">Ghi chú: {item.note}</p>}
       {result !== 'unchecked' && <p className="break-words text-sm">Người kiểm kê: {item.inspectorName || 'Chưa ghi nhận họ tên'}</p>}
@@ -102,6 +102,12 @@ function ProductRow({ group, items, term, exactCodes, deviceNames, line, control
         onClick={() => onEdit({ kind: 'product', group })}>{group.count ? 'Sửa số lượng' : 'Ghi số lượng'}</button>}
     </div>
     {editing?.kind === 'product' && <InventoryProductCountForm group={editing.group} locations={audit.fieldLocations} hasExtras={Boolean(audit.extras?.length)}
+      countedSeparately={[...new Set([
+        ...audit.items.filter(item => item.countPolicy === 'individual' && item.presence === 'found'
+          && searchText(item.equipmentName) === searchText(group.name)).map(item => item.equipmentCode),
+        ...(audit.fieldObservations ?? []).filter(row => row.status === 'matched' && row.targetCode
+          && [row.equipmentName, row.targetName].some(name => name && searchText(name) === searchText(group.name))).map(row => row.targetCode!),
+      ])]}
       disabled={disabled} onCancel={() => onEdit(null)} onSave={body => onSave({
         method: 'put', suffix: '/product-groups/' + encodeURIComponent(group.key) + '/count',
         body: unitMismatch ? { ...body, unit: '' } : body, message: 'Đã lưu số lượng thực kiểm',

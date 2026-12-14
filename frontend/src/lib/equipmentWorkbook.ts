@@ -23,9 +23,12 @@ export function exportEquipmentWorkbook(items: Equipment[]) {
     [headers.department]: item.department, [headers.status]: item.status,
     [headers.condition]: item.condition ?? null, [headers.purchaseYear]: item.purchaseYear ?? null,
     [headers.price]: item.price ?? null, [headers.importedCode]: item.importedCode ?? '',
+    'Phẩm chất đã xác nhận': item.verifiedCondition?.qualityGrade ?? '',
+    'Khả năng sử dụng đã xác nhận': item.verifiedCondition?.operatingCondition ?? '',
   }));
   return writeWorkbook('Tai_San', rows, `Danh_sach_tai_san_${new Date().toISOString().split('T')[0]}.xlsx`,
-    [25, 25, 40, 32, 15, 15, 15, 18, 25], Object.values(headers));
+    [25, 25, 40, 32, 15, 15, 15, 18, 25, 24, 32],
+    [...Object.values(headers), 'Phẩm chất đã xác nhận', 'Khả năng sử dụng đã xác nhận']);
 }
 
 export async function equipmentWorkbookImportId(file: File) {

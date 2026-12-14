@@ -57,6 +57,10 @@ export interface EquipmentHistoryEvent {
 }
 
 export interface Equipment {
+  verifiedCondition?: {
+    qualityGrade?: 'Còn tốt' | 'Kém phẩm chất' | 'Mất phẩm chất' | 'Chưa đánh giá';
+    operatingCondition?: 'Hoạt động bình thường' | 'Hoạt động hạn chế' | 'Không sử dụng được' | 'Chưa kiểm tra được';
+  };
   inventoryCondition?: {
     period: number;
     percent: number | null;
@@ -118,6 +122,9 @@ export interface UnitConfirmation {
 
 export interface Repair {
   _id: string;
+  assignedTo?: string;
+  sourceAssessment?: { assessmentId?: string; reportedDepartment?: string; observedOn?: string; photos?: string[] };
+  archivedAt?: string;
   departmentConfirmation?: UnitConfirmation;
   reqCode: string;
   equipmentCode: string;
@@ -506,6 +513,7 @@ export interface InventoryItem {
   countPolicy?: 'individual' | 'group';
   serial?: string;
   observedLocation?: string;
+  observedDepartment?: string;
   identificationMethod?: 'tag' | 'evidence' | 'reconciled' | 'missing';
   identityEvidence?: string;
   equipmentId?: string;
@@ -535,6 +543,7 @@ export interface InventoryFieldObservation {
   equipmentName: string;
   location: string;
   tag?: string;
+  serial?: string;
   evidence: string;
   photo?: string;
   status: 'pending' | 'matched' | 'extra' | 'excluded';
@@ -543,6 +552,9 @@ export interface InventoryFieldObservation {
   checkedAt: string;
   resolutionNote?: string;
   targetCode?: string;
+  targetDepartment?: string;
+  targetName?: string;
+  verifiedSerial?: string;
   targetReport?: string;
   tagCorrection?: { observedTag: string; verifiedCode: string; evidence: string; verifiedBy: string; verifiedAt: string };
   extraId?: string;

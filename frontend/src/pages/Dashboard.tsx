@@ -12,6 +12,7 @@ import {
 import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
+import { equipmentOperatingWell } from '../lib/equipmentCondition';
 import AssetTrackingPanel from '../components/AssetTrackingPanel';
 import { formatStoredDate } from '../lib/storedDate';
 import type { AuthUser, Equipment, Procurement, Repair } from '../lib/types';
@@ -169,7 +170,7 @@ export default function Dashboard() {
   const procurements = procurementQuery.data ?? [];
 
   const total = equipments.length;
-  const good = equipments.filter((equipment) => equipment.status === 'Tốt').length;
+  const good = equipments.filter(equipmentOperatingWell).length;
   const repairing = repairs.filter((repair) => ['Đang sửa chữa', 'TGĐ phê duyệt'].includes(repair.status)).length;
   const goodPercent = total > 0 ? ((good / total) * 100).toFixed(1) : '0';
 

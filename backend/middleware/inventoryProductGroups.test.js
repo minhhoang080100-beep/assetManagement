@@ -298,6 +298,64 @@ test('product counts keep anonymous physical quantities separate from evidence a
     assert.ok(!groupFor(saved, 'VP-03').count);
   });
 
+  await t.test('a borrowed grouped printer can be linked by serial, reopening only affected totals and locking its observed room', async () => {
+    const owner = 'Phòng in chủ quản', holder = 'Phòng đang mượn máy', name = 'Máy in A4';
+    const local = 'MI-LOCAL', borrowed = 'MI-LOAN', other = 'MI-OTHER';
+    await db.collection('equipment').insertMany([[owner, borrowed, 'SN-101'], [owner, other, 'SN-102'], [holder, local, 'SN-103']]
+      .map(([department, code, serial]) => ({ ...baseline(code, name), department, assetProfile: { typeCode: 'MI', values: { serial } } })));
+    const start = department => request(hcth, 'POST', '', { title: 'Máy in đang mượn', period: 'floor-serial', department }, 201);
+    let a = await start(owner), b = await start(holder);
+    const oldGroup = groupFor(a, borrowed);
+    a = await counted(a, oldGroup, hcth, 1, 200);
+    b = await counted(b, groupFor(b, local), hcth, 2, 200);
+    b = await write(b, hcth, 'POST', '/field-observations', { equipmentName: name, serial: 'sn-101',
+      location: holder, evidence: 'Đọc nhãn ở mặt sau máy' }, 200);
+    const rowPath = '/field-observations/' + b.fieldObservations[0]._id + '/resolve';
+    await write(b, hcth, 'POST', rowPath, { outcome: 'extra', reason: 'Thử ghi ngoài sổ' }, 409);
+    const match = { outcome: 'matched', reportId: a._id, targetRevision: a.revision, reason: 'Kiểm tra nhãn và phiếu mượn' };
+    await write(b, hcth, 'POST', rowPath, { ...match, equipmentCode: other }, 409);
+    b = await write(b, hcth, 'POST', rowPath, { ...match, equipmentCode: borrowed }, 200);
+    const matched = b.fieldObservations[0];
+    assert.equal(matched.targetDepartment, owner);
+    assert.equal(matched.verifiedSerial, 'sn-101');
+    a = await request(hcth, 'GET', '/' + a._id, undefined, 200);
+    assert.equal(groupFor(a, borrowed).countPolicy, 'individual');
+    assert.equal(groupFor(a, borrowed).individualFound, 1);
+    assert.equal(a.items.find(i => i.equipmentCode === borrowed).observedDepartment, holder);
+    assert.equal(groupFor(a, other).count, undefined);
+    assert.equal(groupFor(b, local).count, undefined);
+    await counted(a, oldGroup, hcth, 2, 404);
+    await write(a, hcth, 'PUT', '/items/' + borrowed + '/field-result', { method: 'tag', tag: borrowed, location: owner }, 409);
+    b = await write(b, hcth, 'POST', '/field-observations', { equipmentName: name, location: holder + ' - kho',
+      tag: borrowed, evidence: 'Tem QR' }, 200);
+    const secondPath = '/field-observations/' + b.fieldObservations[1]._id + '/resolve';
+    await write(b, hcth, 'POST', secondPath, { ...match, targetRevision: a.revision, equipmentCode: borrowed }, 409);
+    b = await write(b, hcth, 'POST', secondPath, { outcome: 'excluded', reason: 'Phòng xác nhận vị trí ghi nhầm' }, 200);
+    b = await counted(b, groupFor(b, local), hcth, 1, 200);
+    a = await counted(a, groupFor(a, other), hcth, 1, 200);
+    const signedA = await close(a, 200), signedB = await close(b, 200);
+    assert.equal(groupFor(signedA, borrowed).individualFound + groupFor(signedA, other).count.actualQuantity + groupFor(signedB, local).count.actualQuantity, 3);
+  });
+
+  await t.test('one tagged chair can be identified within its own report while the remaining chairs stay countable together', async () => {
+    let report = await create('chair-by-tag');
+    report = await counted(report, groupFor(report, codes[0]), hcth, 4, 200);
+    report = await write(report, hcth, 'POST', '/field-observations', {
+      equipmentName: chair, location: department, tag: codes[0], evidence: 'Đọc tem ghế',
+    }, 200);
+    report = await write(report, hcth, 'POST', '/field-observations/' + report.fieldObservations[0]._id + '/resolve', {
+      outcome: 'matched', reportId: report._id, equipmentCode: codes[0], targetRevision: report.revision, reason: 'Tem khớp danh mục',
+    }, 200);
+    assert.equal(report.fieldObservations[0].status, 'matched');
+    assert.equal(groupFor(report, codes[0]).individualFound, 1);
+    const remaining = groupFor(report, codes[1]);
+    assert.equal(remaining.countPolicy, 'group');
+    assert.equal(remaining.count, undefined);
+    assert.deepEqual(new Set(remaining.equipmentCodes), new Set(codes.slice(1)));
+    report = await counted(report, remaining, hcth, 3, 200);
+    assert.equal(groupFor(report, codes[1]).count.actualQuantity + groupFor(report, codes[0]).individualFound, 4);
+  });
+
   await t.test('a borrowed computer can be found in an empty room and reconciled exactly once on the owning report', async () => {
     const owner = 'Phòng máy thử', borrower = 'Cửa Lò - Phòng An toàn';
     const pc = 'VP.KT-MT.26-001', second = 'VP.KT-MT.26-002';

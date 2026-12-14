@@ -127,7 +127,8 @@ export default function AssetMovementPage({ user }: { user: AuthUser }) {
     onSuccess: async (updated) => {
       client.setQueryData<AssetRow[]>(key, current => current?.map(asset => asset.code === updated.code ? updated : asset));
       toast.success('Đã lưu phiếu giao nhận.');
-      await Promise.all([client.invalidateQueries({ queryKey: ['asset-movements'] }), client.invalidateQueries({ queryKey: ['equipments'] })]);
+      await Promise.all([client.invalidateQueries({ queryKey: ['asset-movements'] }), client.invalidateQueries({ queryKey: ['equipments'] }),
+        client.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] })]);
     },
     onError: () => { void query.refetch(); },
   });

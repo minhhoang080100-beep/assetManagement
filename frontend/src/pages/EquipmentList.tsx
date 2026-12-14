@@ -11,6 +11,7 @@ import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import { equipmentGrade, equipmentWorkflowStatus } from '../lib/equipmentCondition';
 import InventoryConditionValue from '../components/InventoryConditionValue';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
@@ -28,7 +29,7 @@ interface OutletCtx {
 
 const ITEMS_PER_PAGE = 20;
 const EMPTY_EQUIPMENT: Equipment[] = [];
-const defaultFilters = { searchTerm: '', deptFilter: 'all', statusFilter: 'all', recommendation: '', selectedType: null as string | null, currentPage: 1 };
+const defaultFilters = { searchTerm: '', deptFilter: 'all', gradeFilter: 'all', statusFilter: 'all', recommendation: '', selectedType: null as string | null, currentPage: 1 };
 
 export default function EquipmentList() {
   const { user } = useOutletContext<OutletCtx>();
@@ -36,7 +37,7 @@ export default function EquipmentList() {
   const site = readAssetSite(params.get('site'));
   const [savedFilters, setSavedFilters] = useState({ ...defaultFilters, site });
   const filters = savedFilters.site === site ? savedFilters : defaultFilters;
-  const { searchTerm, deptFilter, statusFilter, recommendation, selectedType, currentPage } = filters;
+  const { searchTerm, deptFilter, gradeFilter, statusFilter, recommendation, selectedType, currentPage } = filters;
   function updateFilters(changes: Partial<typeof defaultFilters>) {
     setSavedFilters({ ...filters, currentPage: 1, ...changes, site });
   }
@@ -86,9 +87,10 @@ export default function EquipmentList() {
     const matchSearch = [item.name, item.code, item.legacyCode, item.importedCode, item.department, identity?.localName, identity?.serial,
       identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
-    const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
-    return matchSearch && matchDept && matchStatus && (!recommendation || item.assetProfile?.values?.departmentRecommendation === recommendation);
-  }), [siteEquipment, deptFilter, statusFilter, searchTerm, recommendation]);
+    const matchGrade = gradeFilter === 'all' || equipmentGrade(item) === gradeFilter;
+    const matchStatus = statusFilter === 'all' || equipmentWorkflowStatus(item) === statusFilter;
+    return matchSearch && matchDept && matchGrade && matchStatus && (!recommendation || item.assetProfile?.values?.departmentRecommendation === recommendation);
+  }), [siteEquipment, deptFilter, gradeFilter, statusFilter, searchTerm, recommendation]);
   const groups = useMemo(() => {
     const byType = new Map<string, Equipment[]>();
     for (const item of filtered) {
@@ -116,6 +118,7 @@ export default function EquipmentList() {
     mutationFn: ({ code, data }: { code: string, data: Partial<Equipment> }) => api.put<Equipment, Partial<Equipment>>(`/api/equipments/${code}`, data),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['equipments'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] });
       setEditEquip(null);
       toast.success(`Đã cập nhật ${data.code} thành công!`);
     },
@@ -290,17 +293,23 @@ export default function EquipmentList() {
                ))}
             </select>
             <select
-               aria-label="Lọc theo tình trạng thiết bị"
+               aria-label="Lọc theo phẩm chất thiết bị"
+               value={gradeFilter}
+               onChange={e => updateFilters({ gradeFilter: e.target.value })}
+               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm sm:w-auto"
+            >
+               <option value="all">Tất cả phẩm chất</option>
+               {['Còn tốt', 'Kém phẩm chất', 'Mất phẩm chất', 'Chưa đánh giá'].map(value => <option key={value}>{value}</option>)}
+            </select>
+            <select
+               aria-label="Lọc theo trạng thái xử lý"
                value={statusFilter}
                onChange={e => updateFilters({ statusFilter: e.target.value })}
                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[150px] sm:w-auto"
             >
-               <option value="all">Tất cả trạng thái</option>
-               <option value="Tốt">✅ Tốt</option>
+               <option value="all">Tất cả trạng thái xử lý</option>
                <option value="Đang sửa chữa">🔧 Đang sửa chữa</option>
-               <option value="Kém phẩm chất">⚠️ Kém phẩm chất</option>
                <option value="Thanh lý">🗑️ Thanh lý</option>
-               <option value="unknown">Chưa xác định</option>
             </select>
             <label className="flex flex-wrap items-center gap-2 text-sm font-medium">Đề nghị của phòng ban
               <select className="min-h-11 max-w-full rounded-md border bg-background px-3" value={recommendation}
@@ -316,7 +325,7 @@ export default function EquipmentList() {
       </div>
 
       <EquipmentTypeSummary groups={groups} total={filtered.length} loading={isLoading} selected={selectedType}
-        hasFilters={site !== null || Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all' || Boolean(recommendation)}
+        hasFilters={site !== null || Boolean(searchTerm.trim()) || deptFilter !== 'all' || gradeFilter !== 'all' || statusFilter !== 'all' || Boolean(recommendation)}
         onSelect={type => updateFilters({ selectedType: type })} />
 
       <div className="rounded-md border bg-card">

@@ -2147,8 +2147,11 @@ async function checkEquipmentSupplements(reviewer, staff, otherDepartment) {
   assert.equal(updatedChair.assetProfile.changes.at(-1).reportedDepartment, deptA);
   assert.equal(updatedChair.assetProfile.changes.at(-1).equipmentDepartment, deptB);
   const profileUrl = '/api/equipments/' + encodeURIComponent(chair.code) + '/profile';
+  const hcthPhotoUpload = await fetch(baseUrl + '/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + reviewer }, body: upload });
+  assert.equal(hcthPhotoUpload.status, 200);
+  const { url: chairPhoto } = await hcthPhotoUpload.json();
   const correction = { expectedRevision: updatedChair.assetProfile.revision, typeCode: 'NT', assessment: 'VERIFIED',
-    observedOn: '2025-09-12', source: 'Kiểm tra lại cùng kỹ thuật', values: {
+    observedOn: '2025-09-12', source: 'Kiểm tra lại cùng kỹ thuật', photos: [chairPhoto], values: {
       qualityGrade: 'Kém phẩm chất', departmentRecommendation: 'Sửa chữa', recommendationNote: 'Có thể hàn lại khung.' } };
   expectStatus(await request('PUT', profileUrl, { token: staff, body: correction }), 403, 'only HCTH edits the verified record');
   expectStatus(await request('PUT', profileUrl, { token: reviewer, body: { ...correction, values: { operatingCondition: 'invalid' } } }),
@@ -2157,10 +2160,68 @@ async function checkEquipmentSupplements(reviewer, staff, otherDepartment) {
   assert.equal(corrected.assetProfile.values.qualityGrade, 'Kém phẩm chất');
   assert.equal(corrected.assetProfile.changes.at(-1).fields.find(row => row.key === 'departmentRecommendation').before, 'Đề nghị thanh lý');
   assert.equal(corrected.status, chair.status);
+  const qualityList = expectStatus(await request('GET', '/api/equipments', { token: reviewer }), 200, 'read catalogue with confirmed quality');
+  const qualityRow = qualityList.find(equipment => equipment._id === String(chair._id));
+  assert.equal(qualityRow.verifiedCondition.qualityGrade, 'Kém phẩm chất');
+  assert.equal(qualityRow.assetProfile.changes, undefined, 'the register does not expose raw assessment history');
+  const qualityDetail = expectStatus(await request('GET', '/api/equipments/' + encodeURIComponent(chair.code),
+    { token: reviewer }), 200, 'read equipment quality');
+  assert.deepEqual(qualityDetail.verifiedCondition, qualityRow.verifiedCondition);
   expectStatus(await request('PUT', profileUrl, { token: reviewer, body: correction }), 409, 'a stale correction cannot replace a newer assessment');
   assert.ok(!updatedChair.assetProfile.values.tagLocation);
   assert.equal(updatedChair.assetProfile.changes.at(-1).reportedByName, name);
   assert.equal(await Equipment.countDocuments(), before);
+
+  const issue = 'Máy ngừng chạy sau năm phút.';
+  const repairProposal = expectStatus(await post('', staff, { ...body, requestId: randomUUID(),
+    values: { conditionNote: issue, departmentRecommendation: 'Sửa chữa' } }), 201, 'submit follow-up repair recommendation');
+  const followPath = '/api/repairs/recommendations/' + id;
+  const follow = async token => expectStatus(await request('GET', followPath, { token }), 200, 'read equipment repair follow-up');
+  assert.equal((await follow(reviewer)).proposal, null, 'an unapproved submission is not eligible');
+  expectStatus(await post('/' + repairProposal._id + '/review', reviewer, { expectedRevision: 0, expectedProfileRevision: 1,
+    action: 'accept', acceptedFields: ['conditionNote', 'departmentRecommendation'], acceptedPhotos: [url] }),
+    200, 'verify fault and photo before proposing repair');
+  const { proposal: verified } = await follow(reviewer);
+  assert.equal(verified.id, repairProposal._id);
+  assert.equal(verified.issue, issue);
+  assert.deepEqual(verified.photos, [url]);
+  assert.equal((await follow(staff)).proposal, null);
+  const repairBody = { equipmentId: id, issue: verified.issue, requesterName: name, recommendation: {
+    id: verified.id, expectedProfileRevision: verified.expectedProfileRevision } };
+  const submitRepair = (token, payload = repairBody) => request('POST', '/api/repairs', { token, body: payload });
+  expectStatus(await submitRepair(staff), 403, 'only HCTH can convert the recommendation into a repair');
+  expectStatus(await submitRepair(reviewer, { ...repairBody, recommendation: { ...repairBody.recommendation, expectedProfileRevision: 0 } }),
+    409, 'prevent creating a ticket from a stale review');
+  const concurrent = await Promise.all([submitRepair(reviewer), submitRepair(reviewer)]);
+  assert.deepEqual(concurrent.map(x => x.status).sort(), [200, 201]);
+  assert.equal(concurrent[0].data._id, concurrent[1].data._id);
+  assert.deepEqual(concurrent[0].data.sourceAssessment.photos, [url]);
+  const ticketId = concurrent[0].data._id;
+  expectStatus(await submitRepair(reviewer, { ...repairBody, issue: 'Khác' }), 409, 'conflicting replay leaves the first report intact');
+  expectStatus(await request('PUT', '/api/repairs/' + ticketId, { token: reviewer, body: { status: 'Đã tiếp nhận',
+    hcthAssessment: 'Đúng thực tế', hcthProposal: 'Kiểm tra nguồn', assignedTo: 'Tổ điện' } }), 200, 'assign the linked repair');
+  const related = (await follow(staff)).tickets;
+  assert.equal(related.length, 1);
+  assert.equal(related[0].assignedTo, 'Tổ điện');
+  assert.equal(related[0].status, 'Đã tiếp nhận');
+  assert.equal(await readPhoto(otherDepartment), 404, 'repair evidence remains scoped to the owning department');
+
+  const directPath = '/api/repairs/recommendations/' + chair._id;
+  const direct = async () => expectStatus(await request('GET', directPath, { token: reviewer }), 200, 'read direct HCTH recommendation');
+  const directDraft = (await direct()).proposal;
+  assert.deepEqual(directDraft.photos, [chairPhoto]);
+  assert.equal(directDraft.issue, correction.values.recommendationNote, 'exclude fault text from an older, different proposal');
+  expectStatus(await request('PUT', profileUrl, { token: reviewer, body: { ...correction, expectedRevision: directDraft.expectedProfileRevision,
+    observedOn: '2025-09-10', values: { conditionNote: 'Ghi chú cũ.' }, photos: [] } }), 200, 'append an earlier observation');
+  const latestDirect = (await direct()).proposal;
+  assert.equal(latestDirect.id, directDraft.id);
+  const directBody = { equipmentId: String(chair._id), issue: latestDirect.issue, requesterName: 'Tổ kỹ thuật',
+    recommendation: { id: latestDirect.id, expectedProfileRevision: latestDirect.expectedProfileRevision } };
+  const directTicket = expectStatus(await submitRepair(reviewer, directBody), 201, 'create directly verified repair');
+  expectStatus(await request('DELETE', '/api/repairs/' + directTicket._id, { token: reviewer }), 200, 'archive pending repair');
+  assert.ok((await direct()).tickets[0].archivedAt, 'archival retains proposal history');
+  const linkedAgain = expectStatus(await submitRepair(reviewer, directBody), 200, 'archival does not allow duplicate issuance');
+  assert.equal(linkedAgain._id, directTicket._id);
 }
 
 async function checkNewIssuingDepartment(token, unitToken) {

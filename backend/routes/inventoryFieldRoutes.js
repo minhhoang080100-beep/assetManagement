@@ -10,6 +10,7 @@ import { inventoryAttribution, inventoryCounterWriteScope, inventoryReportRespon
 import { normalizedInventoryPeriod } from '../helpers/inventoryCreation.js';
 import { equipmentTagFilter, matchesEquipmentTag } from '../helpers/equipmentIdentity.js';
 import { addCurrentInventoryCodes } from '../helpers/inventoryEquipmentCodes.js';
+import { inventoryProductGroups } from '../helpers/inventoryProductGroups.js';
 import { fieldItemSchema, fieldObservationSchema, roomCountRevisionSchema, resolveFieldObservationSchema } from '../helpers/inventorySchemas.js';
 import { inventoryRevisionFilter } from '../helpers/inventoryResults.js';
 import { quantityError, reopenLinkedQuantity } from '../helpers/inventoryQuantities.js';
@@ -57,9 +58,25 @@ function receipt(user) {
   return inventoryAttribution(user, user.isNamedAccount ? user.fullName : undefined, { requireInspector: false });
 }
 
+// Anonymous totals cannot tell us whether an identified asset was included in a
+// previous headcount. Persist the earlier readings in the audit log and request
+// a fresh count; subtracting one would invent a result at the owning room.
+function clearAnonymousCounts(report, groups, update, location) {
+  const affected = groups.filter(group => group.count || group.locationCounts?.some(row => !location || row.location === location));
+  if (!affected.length) return '';
+  const keys = affected.map(group => group.key);
+  update.$pull = { productCounts: { key: { $in: keys } }, roomProductCounts: { key: { $in: keys }, ...(location && { location }) } };
+  return affected.map(group => {
+    const before = (group.locationCounts?.length ? group.locationCounts.filter(row => !location || row.location === location) : [group.count])
+      .map(r => [r.location || group.department, r.actualQuantity, r.checkedBy, r.checkedAt, r.note].filter(v => v != null && v !== '').join(' · ')).join('; ');
+    return ' Cần đếm lại ' + group.name + ' (lần ghi trước: ' + before + ').'
+      + reopenLinkedQuantity(update, report.quantityLines, 'equipmentCodes', group.equipmentCodes[0]);
+  }).join('');
+}
+
 function observedItemUpdate(report, code, fields) {
   const index = report.items.findIndex(item => item.equipmentCode === code);
-  if (index === -1 || report.items[index].countPolicy !== 'individual') throw quantityError(409, 'Chọn một thiết bị cần kiểm theo chiếc trong biên bản.');
+  if (index === -1) throw quantityError(409, 'Thiết bị không thuộc biên bản này.');
   const item = report.items[index];
   const update = { $set: {}, $unset: {} };
   for (const field of ['actualStatus', 'condition', 'recommendation', 'inspectorName', 'identityEvidence', ...Object.keys(fields)]) {
@@ -67,7 +84,11 @@ function observedItemUpdate(report, code, fields) {
     if (fields[field] !== undefined) update.$set[key] = fields[field];
     else if (item[field] !== undefined) update.$unset[key] = 1;
   }
-  const reopened = reopenLinkedQuantity(update, report.quantityLines, 'equipmentCodes', code);
+  let reopened = reopenLinkedQuantity(update, report.quantityLines, 'equipmentCodes', code);
+  if (item.countPolicy !== 'individual') {
+    update.$set['items.' + index + '.countPolicy'] = 'individual';
+    reopened += clearAnonymousCounts(report, inventoryProductGroups(report).filter(group => group.equipmentCodes.includes(code)), update);
+  }
   if (!Object.keys(update.$unset).length) delete update.$unset;
   return { update, reopened };
 }
@@ -75,10 +96,14 @@ function observedItemUpdate(report, code, fields) {
 async function recordItem(req, report, session, log) {
   const { method, location, tag, evidence, note = '' } = req.body;
   const item = report.items.find(row => matchesEquipmentTag(row, req.params.equipmentCode));
-  if (!item) throw quantityError(409, 'Chọn một thiết bị cần kiểm theo chiếc trong biên bản.');
+  if (!item || item.countPolicy !== 'individual') throw quantityError(409, 'Thiết bị đếm theo nhóm có thể ghi nhận tại phòng để HCTH ghép theo mã hoặc serial.');
+  if ((item.fieldMatchLocked || item.identificationMethod === 'reconciled') && (method === 'missing'
+    || !sameTag(item.observedLocation, location) || (item.observedDepartment && !sameTag(item.observedDepartment, report.department)))) {
+    throw quantityError(409, 'Thiết bị đã ghép với ghi nhận tại ' + item.observedLocation + '. Hãy kiểm tra lại vị trí trước khi thay kết quả.');
+  }
   const code = item.equipmentCode;
   if (method === 'tag' && !matchesEquipmentTag(item, tag)) throw quantityError(400, 'Mã trên tem không trùng với thiết bị đang kiểm.');
-  const fields = { ...receipt(req.user), presence: method === 'missing' ? 'missing' : 'found', observedLocation: location,
+  const fields = { ...receipt(req.user), presence: method === 'missing' ? 'missing' : 'found', observedLocation: location, observedDepartment: report.department,
     identificationMethod: method, identityEvidence: tag ?? evidence, note };
   const { update, reopened } = observedItemUpdate(report, code, fields);
   const saved = await saveDraft(report, update, session);
@@ -87,7 +112,7 @@ async function recordItem(req, report, session, log) {
 }
 
 async function observe(req, report, session, log) {
-  const { equipmentName, location, tag, evidence, photo } = req.body;
+  const { equipmentName, location, tag, serial, evidence, photo } = req.body;
   if (photo && !(await AttachmentUpload.exists({ path: photo, uploadedById: req.user.id, contentType: /^image\// }).session(session))) {
     throw quantityError(400, 'Ảnh phải được tải lên từ tài khoản đang ghi nhận.');
   }
@@ -96,7 +121,7 @@ async function observe(req, report, session, log) {
     || (taggedItem && matchesEquipmentTag(taggedItem, row.tag))))) {
     throw quantityError(409, 'Tem này đã có một ghi nhận chờ đối chiếu trong biên bản.');
   }
-  const observation = { ...receipt(req.user), _id: new mongoose.Types.ObjectId(), status: 'pending', equipmentName, location, tag, evidence, photo };
+  const observation = { ...receipt(req.user), _id: new mongoose.Types.ObjectId(), status: 'pending', equipmentName, location, tag, serial, evidence, photo };
   const saved = await saveDraft(report, { $push: { fieldObservations: observation } }, session);
   await log(report._id, `Ghi hiện trường ${observation._id}: ${equipmentName}, ${location}, ${evidence}.`);
   return saved;
@@ -125,7 +150,7 @@ async function resolve(req, report, session, log) {
       if (!pinned.matchedCount) throw quantityError(409, 'Chỉ ghép giữa các biên bản đang được dùng trong cùng một kỳ đang mở. Hãy chọn lại phiên bản hiện hành.');
     }
     const item = target.items.find(row => matchesEquipmentTag(row, equipmentCode));
-    if (item?.countPolicy !== 'individual') throw quantityError(409, 'Chọn đúng thiết bị có mã riêng cần xác minh.');
+    if (!item || !target.fieldWorkflow) throw quantityError(409, 'Thiết bị không thuộc biên bản hiện trường đã chọn.');
     if ((target.revision ?? 0) !== targetRevision) throw quantityError(409, 'Biên bản của đơn vị quản lý vừa thay đổi.');
     const correction = req.body.tagCorrection;
     if (entry.tag && !matchesEquipmentTag(item, entry.tag)) {
@@ -135,18 +160,53 @@ async function resolve(req, report, session, log) {
       resolution.tagCorrection = { ...correction, verifiedBy: req.user.username, verifiedAt: resolution.resolvedAt };
       await log(report._id, `Đính chính tem cho ghi nhận ${entry._id}: ${entry.tag} → ${equipmentCode}. Căn cứ: ${correction.evidence}.`);
     } else if (correction) throw quantityError(400, 'Chỉ đính chính tem khi mã đã đọc khác mã được đối chiếu.');
-    Object.assign(resolution, { targetReport: target._id, targetCode: item.equipmentCode });
-    if (item.presence !== 'found') {
+    const serial = entry.serial || req.body.verifiedSerial;
+    if (serial && (!item.serial || !sameTag(item.serial, serial))) throw quantityError(409, 'Serial ghi nhận khác serial của thiết bị hoặc hồ sơ chưa có serial.');
+    if (serial && !entry.tag && (target.items.filter(other => sameTag(other.serial, serial)).length !== 1 ||
+      await Equipment.exists({ archivedAt: null, 'assetProfile.values.serial': serial,
+        ...(item.equipmentId ? { _id: { $ne: item.equipmentId } } : { code: { $ne: item.currentCode || item.equipmentCode } }),
+      }).collation({ locale: 'vi', strength: 2 }).session(session))) {
+      throw quantityError(409, 'Serial được ghi cho nhiều thiết bị. Hãy xác minh bằng tem trước khi ghép.');
+    }
+    if (item.countPolicy !== 'individual' && !entry.tag && !serial) {
+      throw quantityError(409, 'Cần mã trên tem hoặc serial khớp hồ sơ để tách chiếc này khỏi số đếm nhóm.');
+    }
+    if (serial) resolution.verifiedSerial = serial;
+    Object.assign(resolution, { targetReport: target._id, targetCode: item.equipmentCode, targetDepartment: item.department, targetName: item.equipmentName });
+    const knownPlace = item.presence === 'found' && item.observedLocation;
+    const seenDepartment = item.observedDepartment ?? (item.identificationMethod !== 'reconciled' ? target.department : undefined);
+    if (knownPlace && (!sameTag(knownPlace, entry.location) || (seenDepartment && !sameTag(seenDepartment, report.department)))) {
+      throw quantityError(409, 'Thiết bị đã được ghi nhận ở vị trí khác: ' + [seenDepartment, knownPlace].filter(Boolean).join(' · ') + '.');
+    }
+    if (!knownPlace || item.countPolicy !== 'individual') {
       requireDraft(target, targetRevision);
-      const fields = { presence: 'found', identificationMethod: 'reconciled', identityEvidence: correction?.evidence ?? entry.evidence,
-        observedLocation: entry.location, note: reason, checkedAt: entry.checkedAt, checkedBy: entry.checkedBy,
+      const fields = { presence: 'found', identificationMethod: 'reconciled', identityEvidence: correction?.evidence ?? serial ?? entry.tag ?? entry.evidence,
+        observedLocation: entry.location, observedDepartment: report.department, fieldMatchLocked: true, note: reason, checkedAt: entry.checkedAt, checkedBy: entry.checkedBy,
         checkedById: entry.checkedById, checkedByName: entry.checkedByName, inspectorName: entry.inspectorName };
       const change = observedItemUpdate(target, item.equipmentCode, fields);
       if (sameReport) update = change.update;
       else await saveDraft(target, change.update, session);
       await log(target._id, `Đối chiếu ${entry._id} tại ${entry.location} từ biên bản ${report._id} vào ${equipmentCode}. ${reason}.${change.reopened}`);
+    } else if (target.status === 'Đang kiểm kê' && !item.fieldMatchLocked) {
+      requireDraft(target, targetRevision);
+      const prefix = 'items.' + target.items.indexOf(item) + '.';
+      const link = { $set: { [prefix + 'fieldMatchLocked']: true, [prefix + 'observedDepartment']: report.department } };
+      if (sameReport) update = link;
+      else await saveDraft(target, link, session);
+    }
+    if (!sameReport && !report.fieldObservations.some(row => row.status === 'matched'
+      && String(row.targetReport) === reportId && row.targetCode === item.equipmentCode)) {
+      const groups = inventoryProductGroups(report).filter(group => group.countPolicy !== 'individual'
+        && (sameTag(group.name, item.equipmentName) || sameTag(group.name, entry.equipmentName)));
+      const room = report.fieldLocations?.length > 1 ? entry.location : undefined;
+      const reopened = clearAnonymousCounts(report, groups, update, room);
+      if (reopened) await log(report._id, 'Tách thiết bị thuộc ' + item.department + ' khỏi số đếm cùng loại tại phòng.' + reopened);
     }
   } else if (outcome === 'extra') {
+    if (entry.serial && (report.items.some(i => sameTag(i.serial, entry.serial)) ||
+      await Equipment.exists({ 'assetProfile.values.serial': entry.serial }).collation({ locale: 'vi', strength: 2 }).session(session))) {
+      throw quantityError(409, 'Serial đã có trong danh mục. Hãy ghép ghi nhận với đúng thiết bị.');
+    }
     if (entry.tag && (report.items.some(i => sameTag(i.equipmentCode, entry.tag) || matchesEquipmentTag(i, entry.tag))
       || report.extras?.some(row => sameTag(row.equipmentCode, entry.tag))
       || await Equipment.exists(equipmentTagFilter(entry.tag)).collation({ locale: 'vi', strength: 2 }).session(session))) {

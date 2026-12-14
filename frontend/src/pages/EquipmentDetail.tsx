@@ -13,6 +13,7 @@ import { isHcthRole } from '../lib/access';
 import { equipmentTypeCode } from '../lib/equipmentProfile';
 import EquipmentProfile, { EquipmentAssessmentPanel } from '../components/EquipmentProfile';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import RepairRecommendationPanel from '../components/RepairRecommendationPanel';
 import InventoryConditionValue from '../components/InventoryConditionValue';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import EquipmentSubmissionForm from '../components/EquipmentSubmissionForm';
@@ -52,7 +53,8 @@ export default function EquipmentDetail() {
 
   const loading = loadingEq || loadingRep;
   const repairs = equipment ? allRepairs.filter((r) => r.equipmentId
-    ? r.equipmentId === equipment._id : [equipment.code, equipment.legacyCode].includes(r.equipmentCode)) : [];
+    ? r.equipmentId === equipment._id : Boolean(r.equipmentCode) && r.department === equipment.department
+      && [equipment.code, equipment.legacyCode].includes(r.equipmentCode)) : [];
   const pendingRepairs = repairs.filter((r) => r.status !== 'Đã hoàn thành');
   const history = [...(equipment?.history || [])].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -126,9 +128,10 @@ export default function EquipmentDetail() {
             <button onClick={() => handlePrintQR()} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border h-10 px-4 py-2 transition-colors" title="In mã QR dán lên thiết bị">
                <QrCode className="mr-2 h-4 w-4" /> In Tem QR
             </button>
-            <NavLink to="/maintenance" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-orange-500 text-white hover:bg-orange-600 h-10 px-4 py-2 transition-colors">
+            {equipment._id && !equipment.archivedAt && equipment.status !== 'Thanh lý' && (user.role !== 'DEPUTY_DIRECTOR' || user.department === equipment.department) &&
+            <NavLink to={'/maintenance?equipmentId=' + encodeURIComponent(equipment._id)} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-orange-500 text-white hover:bg-orange-600 h-10 px-4 py-2 transition-colors">
                <Wrench className="mr-2 h-4 w-4" /> Báo hỏng
-            </NavLink>
+            </NavLink>}
          </div>
       </div>
 
@@ -176,6 +179,7 @@ export default function EquipmentDetail() {
 
       <EquipmentAssessmentPanel key={equipment._id ?? equipment.code} asset={equipment} user={user} open={assessmentOpen}
         onToggle={open => setEditor(open ? 'assessment' : null)} />
+      <RepairRecommendationPanel key={'repair-' + equipment._id} asset={equipment} operatorName={user.fullName || user.username} />
       {(equipment.disposalReceipt || equipment.archivedAt) && <section className="space-y-2 rounded-xl border bg-card p-4 text-sm">
         <h2 className="font-semibold">Lịch sử kết thúc sử dụng</h2>
         {equipment.archivedAt && <p>Hồ sơ đã lưu trữ ngày {formatDate(equipment.archivedAt)}.</p>}

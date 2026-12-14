@@ -5,6 +5,19 @@ import { inventoryProductGroups } from './inventoryProductGroups.js';
 import { quantityLineViews, validateLedger } from './inventoryQuantities.js';
 
 const department = 'Phòng Điều độ';
+test('historic matched sightings identify contradictory rooms without adding another physical unit', () => {
+  const target = { _id: 'a', department: 'Phòng A', items: [{ equipmentCode: 'M-1', equipmentName: 'Máy in',
+    department: 'Phòng A', countPolicy: 'individual', presence: 'found', observedLocation: 'Phòng A' }] };
+  const borrower = { _id: 'b', department: 'Phòng B', items: [], fieldObservations: [
+    { status: 'matched', targetReport: 'a', targetCode: 'M-1', location: 'Phòng B' },
+  ] };
+  const { issues, duplicateCode } = campaignExceptions([target, borrower]);
+  assert.equal(duplicateCode, undefined);
+  assert.match(issues.find(issue => issue.key === 'a/location/M-1').subject, /Phòng A.*Phòng B/);
+  Object.assign(target.items[0], { identificationMethod: 'reconciled', observedLocation: 'Phòng B', observedDepartment: 'Phòng B' });
+  assert.ok(!campaignExceptions([target, borrower]).issues.some(issue => issue.key === 'a/location/M-1'));
+});
+
 const recorded = { checkedBy: 'nguoi-kiem', checkedAt: new Date('2026-12-10T03:00:00Z') };
 
 function report(items, extras = []) {

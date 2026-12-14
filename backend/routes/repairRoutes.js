@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import { registerDepartmentConfirmation } from './departmentConfirmation.js';
 import RepairRequest from '../models/RepairRequest.js';
 import Equipment from '../models/Equipment.js';
@@ -13,6 +14,9 @@ import { canAccessDepartment, departmentScopedQuery, forbid, isHcth, requireHcth
 import { canApproveWorkflow } from '../helpers/workflowApproval.js';
 import { generateSequentialCode } from '../helpers/codeGenerator.js';
 import { withTransactionalAudit } from '../helpers/transactionalAudit.js';
+import { lockBusinessActor } from '../helpers/businessActor.js';
+import { equipmentReadScope, identifiableEquipment } from '../helpers/equipmentReadScope.js';
+import { currentRepairRecommendation, recommendationRepairId } from '../helpers/repairRecommendation.js';
 import { assertBusinessDayOrder, parseNonFutureWorkflowDate } from '../helpers/workflowDates.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import {
@@ -89,11 +93,33 @@ router.get('/', authMiddleware, async (req, res, next) => {
   }
 });
 
+router.get('/recommendations/:equipmentId', authMiddleware, async (req, res) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.equipmentId)) return res.status(400).json({ message: 'Mã hồ sơ không hợp lệ.' });
+  const scope = await equipmentReadScope(req.user);
+  const asset = await Equipment.findOne({ $and: [{ _id: req.params.equipmentId }, identifiableEquipment, scope] })
+    .select(isHcth(req.user) ? 'name department status archivedAt assetProfile' : '_id').lean();
+  if (!asset) return res.status(404).json({ message: 'Không tìm thấy thiết bị trong phạm vi được xem.' });
+  const tickets = await RepairRequest.find({ ...departmentScopedQuery(req.user, 'REPAIR'), equipmentId: asset._id,
+    ...(!isHcth(req.user) && { archivedAt: null }),
+    'sourceAssessment.assessmentId': { $exists: true } }).select('reqCode status assignedTo performedBy solution rejectionReason archivedAt sourceAssessment requestedDate')
+    .sort({ requestedDate: -1 }).lean();
+  res.set('Cache-Control', 'private, no-store').json({ proposal: isHcth(req.user) ? currentRepairRecommendation(asset) : null, tickets });
+});
+
 router.post('/', authMiddleware, validateBody(createRepairSchema), async (req, res, next) => {
   try {
     const requestedDate = new Date();
+    const source = req.body.recommendation;
+    if (source && !isHcth(req.user)) return forbid(res, 'Chỉ HCTH được lập phiếu từ đánh giá đã duyệt.');
+    const sourceId = source && recommendationRepairId(req.body.equipmentId.toLowerCase(), source.id.toLowerCase());
     let repair;
     await withTransactionalAudit(async ({ session, audit }) => {
+      if (source) {
+        await lockBusinessActor(req.user, session);
+        repair = await RepairRequest.findById(sourceId).session(session);
+        // Abort this no-op transaction; the existing committed ticket owns the proposal.
+        if (repair) throw Object.assign(new Error('Đề nghị đã lập phiếu.'), { linkedRepair: repair });
+      }
       const equipment = await Equipment.findOne({
         _id: req.body.equipmentId,
         archivedAt: null,
@@ -105,11 +131,21 @@ router.post('/', authMiddleware, validateBody(createRepairSchema), async (req, r
       if (!canAccessDepartment(req.user, equipment.department)) {
         throw Object.assign(new Error('Không được báo sửa thiết bị của đơn vị khác.'), { statusCode: 403 });
       }
+      let recommendation;
+      if (source) {
+        recommendation = currentRepairRecommendation(equipment);
+        if (recommendation?.id !== source.id.toLowerCase() || recommendation.expectedProfileRevision !== source.expectedProfileRevision) {
+          throw Object.assign(new Error('Đánh giá thiết bị đã thay đổi. Hãy mở lại đề nghị trước khi lập phiếu.'), { statusCode: 409 });
+        }
+        if (req.body.requestType !== 'Sửa chữa') throw Object.assign(new Error('Đề nghị này thuộc quy trình sửa chữa.'), { statusCode: 400 });
+      }
       await assertOwnedAttachmentPaths(req.user, [req.body.attachment], {
         requiredDepartment: equipment.department,
         session,
       });
       repair = new RepairRequest({
+        ...(recommendation && { _id: sourceId, sourceAssessment: { assessmentId: recommendation.id,
+          observedOn: recommendation.observedOn, reportedDepartment: recommendation.reportedDepartment, photos: recommendation.photos } }),
         equipmentId: equipment._id,
         equipmentCode: equipment.code,
         equipmentName: equipment.name,
@@ -146,11 +182,18 @@ router.post('/', authMiddleware, validateBody(createRepairSchema), async (req, r
         entity: 'Phiếu sửa chữa',
         entityId: repair.reqCode,
         user: req.user.username,
-        details: `Tạo BM.HCTH.05.04 cho thiết bị: ${repair.equipmentCode}`,
+        details: `Tạo BM.HCTH.05.04 cho thiết bị: ${repair.equipmentCode}` + (source ? ' · Đánh giá ' + source.id : ''),
       });
     });
     res.status(201).json(repair);
   } catch (error) {
+    if (error.linkedRepair) {
+      const existing = error.linkedRepair;
+      if (existing.issue !== req.body.issue || existing.requesterName !== req.body.requesterName) {
+        return res.status(409).json({ message: 'Đề nghị đã có phiếu ' + existing.reqCode + '. Hãy kiểm tra phiếu đã lập.' });
+      }
+      return res.json(existing);
+    }
     next(error);
   }
 });
@@ -239,6 +282,7 @@ router.put('/:id', authMiddleware, validateBody(updateRepairSchema), async (req,
         repair.hcthAssessment = req.body.hcthAssessment;
         repair.hcthAssessmentNote = req.body.hcthAssessmentNote;
         repair.hcthProposal = req.body.hcthProposal;
+        if (req.body.assignedTo) repair.assignedTo = req.body.assignedTo;
         repair.assessedBy = req.user.username;
         repair.assessedDate = new Date();
         repair.receivedDate = new Date();

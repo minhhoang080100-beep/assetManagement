@@ -44,14 +44,14 @@ export const fieldItemSchema = z.discriminatedUnion('method', [
 ]);
 export const fieldObservationSchema = z.object({
   expectedRevision, equipmentName: nonEmptyString.max(500), location: fieldLocation,
-  tag: tagCode.optional(), evidence: identityEvidence,
+  tag: tagCode.optional(), serial: nonEmptyString.max(200).optional(), evidence: identityEvidence,
   photo: z.string().regex(/^\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]{0,247}\.(?:jpe?g|png|gif|webp)$/i).optional(),
 }).strict();
 export const roomCountRevisionSchema = inventoryRevisionSchema.extend({ location: fieldLocation.optional() }).strict();
 const resolution = { expectedRevision, reason: nonEmptyString.max(1000) };
 export const resolveFieldObservationSchema = z.discriminatedUnion('outcome', [
   z.object({ ...resolution, outcome: z.literal('matched'), reportId: z.string().regex(/^[a-f\d]{24}$/i), equipmentCode: tagCode,
-    targetRevision: expectedRevision, tagCorrection: z.object({
+    targetRevision: expectedRevision, verifiedSerial: nonEmptyString.max(200).optional(), tagCorrection: z.object({
       observedTag: tagCode, verifiedCode: tagCode, evidence: nonEmptyString.max(1000),
     }).strict().optional() }).strict(),
   z.object({ ...resolution, outcome: z.literal('extra') }).strict(),

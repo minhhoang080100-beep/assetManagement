@@ -32,9 +32,10 @@ export function InspectorField({ user, savedName, inspectorNames }: Pick<EditCon
   </label>;
 }
 
-export function InventoryProductCountForm({ group, hasExtras, locations = [], disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
+export function InventoryProductCountForm({ group, hasExtras, countedSeparately = [], locations = [], disabled, onCancel, onSave }: Pick<EditControls, 'disabled' | 'onCancel'> & {
   group: InventoryProductGroup;
   hasExtras?: boolean;
+  countedSeparately?: string[];
   locations?: string[];
   onSave: (data: { actualQuantity: number; note: string; location?: string }) => void;
 }) {
@@ -59,6 +60,7 @@ export function InventoryProductCountForm({ group, hasExtras, locations = [], di
           defaultValue={previous?.actualQuantity ?? ''} className={countInput} />
       </label>
       {hasExtras && <p className="text-sm">Các tài sản đã ghi ở mục Ngoài sổ được tính riêng.</p>}
+      {countedSeparately.length > 0 && <p className="text-sm">Bỏ các mã đã tính riêng khi nhập số lượng của nhóm: {countedSeparately.join(', ')}.</p>}
       <label className="block text-sm">Ghi chú kiểm đếm (nếu có)
         <textarea key={location} name="note" defaultValue={previous?.note} maxLength={3000} className={countInput + ' min-h-16 py-2'} />
       </label>

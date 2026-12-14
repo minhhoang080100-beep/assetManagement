@@ -3,7 +3,9 @@ import MaintenancePlan from '../models/MaintenancePlan.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import InventoryConditionDraft from '../models/InventoryConditionDraft.js';
+import { incomingDrafts, inventoryCondition } from './currentInventoryCondition.js';
 import { departmentScopedQuery } from './accessControl.js';
+import { verifiedCondition } from './assetProfile.js';
 import { canUserApproveScope } from './delegation.js';
 
 const historyScopes = {
@@ -35,29 +37,28 @@ export function visibleEquipment(user, equipment) {
   return asset;
 }
 
-function inventoryCondition(row) {
-  const baseline = { period: row.period, previousPercent: row.previousPercent ?? null, basis: row.basis ?? null };
-  if (row.omitPercent) return { ...baseline, percent: null, source: 'omitted' };
-  if (row.manualPercent != null) return { ...baseline, percent: row.manualPercent, source: 'manual' };
-  if (row.sourcePercent != null) return { ...baseline, percent: row.sourcePercent, source: 'recorded' };
-  if (!row.holdSuggestion && row.suggestedPercent != null) {
-    return { ...baseline, percent: row.suggestedPercent, source: 'estimated' };
-  }
-  return { ...baseline, percent: null, source: 'unresolved' };
-}
-
 // Call with assets selected by equipmentReadScope. QR and legacy-code lookups
 // resolve to the same database ID, even after a move or relabelling.
-export async function visibleEquipmentWithConditions(user, equipments) {
+export async function visibleEquipmentWithConditions(user, equipments, { list = false } = {}) {
   if (!equipments.length) return [];
   const rows = await InventoryConditionDraft.find({
     period: 2026, kind: 'equipment', site: { $in: ['CL', 'BT'] },
     equipmentId: { $in: equipments.map(asset => asset._id) },
   }).select('equipmentId period previousPercent basis manualPercent omitPercent sourcePercent suggestedPercent holdSuggestion').lean();
-  const byAsset = new Map(rows.map(row => [String(row.equipmentId), inventoryCondition(row)]));
+  const assets = new Map(equipments.map(asset => [String(asset._id), asset]));
+  const byAsset = new Map(rows.map(row => [String(row.equipmentId), inventoryCondition(row, assets.get(String(row.equipmentId)))]));
+  const missingIds = equipments.filter(asset => !byAsset.has(String(asset._id))).map(asset => asset._id);
+  if (missingIds.length) {
+    for (const row of await incomingDrafts({ _id: { $in: missingIds } })) {
+      byAsset.set(String(row.equipmentId), inventoryCondition(row, assets.get(String(row.equipmentId))));
+    }
+  }
   return equipments.map(equipment => {
     const visible = visibleEquipment(user, equipment);
-    return { ...(visible.toJSON?.() ?? visible), inventoryCondition: byAsset.get(String(equipment._id)) ?? null };
+    const result = visible.toJSON?.() ?? visible;
+    if (list && result.assetProfile) delete result.assetProfile.changes;
+    return { ...result, verifiedCondition: verifiedCondition(equipment.assetProfile?.changes),
+      inventoryCondition: byAsset.get(String(equipment._id)) ?? null };
   });
 }
 

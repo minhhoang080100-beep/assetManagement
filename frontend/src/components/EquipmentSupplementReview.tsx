@@ -33,6 +33,7 @@ function ReviewDecision({ submission, target, fields }: {
   const client = useQueryClient();
   const refresh = () => Promise.all([
     client.invalidateQueries({ queryKey: supplementQueryKey }), client.invalidateQueries({ queryKey: ['equipments'] }),
+    client.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] }),
   ]);
   const mutation = useMutation({
     mutationFn: () => api.post(`${SUPPLEMENTS_PATH}/${submission._id}/review`, {

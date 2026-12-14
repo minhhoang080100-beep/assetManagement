@@ -4,6 +4,14 @@ import { quantityLineViews } from './inventoryQuantities.js';
 
 export function campaignExceptions(reports) {
   const issues = [];
+  const sightings = new Map();
+  function sighting(targetId, code, location, department) {
+    if (!location || !code) return;
+    const key = String(targetId) + '/' + code;
+    const entries = sightings.get(key) || [];
+    entries.push({ location, department });
+    sightings.set(key, entries);
+  }
   const identified = new Set();
   let duplicateCode;
   function remember(code) {
@@ -18,6 +26,8 @@ export function campaignExceptions(reports) {
     const linked = new Set(lines.flatMap(line => line.equipmentCodes));
     const countedByGroup = new Set((report.productCounts ?? []).flatMap(row => row.equipmentCodes));
     for (const item of report.items) {
+      if (item.presence === 'found') sighting(report._id, item.equipmentCode, item.observedLocation,
+        item.observedDepartment || (item.identificationMethod !== 'reconciled' ? report.department : undefined));
       if (countedByGroup.has(item.equipmentCode)) continue;
       if (item.presence === 'found') remember(item.equipmentCode);
       if (item.presence === 'missing' && item.countPolicy === 'individual') {
@@ -43,6 +53,19 @@ export function campaignExceptions(reports) {
       // A ledger link accounts for the quantity. The newly observed asset still needs a catalog identity.
       const identity = [extra.equipmentName, extra.equipmentCode, extraLocations.get(String(extra._id))].filter(Boolean).join(' · ');
       add('extra/' + extra._id, 'Xác minh thiết bị ngoài danh mục · ' + identity + ' · số lượng ' + (extra.actualQuantity ?? 1));
+    }
+    for (const entry of report.fieldObservations ?? []) {
+      if (entry.status === 'matched') sighting(entry.targetReport, entry.targetCode, entry.location, report.department);
+    }
+  }
+  for (const report of reports) for (const item of report.items) {
+    const places = sightings.get(String(report._id) + '/' + item.equipmentCode) || [];
+    const rooms = new Set(places.map(p => normalizedInventoryPeriod(p.location)));
+    const departments = new Set(places.filter(p => p.department).map(p => normalizedInventoryPeriod(p.department)));
+    if (rooms.size > 1 || departments.size > 1) {
+      const names = [...new Set(places.map(p => p.department && p.department !== p.location ? p.department + ' · ' + p.location : p.location))];
+      issues.push({ key: report._id + '/location/' + item.equipmentCode, reportId: report._id, department: item.department,
+        subject: 'Xác minh nơi thực thấy · ' + item.equipmentName + ' · ' + item.equipmentCode + ' · ' + names.join(' / ') });
     }
   }
   return { issues, duplicateCode };

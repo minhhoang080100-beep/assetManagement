@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildAssetProfileUpdate, profileUpdateSchema } from './assetProfile.js';
+import { buildAssetProfileUpdate, profileUpdateSchema, verifiedCondition } from './assetProfile.js';
 import { createEquipmentSchema } from './schemas.js';
 import Equipment from '../models/Equipment.js';
 
 const asset = { code: 'BT.HT-MT.24-012', purchaseYear: 2024 };
 const now = new Date('2026-12-09T09:00:00Z');
+
+test('statistics follow the last verified observation per field, including backdated and same-day corrections', () => {
+  const event = (observedOn, assessment, key, after, recordedAt = observedOn) =>
+    ({ observedOn, assessment, recordedAt, fields: [{ key, after }] });
+  const changes = [
+    event('2026-12-01', 'VERIFIED', 'qualityGrade', 'Kém phẩm chất', '2026-12-02T12:00:00Z'),
+    event('2026-12-10', 'REPORTED', 'qualityGrade', 'Còn tốt'),
+    event('2026-12-01', 'VERIFIED', 'qualityGrade', 'Còn tốt', '2026-12-02T08:00:00Z'),
+    event('2026-12-03', 'VERIFIED', 'operatingCondition', 'Không sử dụng được'),
+    event('2026-11-30', 'VERIFIED', 'qualityGrade', 'Còn tốt', '2026-12-12'),
+  ];
+  assert.deepEqual(verifiedCondition(changes), { qualityGrade: 'Kém phẩm chất', operatingCondition: 'Không sử dụng được' });
+  assert.equal(verifiedCondition([...changes, event('2026-12-11', 'VERIFIED', 'qualityGrade', '')]).qualityGrade, 'Chưa đánh giá');
+  assert.deepEqual(verifiedCondition(), {});
+});
 const save = (existing, changes) => buildAssetProfileUpdate(existing, profileUpdateSchema.parse({
   typeCode: 'MT', expectedRevision: 0, assessment: 'VERIFIED', source: 'Phiếu đối chiếu', observedOn: '2026-12-09', ...changes,
 }), 'fixture', now);

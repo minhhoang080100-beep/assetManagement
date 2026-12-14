@@ -58,8 +58,8 @@ router.get('/catalog/pending-2025', authMiddleware, authorizeRoles('HCTH', 'ADMI
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
     const scope = await equipmentReadScope(req.user);
-    const equipments = await Equipment.find({ ...scope, archivedAt: null }).select('-assetProfile.changes').sort({ createdAt: -1 });
-    res.json(await visibleEquipmentWithConditions(req.user, equipments));
+    const equipments = await Equipment.find({ ...scope, archivedAt: null }).sort({ createdAt: -1 });
+    res.json(await visibleEquipmentWithConditions(req.user, equipments, { list: true }));
   } catch (error) {
     next(error);
   }

@@ -108,6 +108,7 @@ export const equipmentImportRequestSchema = z.union([
 
 export const createRepairSchema = z.object({
   equipmentId: mongoId,
+  recommendation: z.object({ id: mongoId, expectedProfileRevision: z.number().int().nonnegative() }).strict().optional(),
   issue: nonEmptyString.max(3000),
   requestType: z.enum(['Sửa chữa', 'Thay thế linh kiện']).default('Sửa chữa'),
   requesterName: nonEmptyString.max(200),
@@ -126,6 +127,7 @@ const acceptanceSchema = z.object({
 
 export const updateRepairSchema = z.object({
   status: repairStatusSchema,
+  assignedTo: z.string().trim().max(200).optional(),
   rejectionReason: z.string().trim().max(3000).optional().or(z.literal('')),
   hcthAssessment: z.enum(['Đúng thực tế', 'Khác']).optional(),
   hcthAssessmentNote: optionalString,

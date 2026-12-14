@@ -42,6 +42,8 @@ function procurementReferences(document, attachmentPath, upload) {
 
 function repairReferences(document, attachmentPath, upload) {
   if (!document) return false;
+  // Source photos are populated only by the server from the verified assessment.
+  if (upload?.path === attachmentPath && document.sourceAssessment?.photos?.includes(attachmentPath)) return true;
   return (document.attachment === attachmentPath
       && isLegacyOrDepartmentUpload(upload, document.department))
     || (document.acceptance?.attachment === attachmentPath
@@ -134,8 +136,9 @@ export async function canAccessStoredAttachment(user, filename) {
       $or: [
         { attachment: attachmentPath },
         { 'acceptance.attachment': attachmentPath },
+        { 'sourceAssessment.photos': attachmentPath },
       ],
-    }).select('department attachment acceptance.attachment archivedAt').lean().exec(),
+    }).select('department attachment acceptance.attachment sourceAssessment.photos archivedAt').lean().exec(),
     ProcurementRequest.find({
       ...departmentScopedQuery(user, 'PROCUREMENT'),
       $or: [

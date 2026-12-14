@@ -94,6 +94,7 @@ function ProfileEditor({ asset: initialAsset, template, assessmentOnly = false, 
       await Promise.all([
         client.invalidateQueries({ queryKey: ['equipments'] }),
         client.invalidateQueries({ queryKey: ['equipment-components'] }),
+        client.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] }),
       ]);
       toast.success(assessmentOnly ? 'Đã lưu đánh giá thiết bị.' : 'Đã lưu hồ sơ và căn cứ cập nhật.');
       onClose();

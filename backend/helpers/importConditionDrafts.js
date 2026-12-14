@@ -20,10 +20,11 @@ const datasetSchema = z.object({
   exceptions: z.array(z.object({ site, sourceRef: text, name: text, note: text }).strict()),
 }).strict();
 
-const receiptId = 'inventory-condition-drafts:2026:CL-BT';
+export const conditionRegisterReceiptId = 'inventory-condition-drafts:2026:CL-BT';
+const receiptId = conditionRegisterReceiptId;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const scope = { archivedAt: null, department: /^(?:Cửa Lò|Bến Thủy)\s*-/ };
-const equipmentDraftId = id => new mongoose.Types.ObjectId(digest([receiptId, 'equipment', String(id)]).slice(0, 24));
+export const equipmentDraftId = id => new mongoose.Types.ObjectId(digest([receiptId, 'equipment', String(id)]).slice(0, 24));
 
 // Extend an existing annual register in the same transaction that creates the asset.
 // A new registration of an older asset has no evidenced previous-year percentage.
