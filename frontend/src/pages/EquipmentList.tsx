@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Search, Plus, Edit, Trash2, Eye, Shield, ChevronLeft, ChevronRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { NavLink, useOutletContext } from 'react-router-dom';
@@ -14,6 +14,8 @@ import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
 import PendingCatalog2025 from '../components/PendingCatalog2025';
+import EquipmentTypeSummary from '../components/EquipmentTypeSummary';
+import { getEquipmentStatisticsType } from '../lib/equipmentStatisticsType';
 import EquipmentDepartmentCodes, { departmentCodesPath, type EquipmentDepartmentOption } from '../components/EquipmentDepartmentCodes';
 import { canSubmitEquipmentInfo } from '../lib/equipmentSubmissions';
 
@@ -29,6 +31,7 @@ interface CreateEquipmentPayload {
 }
 
 const ITEMS_PER_PAGE = 20;
+const EMPTY_EQUIPMENT: Equipment[] = [];
 
 export default function EquipmentList() {
   const { user } = useOutletContext<OutletCtx>();
@@ -44,6 +47,7 @@ export default function EquipmentList() {
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [deptFilter, setDeptFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedType, setSelectedType] = useState<string | null>(null);
   const [editEquip, setEditEquip] = useState<Equipment | null>(null);
 
   // Edit form state
@@ -65,20 +69,31 @@ export default function EquipmentList() {
     queryKey: ['equipments'],
     queryFn: () => api.get<Equipment[]>('/api/equipments')
   });
-  const { data: equipments = [], isLoading } = equipmentQuery;
+  const { data: equipments = EMPTY_EQUIPMENT, isLoading } = equipmentQuery;
 
   // --- Departments list (dynamic) ---
   const departments = Array.from(new Set(equipments.map((e) => e.department).filter(Boolean))).sort();
 
   // --- Search + Filter + Pagination ---
-  const searched = equipments.filter((item) => {
+  const filtered = useMemo(() => equipments.filter((item) => {
     const identity = item.assetProfile?.values;
     const matchSearch = [item.name, item.code, item.legacyCode, item.importedCode, item.department, identity?.localName, identity?.serial,
       identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
     const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
     return matchSearch && matchDept && matchStatus;
-  });
+  }), [equipments, deptFilter, statusFilter, searchTerm]);
+  const groups = useMemo(() => {
+    const byType = new Map<string, Equipment[]>();
+    for (const item of filtered) {
+      const type = getEquipmentStatisticsType(item);
+      const group = byType.get(type);
+      if (group) group.push(item);
+      else byType.set(type, [item]);
+    }
+    return byType;
+  }, [filtered]);
+  const searched = selectedType === null ? filtered : (groups.get(selectedType) ?? EMPTY_EQUIPMENT);
   const totalPages = Math.ceil(searched.length / ITEMS_PER_PAGE);
   const safePage = Math.min(currentPage, totalPages || 1);
   const paged = searched.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
@@ -205,6 +220,7 @@ export default function EquipmentList() {
             <div className="flex items-center gap-2 mt-1">
               <p className="text-muted-foreground">
                 {isLoading ? 'Đang tải...' : `${searched.length} thiết bị`}
+                {selectedType && ` · ${selectedType}`}
                 {searchTerm && ` (lọc từ ${equipments.length})`}
               </p>
               {user.role !== 'ADMIN' && !isHcthRole(user.role) && equipments.every(eq => eq.department === user.department) && (
@@ -270,6 +286,7 @@ export default function EquipmentList() {
                />
             </div>
             <select
+               aria-label="Lọc theo đơn vị quản lý"
                value={deptFilter}
                onChange={(e) => { setDeptFilter(e.target.value); setCurrentPage(1); }}
                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[180px] sm:w-auto"
@@ -280,6 +297,7 @@ export default function EquipmentList() {
                ))}
             </select>
             <select
+               aria-label="Lọc theo tình trạng thiết bị"
                value={statusFilter}
                onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[150px] sm:w-auto"
@@ -296,6 +314,10 @@ export default function EquipmentList() {
            Trang {safePage}/{totalPages || 1} • Hiển thị {paged.length}/{searched.length}
          </p>
       </div>
+
+      <EquipmentTypeSummary groups={groups} total={filtered.length} loading={isLoading} selected={selectedType}
+        hasFilters={Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all'}
+        onSelect={type => { setSelectedType(type); setCurrentPage(1); }} />
 
       <div className="rounded-md border bg-card">
         <div className="w-full overflow-auto">
