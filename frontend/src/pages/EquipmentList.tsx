@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { NavLink, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
-import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
+import CreateEquipmentForm from '../components/CreateEquipmentForm';
 import type { AuthUser, Equipment } from '../lib/types';
 import { equipmentWorkbookImportId, readEquipmentWorkbook, exportEquipmentWorkbook } from '../lib/equipmentWorkbook';
 import { getErrorMessage } from '../lib/errors';
@@ -26,16 +26,9 @@ interface OutletCtx {
   user: AuthUser;
 }
 
-interface CreateEquipmentPayload {
-  name: string;
-  specs: string;
-  department: string;
-  typeCode: string;
-}
-
 const ITEMS_PER_PAGE = 20;
 const EMPTY_EQUIPMENT: Equipment[] = [];
-const defaultFilters = { searchTerm: '', deptFilter: 'all', statusFilter: 'all', selectedType: null as string | null, currentPage: 1 };
+const defaultFilters = { searchTerm: '', deptFilter: 'all', statusFilter: 'all', recommendation: '', selectedType: null as string | null, currentPage: 1 };
 
 export default function EquipmentList() {
   const { user } = useOutletContext<OutletCtx>();
@@ -43,7 +36,7 @@ export default function EquipmentList() {
   const site = readAssetSite(params.get('site'));
   const [savedFilters, setSavedFilters] = useState({ ...defaultFilters, site });
   const filters = savedFilters.site === site ? savedFilters : defaultFilters;
-  const { searchTerm, deptFilter, statusFilter, selectedType, currentPage } = filters;
+  const { searchTerm, deptFilter, statusFilter, recommendation, selectedType, currentPage } = filters;
   function updateFilters(changes: Partial<typeof defaultFilters>) {
     setSavedFilters({ ...filters, currentPage: 1, ...changes, site });
   }
@@ -57,13 +50,6 @@ export default function EquipmentList() {
       return updated;
     });
   }
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-
-  // Form state
-  const [formName, setFormName] = useState('');
-  const [formSpecs, setFormSpecs] = useState('');
-  const [formDept, setFormDept] = useState('');
-  const [formType, setFormType] = useState('MT');
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [editEquip, setEditEquip] = useState<Equipment | null>(null);
 
@@ -80,7 +66,6 @@ export default function EquipmentList() {
     queryFn: () => api.get<EquipmentDepartmentOption[]>(departmentCodesPath),
     enabled: isHcthRole(user.role),
   });
-  const issuingDepartments = codeDirectory.data?.filter(row => row.prefix).map(row => row.department) ?? [];
 
   const equipmentQuery = useQuery({
     queryKey: ['equipments'],
@@ -92,6 +77,8 @@ export default function EquipmentList() {
   const siteEquipment = useMemo(() => site ? equipments.filter(item => getDepartmentSite(item.department) === site) : equipments,
     [equipments, site]);
   const departments = Array.from(new Set(siteEquipment.map(e => e.department).filter(Boolean))).sort();
+  const recommendations = [...new Set(siteEquipment.map(item => item.assetProfile?.values?.departmentRecommendation)
+    .filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b, 'vi'));
 
   // --- Search + Filter + Pagination ---
   const filtered = useMemo(() => siteEquipment.filter((item) => {
@@ -100,8 +87,8 @@ export default function EquipmentList() {
       identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
     const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
-    return matchSearch && matchDept && matchStatus;
-  }), [siteEquipment, deptFilter, statusFilter, searchTerm]);
+    return matchSearch && matchDept && matchStatus && (!recommendation || item.assetProfile?.values?.departmentRecommendation === recommendation);
+  }), [siteEquipment, deptFilter, statusFilter, searchTerm, recommendation]);
   const groups = useMemo(() => {
     const byType = new Map<string, Equipment[]>();
     for (const item of filtered) {
@@ -116,31 +103,6 @@ export default function EquipmentList() {
   const totalPages = Math.ceil(searched.length / ITEMS_PER_PAGE);
   const safePage = Math.min(currentPage, totalPages || 1);
   const paged = searched.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
-
-  // --- Add Equipment ---
-  const addMutation = useMutation({
-    mutationFn: (newEquip: CreateEquipmentPayload) => api.post<Equipment, CreateEquipmentPayload>('/api/equipments', newEquip),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['equipments'] });
-      setIsAddModalOpen(false);
-      setFormName(''); setFormSpecs('');
-      toast.success(`Đã thêm thiết bị ${data.code} thành công!`);
-    },
-    onError: (error: unknown) => toast.error(getErrorMessage(error, 'Lỗi khi thêm thiết bị.')),
-    onSettled: () => setFormSubmitting(false)
-  });
-
-  const handleAddEquipment = async () => {
-    if (!formName || !issuingDepartments.includes(formDept)) return;
-    setFormSubmitting(true);
-    const newEquip = {
-      name: formName,
-      specs: formSpecs,
-      department: formDept,
-      typeCode: formType,
-    } satisfies CreateEquipmentPayload;
-    addMutation.mutate(newEquip);
-  };
 
   // --- Edit Equipment ---
   const openEdit = (equip: Equipment) => {
@@ -191,7 +153,7 @@ export default function EquipmentList() {
 
   const exportToExcel = async () => {
     try {
-      await exportEquipmentWorkbook(siteEquipment);
+      await exportEquipmentWorkbook(searched);
     } catch (err: unknown) {
       toast.error(getErrorMessage(err, 'Không thể xuất danh mục thiết bị.'));
     }
@@ -211,6 +173,7 @@ export default function EquipmentList() {
         const res = await api.post<{ message?: string; count?: number }, typeof payload>('/api/equipments/bulk', payload);
         toast.success(res.message || `Đã nhập thành công ${res.count || itemsToImport.length} thiết bị!`);
         queryClient.invalidateQueries({ queryKey: ['equipments'] });
+        void queryClient.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] });
       } catch (err: unknown) {
         toast.error(getErrorMessage(err, 'Lỗi khi nhập dữ liệu.'));
       }
@@ -220,6 +183,15 @@ export default function EquipmentList() {
     e.target.value = '';
   };
 
+  const catalogueParams = new URLSearchParams(params);
+  catalogueParams.delete('create');
+  const createParams = new URLSearchParams(catalogueParams);
+  createParams.set('create', '1');
+  if (isHcthRole(user.role) && params.get('create') === '1') {
+    return <CreateEquipmentForm key={site ?? 'all'} site={site} preferredDepartment={deptFilter} departments={codeDirectory.data ?? []}
+      loading={codeDirectory.isLoading} failed={codeDirectory.isError} retry={() => { void codeDirectory.refetch(); }}
+      onCancel={() => setParams(catalogueParams, { replace: true })} />;
+  }
   if (equipmentQuery.isError) {
     return (
       <QueryErrorState
@@ -250,12 +222,21 @@ export default function EquipmentList() {
             </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isHcthRole(user.role) ? (
+            <NavLink to={'/equipment?' + createParams} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90">
+              <Plus className="h-4 w-4" aria-hidden="true" /> Thêm thiết bị
+            </NavLink>
+          ) : canSubmitEquipmentInfo(user) && (
+            <NavLink to="/equipment-supplements?new=1" className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
+              <Plus className="h-4 w-4" aria-hidden="true" /> Báo thiết bị chưa có trong danh mục
+            </NavLink>
+          )}
           {(canSubmitEquipmentInfo(user) || isHcthRole(user.role)) && (
             <NavLink to="/equipment-supplements" className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
               <Edit className="h-4 w-4" aria-hidden="true" /> Thiết bị cần bổ sung
             </NavLink>
           )}
-          <EquipmentFormPrintAction kind="list" rows={deptFilter === 'all' ? siteEquipment : siteEquipment.filter(item => item.department === deptFilter)} />
+          <EquipmentFormPrintAction kind="list" rows={searched} />
           {isHcthRole(user.role) && (
             <div className="relative">
               <input
@@ -276,14 +257,6 @@ export default function EquipmentList() {
           >
             Xuất Excel
           </button>
-          {isHcthRole(user.role) && (
-            <button
-                onClick={() => { setFormDept(''); setIsAddModalOpen(true); }}
-                className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2"
-            >
-              <Plus className="mr-2 h-4 w-4" /> Thêm Thiết bị
-            </button>
-          )}
         </div>
       </div>
 
@@ -329,6 +302,13 @@ export default function EquipmentList() {
                <option value="Thanh lý">🗑️ Thanh lý</option>
                <option value="unknown">Chưa xác định</option>
             </select>
+            <label className="flex flex-wrap items-center gap-2 text-sm font-medium">Đề nghị của phòng ban
+              <select className="min-h-11 max-w-full rounded-md border bg-background px-3" value={recommendation}
+                onChange={e => updateFilters({ recommendation: e.target.value })}>
+                <option value="">Tất cả đề nghị</option>
+                {recommendations.map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
          </div>
          <p className="text-sm text-muted-foreground whitespace-nowrap">
            Trang {safePage}/{totalPages || 1} • Hiển thị {paged.length}/{searched.length}
@@ -336,7 +316,7 @@ export default function EquipmentList() {
       </div>
 
       <EquipmentTypeSummary groups={groups} total={filtered.length} loading={isLoading} selected={selectedType}
-        hasFilters={site !== null || Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all'}
+        hasFilters={site !== null || Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all' || Boolean(recommendation)}
         onSelect={type => updateFilters({ selectedType: type })} />
 
       <div className="rounded-md border bg-card">
@@ -367,7 +347,7 @@ export default function EquipmentList() {
                         <tr key={item._id || item.id} className="border-b transition-colors hover:bg-muted/50">
                             <td className="p-4 align-middle font-mono font-medium text-sm">
                               {item.code}
-                              {item.legacyCode && <span className="block text-xs text-muted-foreground">M? c? {item.legacyCode}</span>}
+                              {item.legacyCode && <span className="block text-xs text-muted-foreground">Mã cũ {item.legacyCode}</span>}
                               {item.importedCode && <span className="block text-xs text-muted-foreground">Mã nguồn {item.importedCode}</span>}
                             </td>
                             <td className="p-4 align-middle">
@@ -384,7 +364,11 @@ export default function EquipmentList() {
                             </td>
                             <td className="hidden p-4 align-middle md:table-cell"><InventoryConditionValue condition={item.inventoryCondition} /></td>
                             <td className="p-4 align-middle text-right">
-                                <div className="flex justify-end gap-1">
+                                <div className="flex flex-wrap justify-end gap-1">
+                                    {(isHcthRole(user.role) || canSubmitEquipmentInfo(user, item)) && !item.archivedAt && item.status !== 'Thanh lý' && (
+                                      <NavLink to={'/equipment/' + encodeURIComponent(item.code) + '?assessment=1'} aria-label={'Đánh giá ' + item.name + ' · ' + item.code}
+                                        className="inline-flex min-h-11 items-center rounded-md px-2 text-primary underline underline-offset-2">Đánh giá</NavLink>
+                                    )}
                                     <NavLink to={`/equipment/${item.code}`} aria-label={`Xem lý lịch ${item.code}`} className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="Xem Lý lịch">
                                         <Eye className="w-4 h-4" aria-hidden="true" />
                                     </NavLink>
@@ -455,55 +439,6 @@ export default function EquipmentList() {
            </div>
         </div>
       </div>
-
-      {/* Add Equipment Modal */}
-      {isAddModalOpen && (
-          <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
-             <div className="bg-card w-full max-w-lg rounded-xl border shadow-lg overflow-hidden animate-in zoom-in-95 duration-200">
-                <div className="p-6 border-b">
-                   <h2 className="text-xl font-bold">Thêm thiết bị mới</h2>
-                   <p className="text-sm text-muted-foreground mt-1">Khi lưu, hệ thống cấp mã theo số thứ tự riêng của phòng ban đã chọn.</p>
-                </div>
-                <div className="p-6 space-y-4">
-                   <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                         <label htmlFor="issuing-department" className="text-sm font-medium leading-none">Đơn vị / Phòng ban</label>
-                         <select id="issuing-department" value={formDept} onChange={e => setFormDept(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                            <option value="">{codeDirectory.isLoading ? 'Đang tải phòng ban…' : 'Chọn phòng ban cấp mã'}</option>
-                            {issuingDepartments.map(d => <option key={d} value={d}>{d}</option>)}
-                         </select>
-                         {codeDirectory.isError && <button type="button" className="min-h-11 text-sm underline"
-                           onClick={() => { void codeDirectory.refetch(); }}>Tải lại danh mục phòng ban</button>}
-                      </div>
-                      <div className="space-y-2">
-                         <label className="text-sm font-medium leading-none">Loại thiết bị</label>
-                         <select value={formType} onChange={e => setFormType(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                            {Object.entries(EQUIPMENT_TYPE_MAP).map(([k, v]) => <option key={k} value={k}>{v} ({k})</option>)}
-                         </select>
-                      </div>
-                   </div>
-
-                   <div className="space-y-2">
-                      <label className="text-sm font-medium leading-none">Tên thiết bị</label>
-                      <input type="text" value={formName} onChange={e => setFormName(e.target.value)} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="Nhập tên..." />
-                   </div>
-
-                   <div className="space-y-2">
-                      <label className="text-sm font-medium leading-none">Đặc tính kỹ thuật</label>
-                      <textarea value={formSpecs} onChange={e => setFormSpecs(e.target.value)} className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" placeholder="Cấu hình, công suất..."></textarea>
-                   </div>
-                </div>
-                <div className="p-6 border-t bg-slate-50/50 flex justify-end gap-2">
-                   <button onClick={() => setIsAddModalOpen(false)} className="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2">
-                      Hủy bỏ
-                   </button>
-                   <button onClick={handleAddEquipment} disabled={formSubmitting || !formName || !issuingDepartments.includes(formDept)} className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2 disabled:opacity-50">
-                      {formSubmitting ? 'Đang lưu...' : 'Lưu Thiết bị'}
-                   </button>
-                </div>
-             </div>
-          </div>
-      )}
 
       {/* Edit Equipment Modal */}
       {editEquip && (

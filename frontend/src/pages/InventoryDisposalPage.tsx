@@ -216,6 +216,10 @@ export default function InventoryDisposalPage() {
         onRetry={() => { void departmentQuery.refetch(); }} isRetrying={departmentQuery.isFetching} />}
       <div className="space-y-2">
         <AssetSiteSelector label="Cơ sở kiểm kê" site={site} onChange={selectSite} />
+        {isHcth && <Link to={'/equipment?create=1' + (site ? '&site=' + site : '')}
+          className="mr-3 inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium hover:bg-accent">
+          Thêm thiết bị vào danh mục
+        </Link>}
         {equipmentQuery.isSuccess && <Link to={site ? '/equipment?site=' + site : '/equipment'}
           className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring">
           Xem {siteEquipmentCount.toLocaleString('vi-VN')} thiết bị trong danh mục{site && ' · ' + siteNames[site]}

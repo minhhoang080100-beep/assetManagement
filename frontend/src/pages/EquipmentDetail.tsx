@@ -11,7 +11,7 @@ import type { AuthUser, Equipment, Repair } from '../lib/types';
 import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
 import { isHcthRole } from '../lib/access';
 import { equipmentTypeCode } from '../lib/equipmentProfile';
-import EquipmentProfile from '../components/EquipmentProfile';
+import EquipmentProfile, { EquipmentAssessmentPanel } from '../components/EquipmentProfile';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import InventoryConditionValue from '../components/InventoryConditionValue';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
@@ -23,11 +23,13 @@ export default function EquipmentDetail() {
   const { user } = useOutletContext<{ user: AuthUser }>();
   const qrPrintRef = useRef(null);
   const [search, setSearch] = useSearchParams();
-  const formOpen = search.get('boSung') === '1';
-  function setFormOpen(open: boolean) {
+  const assessmentOpen = search.get('assessment') === '1';
+  const formOpen = !assessmentOpen && search.get('boSung') === '1';
+  function setEditor(mode: 'assessment' | 'boSung' | null) {
     const next = new URLSearchParams(search);
-    if (open) next.set('boSung', '1');
-    else next.delete('boSung');
+    next.delete('boSung');
+    next.delete('assessment');
+    if (mode) next.set(mode, '1');
     setSearch(next, { replace: true });
   }
 
@@ -113,9 +115,7 @@ export default function EquipmentDetail() {
             </div>
          </div>
          <div className="flex gap-2 flex-wrap">
-            {canSubmit && !formOpen && <button type="button" className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground" onClick={() => setFormOpen(true)}>Bổ sung thông tin</button>}
-            {canSubmit && equipment._id && <NavLink to={'/equipment-supplements?view=phieu&asset=' + encodeURIComponent(equipment._id)}
-              className="inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-medium">Phiếu bổ sung của thiết bị</NavLink>}
+            {canSubmit && !formOpen && !assessmentOpen && <button type="button" className="inline-flex min-h-11 items-center rounded-md border px-4 text-sm font-medium" onClick={() => setEditor('boSung')}>Bổ sung thông tin</button>}
             <EquipmentFormPrintAction key={equipment.code} kind="card" equipment={equipment} repairs={allRepairs} />
             <NavLink to="/maintenance-plan" className="inline-flex items-center justify-center rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 h-10 px-4 py-2 transition-colors" title="Mở quy trình kế hoạch và nghiệm thu bảo dưỡng">
                <ClipboardList className="mr-2 h-4 w-4" /> Quy trình Bảo dưỡng
@@ -132,8 +132,8 @@ export default function EquipmentDetail() {
          </div>
       </div>
 
-      {canSubmit && formOpen && <EquipmentSubmissionForm user={user} asset={equipment}
-        onDone={() => setFormOpen(false)} onCancel={() => setFormOpen(false)} />}
+      {canSubmit && formOpen && <EquipmentSubmissionForm key={equipment._id ?? equipment.code} user={user} asset={equipment}
+        onDone={() => setEditor(null)} onCancel={() => setEditor(null)} />}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
@@ -174,6 +174,8 @@ export default function EquipmentDetail() {
         </div>
       </div>
 
+      <EquipmentAssessmentPanel key={equipment._id ?? equipment.code} asset={equipment} user={user} open={assessmentOpen}
+        onToggle={open => setEditor(open ? 'assessment' : null)} />
       {(equipment.disposalReceipt || equipment.archivedAt) && <section className="space-y-2 rounded-xl border bg-card p-4 text-sm">
         <h2 className="font-semibold">Lịch sử kết thúc sử dụng</h2>
         {equipment.archivedAt && <p>Hồ sơ đã lưu trữ ngày {formatDate(equipment.archivedAt)}.</p>}

@@ -186,7 +186,7 @@ async function acceptProfile(entry, body, user, session, audit) {
     typeCode: inferEquipmentType(asset), assessment: 'VERIFIED', observedOn: entry.observedOn, source: entry.source,
   }, user.username, new Date(), { confirmExistingPhotos: true });
   Object.assign(update.$push['assetProfile.changes'], { supplementId: entry._id, reportedBy: entry.submittedBy,
-    reportedById: entry.submittedById, reportedByName: entry.submittedByName });
+    reportedById: entry.submittedById, reportedByName: entry.submittedByName, reportedDepartment: entry.submittedDepartment });
   const revision = body.expectedProfileRevision;
   const result = await Equipment.updateOne({ ...target, 'assetProfile.revision': revision || { $in: [0, null] } },
     update, { session, runValidators: true });

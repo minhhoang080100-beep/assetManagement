@@ -625,6 +625,7 @@ export default function ProcurementRequest() {
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['procurements'] });
       queryClient.invalidateQueries({ queryKey: ['equipments'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-condition-drafts', 2026] });
       if (handoverProc) {
         setPrintedHandover({ procurement: handoverProc, handover: variables.data });
         setTimeout(() => handlePrintHandover(), 150);

@@ -721,21 +721,18 @@ async function run() {
     'USER cannot create equipment',
   );
 
-  const equipment = expectStatus(
-    await request('POST', '/api/equipments', {
-      token: hcthToken,
-      body: {
-        name: `Máy tính E2E ${runId}`,
-        specs: 'Core i5, 16GB RAM',
-        department: deptA,
-        purchaseYear: 2026,
-        price: 12000000,
-        typeCode: 'MT',
-      },
-    }),
-    201,
-    'HCTH creates equipment',
-  );
+  const manualRegistration = {
+    requestId: randomUUID(), name: `Máy tính E2E ${runId}`, specs: 'Core i5, 16GB RAM',
+    department: deptA, purchaseYear: 2026, price: 12000000, typeCode: 'MT',
+  };
+  const register = body => request('POST', '/api/equipments', { token: hcthToken, body });
+  const simultaneous = await Promise.all([register(manualRegistration), register(manualRegistration)]);
+  assert.deepEqual(simultaneous.map(result => result.status).sort(), [200, 201]);
+  const equipment = expectStatus(simultaneous.find(result => result.status === 201), 201, 'HCTH creates equipment');
+  const replayedAsset = expectStatus(simultaneous.find(result => result.status === 200), 200, 'retry returns existing asset');
+  assert.equal(replayedAsset._id, equipment._id);
+  assert.ok(!('manualCreationDigest' in replayedAsset) && !('manualCreationDigest' in equipment));
+  expectStatus(await register({ ...manualRegistration, name: 'Nội dung khác' }), 409, 'reject changed registration retry');
   assert.equal(equipment.code, 'CNT-TB-VPC-HCTH-001');
   const reservedCode = expectStatus(await request('POST', '/api/equipments', {
     token: hcthToken, body: { code: 'CNT-TB-VPC-HCTH-999', name: 'Mã nhập tay', department: deptA },
@@ -2116,15 +2113,21 @@ async function checkEquipmentSupplements(reviewer, staff, otherDepartment) {
   assert.ok(!unidentified.equipmentId);
   const clarify = expectStatus(await post('/' + unidentified._id + '/review', reviewer, {
     expectedRevision: unidentified.revision, action: 'clarify', note: 'Cho biết vị trí hàng ghế.' }), 200, 'HCTH requests clarification');
+  const assessment = { observedLocation: 'Hàng cuối hội trường', conditionNote: 'Gãy chân sau',
+    operatingCondition: 'Không sử dụng được', qualityGrade: 'Mất phẩm chất',
+    departmentRecommendation: 'Đề nghị thanh lý', recommendationNote: 'Chân ghế gãy tại hai mối hàn.' };
+  expectStatus(await post('/' + unidentified._id + '/resubmit', staff, {
+    ...facts, expectedRevision: clarify.revision, values: { ...assessment, qualityGrade: 'đã thanh lý' }, photos: [],
+  }), 400, 'validate department assessment before sending it to HCTH');
   const clarified = expectStatus(await post('/' + unidentified._id + '/resubmit', staff, {
-    ...facts, expectedRevision: clarify.revision, values: { observedLocation: 'Hàng cuối hội trường', conditionNote: 'Gãy chân sau' }, photos: [] }),
+    ...facts, expectedRevision: clarify.revision, values: assessment, photos: [] }),
   200, 'department supplies evidence without guessing a device code');
   assert.equal(clarified.status, 'PENDING');
   assert.ok(!clarified.equipmentId);
   const chair = await Equipment.create({ name: 'Ghế đã cho mượn', department: deptB, code: runId + '-borrowed-chair',
     assetProfile: { typeCode: 'NT', revision: 0 } });
   const match = { expectedRevision: clarified.revision, expectedProfileRevision: 0, action: 'accept',
-    acceptedFields: ['observedLocation', 'conditionNote'] };
+    acceptedFields: Object.keys(assessment) };
   expectStatus(await post('/' + clarified._id + '/review', reviewer, match), 400, 'unidentified observation must be linked explicitly');
   const before = await Equipment.countDocuments();
   expectStatus(await post('/' + clarified._id + '/review', reviewer, { ...match, equipmentId: String(chair._id), expectedDepartment: deptA }),
@@ -2138,6 +2141,23 @@ async function checkEquipmentSupplements(reviewer, staff, otherDepartment) {
   const updatedChair = await Equipment.findById(chair._id).lean();
   assert.equal(updatedChair.department, deptB);
   assert.equal(updatedChair.assetProfile.values.observedLocation, 'Hàng cuối hội trường');
+  for (const [key, value] of Object.entries(assessment)) assert.equal(updatedChair.assetProfile.values[key], value);
+  assert.equal(updatedChair.status, chair.status, 'a proposal to retire equipment leaves its lifecycle status alone');
+  assert.equal(updatedChair.condition, chair.condition);
+  assert.equal(updatedChair.assetProfile.changes.at(-1).reportedDepartment, deptA);
+  assert.equal(updatedChair.assetProfile.changes.at(-1).equipmentDepartment, deptB);
+  const profileUrl = '/api/equipments/' + encodeURIComponent(chair.code) + '/profile';
+  const correction = { expectedRevision: updatedChair.assetProfile.revision, typeCode: 'NT', assessment: 'VERIFIED',
+    observedOn: '2025-09-12', source: 'Kiểm tra lại cùng kỹ thuật', values: {
+      qualityGrade: 'Kém phẩm chất', departmentRecommendation: 'Sửa chữa', recommendationNote: 'Có thể hàn lại khung.' } };
+  expectStatus(await request('PUT', profileUrl, { token: staff, body: correction }), 403, 'only HCTH edits the verified record');
+  expectStatus(await request('PUT', profileUrl, { token: reviewer, body: { ...correction, values: { operatingCondition: 'invalid' } } }),
+    400, 'direct HCTH edits validate the same operating conditions');
+  const corrected = expectStatus(await request('PUT', profileUrl, { token: reviewer, body: correction }), 200, 'record follow-up assessment');
+  assert.equal(corrected.assetProfile.values.qualityGrade, 'Kém phẩm chất');
+  assert.equal(corrected.assetProfile.changes.at(-1).fields.find(row => row.key === 'departmentRecommendation').before, 'Đề nghị thanh lý');
+  assert.equal(corrected.status, chair.status);
+  expectStatus(await request('PUT', profileUrl, { token: reviewer, body: correction }), 409, 'a stale correction cannot replace a newer assessment');
   assert.ok(!updatedChair.assetProfile.values.tagLocation);
   assert.equal(updatedChair.assetProfile.changes.at(-1).reportedByName, name);
   assert.equal(await Equipment.countDocuments(), before);

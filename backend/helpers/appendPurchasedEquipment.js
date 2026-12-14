@@ -4,6 +4,7 @@ import { z } from 'zod';
 import AuditLog from '../models/AuditLog.js';
 import Counter from '../models/Counter.js';
 import Equipment from '../models/Equipment.js';
+import { registerAdditionsFor2026 } from './importConditionDrafts.js';
 import EquipmentDepartment from '../models/EquipmentDepartment.js';
 import { VALID_EQUIPMENT_TYPES } from './constants.js';
 import { UNIT_CODE_MAP } from './departments.js';
@@ -178,7 +179,8 @@ async function appendInTransaction(plan, session) {
       { code: { $in: tags } }, { legacyCode: { $in: tags } }, { importedCode: { $in: tags } },
     ] }).collation({ locale: 'vi', strength: 2 }).session(session);
     check(!clash, 'An allocated code is already used as an equipment label');
-    await Equipment.insertMany(documents, { session, ordered: true });
+    const createdAssets = await Equipment.insertMany(documents, { session, ordered: true });
+    await registerAdditionsFor2026(createdAssets, session, at);
     const inserted = await Equipment.find({ _id: { $in: documents.map(r => r._id) } }).session(session).lean();
     const byId = new Map(inserted.map(r => [String(r._id),r]));
     check(inserted.length === documents.length, 'Purchase insert was incomplete');

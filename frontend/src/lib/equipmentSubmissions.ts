@@ -8,6 +8,7 @@ export type SupplementStatus = 'PENDING' | 'NEEDS_INFO' | 'ACCEPTED' | 'DISMISSE
 
 export interface SupplementFields {
   commonFields: Record<string, string>;
+  fieldOptions?: Record<string, string[]>;
   fieldsByType: Record<string, Record<string, string>>;
 }
 

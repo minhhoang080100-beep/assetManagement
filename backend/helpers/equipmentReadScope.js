@@ -36,14 +36,14 @@ export function visibleEquipment(user, equipment) {
 }
 
 function inventoryCondition(row) {
-  const period = row.period;
-  if (row.omitPercent) return { period, percent: null, source: 'omitted' };
-  if (row.manualPercent != null) return { period, percent: row.manualPercent, source: 'manual' };
-  if (row.sourcePercent != null) return { period, percent: row.sourcePercent, source: 'recorded' };
+  const baseline = { period: row.period, previousPercent: row.previousPercent ?? null, basis: row.basis ?? null };
+  if (row.omitPercent) return { ...baseline, percent: null, source: 'omitted' };
+  if (row.manualPercent != null) return { ...baseline, percent: row.manualPercent, source: 'manual' };
+  if (row.sourcePercent != null) return { ...baseline, percent: row.sourcePercent, source: 'recorded' };
   if (!row.holdSuggestion && row.suggestedPercent != null) {
-    return { period, percent: row.suggestedPercent, source: 'estimated' };
+    return { ...baseline, percent: row.suggestedPercent, source: 'estimated' };
   }
-  return { period, percent: null, source: 'unresolved' };
+  return { ...baseline, percent: null, source: 'unresolved' };
 }
 
 // Call with assets selected by equipmentReadScope. QR and legacy-code lookups
@@ -53,7 +53,7 @@ export async function visibleEquipmentWithConditions(user, equipments) {
   const rows = await InventoryConditionDraft.find({
     period: 2026, kind: 'equipment', site: { $in: ['CL', 'BT'] },
     equipmentId: { $in: equipments.map(asset => asset._id) },
-  }).select('equipmentId period manualPercent omitPercent sourcePercent suggestedPercent holdSuggestion').lean();
+  }).select('equipmentId period previousPercent basis manualPercent omitPercent sourcePercent suggestedPercent holdSuggestion').lean();
   const byAsset = new Map(rows.map(row => [String(row.equipmentId), inventoryCondition(row)]));
   return equipments.map(equipment => {
     const visible = visibleEquipment(user, equipment);

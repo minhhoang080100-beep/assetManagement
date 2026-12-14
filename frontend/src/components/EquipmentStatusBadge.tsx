@@ -10,7 +10,11 @@ function statusColor({ status, condition }: Pick<Equipment, 'status' | 'conditio
   }
 }
 
-export default function EquipmentStatusBadge({ equipment }: { equipment: Pick<Equipment, 'status' | 'condition'> }) {
+export default function EquipmentStatusBadge({ equipment }: { equipment: Pick<Equipment, 'status' | 'condition' | 'inventoryCondition'> }) {
+  const basis = equipment.inventoryCondition?.basis;
+  if (basis && basis !== 'purchased' && equipment.status == null && equipment.condition == null) {
+    return <span className="text-xs text-muted-foreground">Chưa ghi trong hồ sơ</span>;
+  }
   return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusColor(equipment)}`}>
     {equipment.status ?? 'Chưa xác định'}{equipment.condition != null && ` (${equipment.condition}%)`}
   </span>;

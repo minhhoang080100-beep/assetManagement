@@ -73,7 +73,8 @@ function Supplements({ user }: { user: AuthUser }) {
   const worklist = params.get('view') === 'phieu';
   const assetId = params.get('asset') || '';
   const [department, setDepartment] = useState(hcth ? '' : user.department);
-  const [editor, setEditor] = useState<'unknown' | EquipmentSubmission | null>(null);
+  const [editingSubmission, setEditor] = useState<EquipmentSubmission | null>(null);
+  const editor = params.get('new') === '1' && canSubmitEquipmentInfo(user) ? 'unknown' : editingSubmission;
   const equipment = useQuery({ queryKey: ['equipments'], queryFn: () => api.get<Equipment[]>('/api/equipments') });
   const proposals = useQuery({ queryKey: [...supplementQueryKey, 'summary', user.username, user.department, user.role],
     queryFn: () => api.get<EquipmentSubmissionSummary[]>(SUPPLEMENTS_PATH + '?summary=1') });
@@ -95,11 +96,14 @@ function Supplements({ user }: { user: AuthUser }) {
     <Link className="text-sm font-medium text-primary hover:underline" to="/equipment">Danh mục thiết bị</Link>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold">Thiết bị cần bổ sung</h1>
-      {!editor && canSubmitEquipmentInfo(user) && <button type="button" className={button} onClick={() => setEditor('unknown')}>Ghi nhận thiết bị chưa xác định</button>}
+      {!editor && canSubmitEquipmentInfo(user) && <button type="button" className={button} onClick={() => setParams({ new: '1' })}>Ghi nhận thiết bị chưa xác định</button>}
     </div>
     {editor ? <EquipmentSubmissionForm key={typeof editor === 'string' ? editor : editor._id} user={user}
       asset={typeof editor === 'string' ? undefined : allAssets.find(asset => asset._id === editor.equipmentId)}
-      submission={typeof editor === 'string' ? undefined : editor} onDone={finish} onCancel={() => setEditor(null)} /> : <>
+      submission={typeof editor === 'string' ? undefined : editor} onDone={finish} onCancel={() => {
+        setEditor(null);
+        if (editor === 'unknown') setParams({}, { replace: true });
+      }} /> : <>
       <nav aria-label="Hồ sơ và phiếu bổ sung" className="flex flex-wrap gap-2 border-b pb-3">
         <button className={button + (!worklist ? ' bg-muted' : '')} aria-pressed={!worklist} onClick={() => setParams({})}>Danh sách thiết bị</button>
         <button className={button + (worklist ? ' bg-muted' : '')} aria-pressed={worklist} onClick={() => setParams({ view: 'phieu' })}>Phiếu bổ sung</button>

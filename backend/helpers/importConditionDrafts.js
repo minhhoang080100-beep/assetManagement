@@ -23,6 +23,30 @@ const datasetSchema = z.object({
 const receiptId = 'inventory-condition-drafts:2026:CL-BT';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const scope = { archivedAt: null, department: /^(?:Cửa Lò|Bến Thủy)\s*-/ };
+const equipmentDraftId = id => new mongoose.Types.ObjectId(digest([receiptId, 'equipment', String(id)]).slice(0, 24));
+
+// Extend an existing annual register in the same transaction that creates the asset.
+// A new registration of an older asset has no evidenced previous-year percentage.
+export async function registerAdditionsFor2026(equipments, session, at = new Date()) {
+  if (new Date(at.getTime() + 7 * 3600000).getUTCFullYear() !== 2026) return;
+  const sites = { 'cửa lò': 'CL', cl: 'CL', 'bến thủy': 'BT', bt: 'BT' };
+  const entries = [];
+  for (const asset of equipments) {
+    const owner = asset.department?.split(/[-–—]/u, 1)[0].normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('vi');
+    if (!Object.hasOwn(sites, owner)) continue;
+    const purchased = asset.purchaseYear === 2026;
+    entries.push({ _id: equipmentDraftId(asset._id), kind: 'equipment', period: 2026, equipmentId: asset._id,
+      site: sites[owner], department: asset.department, code: asset.code, name: asset.name,
+      previousPercent: null, suggestedPercent: purchased ? 100 : null, sourcePercent: null,
+      basis: purchased ? 'purchased' : 'unresolved', sourceRef: 'Đăng ký thiết bị trong danh mục',
+      note: '', needsReview: !purchased, holdSuggestion: false, manualPercent: null,
+      omitPercent: false, reviewNote: '', revision: 0 });
+  }
+  if (!entries.length) return;
+  const db = mongoose.connection.db;
+  const initialized = await db.collection('release_migrations').findOne({ _id: receiptId }, { projection: { _id: 1 }, session });
+  if (initialized) await db.collection('inventoryconditiondrafts').insertMany(entries, { session });
+}
 
 export function prepareConditionDrafts(input) {
   const data = datasetSchema.parse(input);
@@ -36,7 +60,7 @@ export function prepareConditionDrafts(input) {
     assert.equal(row.suggestedPercent, estimate, 'Estimate inconsistent with the source rule');
     if (row.sourcePercent != null) assert.ok(row.source2026Ref);
     if (estimate === null && row.sourcePercent === null) assert.ok(row.needsReview);
-    const _id = new mongoose.Types.ObjectId(digest([receiptId, 'equipment', row.equipmentId]).slice(0, 24));
+    const _id = equipmentDraftId(row.equipmentId);
     docs.push({ ...row, _id, kind: 'equipment', period: data.period, equipmentId: new mongoose.Types.ObjectId(row.equipmentId),
       revision: 0, manualPercent: null, omitPercent: false, reviewNote: '' });
   }

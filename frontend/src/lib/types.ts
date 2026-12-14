@@ -61,6 +61,8 @@ export interface Equipment {
     period: number;
     percent: number | null;
     source: 'manual' | 'recorded' | 'estimated' | 'omitted' | 'unresolved';
+    previousPercent?: number | null;
+    basis?: 'purchased' | 'individual' | 'group' | 'unresolved' | null;
   } | null;
   archivedAt?: string;
   disposalReceipt?: Pick<DisposalRequest, 'decisionReference' | 'approvedDate' | 'completedDate' | 'execution' | 'writeOff'>;
@@ -74,6 +76,8 @@ export interface Equipment {
       username: string;
       reportedBy?: string;
       reportedByName?: string;
+      reportedDepartment?: string;
+      equipmentDepartment?: string;
       observedOn: string;
       recordedAt: string;
       source: string;

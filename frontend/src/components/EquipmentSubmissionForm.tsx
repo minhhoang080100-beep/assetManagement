@@ -2,12 +2,13 @@ import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
-import { equipmentTypeCode } from '../lib/equipmentProfile';
+import { assessmentFields, equipmentTypeCode, isAssessmentField } from '../lib/equipmentProfile';
 import { canSubmitEquipmentInfo, SUPPLEMENTS_PATH, supplementFieldsQueryKey, supplementQueryKey, type EquipmentSubmission, type SupplementFields } from '../lib/equipmentSubmissions';
 import { getErrorMessage } from '../lib/errors';
 import { formatVietnamDateInput } from '../lib/storedDate';
 import type { AuthUser, Equipment, UploadResponse } from '../lib/types';
 import AttachmentLink from './AttachmentLink';
+import AssessmentFieldInput from './AssessmentFieldInput';
 
 const inputClass = 'mt-1 min-h-11 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-base sm:text-sm';
 const buttonClass = 'inline-flex min-h-11 items-center justify-center rounded-md border px-3 text-sm font-medium disabled:opacity-50';
@@ -27,13 +28,14 @@ function rememberRequest(key: string, id: string, acknowledged = false) {
 
 type Props = {
   user: AuthUser;
+  assessmentOnly?: boolean;
   asset?: Equipment;
   submission?: EquipmentSubmission;
   onDone: () => void;
   onCancel: () => void;
 };
 
-export default function EquipmentSubmissionForm({ user, asset, submission, onDone, onCancel }: Props) {
+export default function EquipmentSubmissionForm({ user, asset, submission, assessmentOnly, onDone, onCancel }: Props) {
   const template = useQuery({
     queryKey: supplementFieldsQueryKey, queryFn: () => api.get<SupplementFields>(SUPPLEMENTS_PATH + '/fields'),
   });
@@ -66,7 +68,7 @@ export default function EquipmentSubmissionForm({ user, asset, submission, onDon
     </section>;
   }
   return <SubmissionEditor key={submission?._id ?? equipment?._id ?? 'unknown'} user={user} asset={equipment}
-    submission={submission} template={template.data} onDone={onDone} onCancel={onCancel} />;
+    submission={submission} template={template.data} assessmentOnly={assessmentOnly} onDone={onDone} onCancel={onCancel} />;
 }
 
 function PhotoThumbnail({ file }: { file: File }) {
@@ -79,7 +81,7 @@ function PhotoThumbnail({ file }: { file: File }) {
   return <img ref={ref} alt="" className="h-14 w-14 shrink-0 rounded-md border object-cover" />;
 }
 
-function SubmissionEditor({ user, asset, submission, template, onDone, onCancel }: Props & { template: SupplementFields }) {
+function SubmissionEditor({ user, asset, submission, template, assessmentOnly, onDone, onCancel }: Props & { template: SupplementFields }) {
   const client = useQueryClient();
   const groupId = useId();
   const today = formatVietnamDateInput();
@@ -163,7 +165,7 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
         rememberRequest(receiptKey, requestId.current, true);
       }
       void client.invalidateQueries({ queryKey: supplementQueryKey });
-      toast.success('Đã gửi thông tin để HCTH đối chiếu.');
+      toast.success(assessmentOnly ? 'Đã gửi đánh giá của phòng cho HCTH.' : 'Đã gửi thông tin để HCTH đối chiếu.');
       onDone();
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) void client.invalidateQueries({ queryKey: supplementQueryKey });
@@ -189,7 +191,10 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
         setValues(previous => ({ ...previous, [key]: event.target.value })) };
     return <label key={key} className="block min-w-0 text-sm">
       <span className="font-medium">{allowed[key]}{required ? ' *' : ''}</span>
-      {key === 'conditionNote' || key === 'specs'
+      {isAssessmentField(key)
+        ? <AssessmentFieldInput field={key} className={inputClass} options={template.fieldOptions?.[key]}
+          value={values[key] ?? ''} onChange={value => setValues(previous => ({ ...previous, [key]: value }))} />
+        : key === 'specs'
         ? <textarea {...inputProps} rows={2} />
         : <input {...inputProps} type={key === 'lastService' ? 'date' : 'text'}
           {...(['ports', 'pageCount'].includes(key) && { inputMode: 'numeric' as const, pattern: '[0-9]+' })}
@@ -218,7 +223,7 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
   return <form onSubmit={save} aria-labelledby={groupId} className="min-w-0 space-y-5 rounded-xl border bg-card p-4 sm:p-6">
     <div>
       <h2 id={groupId} className="text-lg font-semibold">{submission ? 'Bổ sung theo yêu cầu của HCTH'
-        : asset ? 'Bổ sung thông tin thiết bị' : 'Ghi nhận thiết bị chưa xác định'}</h2>
+        : assessmentOnly ? 'Gửi đánh giá của phòng cho HCTH' : asset ? 'Bổ sung thông tin thiết bị' : 'Ghi nhận thiết bị chưa xác định'}</h2>
       <p className="mt-1 break-words text-sm text-muted-foreground">{asset ? [asset.name, asset.code, asset.department].join(' · ') : user.department}</p>
       {submission?.reviewNote && <p className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-950">HCTH yêu cầu · {submission.reviewNote}</p>}
     </div>
@@ -228,7 +233,7 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
       </label>}
       <div className="grid gap-4 sm:grid-cols-2">
         {field('observedLocation')}
-        {field('conditionNote')}
+        {assessmentFields.map(field)}
       </div>
       <fieldset className="min-w-0 space-y-2">
         <legend className="font-semibold">Ảnh thiết bị</legend>
@@ -252,11 +257,11 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
           </li>)}
         </ul>}
       </fieldset>
-      <fieldset className="min-w-0 space-y-3">
+      {!assessmentOnly && <fieldset className="min-w-0 space-y-3">
         <legend className="mb-1 font-semibold">Đặc điểm và thông số</legend>
         <p className="text-sm text-muted-foreground">Điền những thông tin bạn xác định được tại thiết bị.</p>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Object.keys(allowed).filter(key => key !== 'observedLocation' && key !== 'conditionNote').map(field)}
+          {Object.keys(allowed).filter(key => key !== 'observedLocation' && !isAssessmentField(key)).map(field)}
         </div>
         {obsolete.length > 0 && <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
           <p>Loại thiết bị hiện tại đã thay đổi. Kiểm tra rồi bỏ những thông số dưới đây khỏi lần gửi này.</p>
@@ -265,7 +270,7 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
             <button type="button" className={buttonClass} onClick={() => setValues(previous => ({ ...previous, [key]: '' }))}>Bỏ thông số</button>
           </div>)}
         </div>}
-      </fieldset>
+      </fieldset>}
       <fieldset className="min-w-0">
         <legend className="mb-3 font-semibold">Nguồn ghi nhận</legend>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -285,7 +290,7 @@ function SubmissionEditor({ user, asset, submission, template, onDone, onCancel 
     </fieldset>
     {error && <p role="alert" tabIndex={-1} ref={alertRef} className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={busy} className={buttonClass + ' bg-primary text-primary-foreground'}>{busy ? 'Đang gửi…' : 'Gửi HCTH đối chiếu'}</button>
+      <button type="submit" disabled={busy} className={buttonClass + ' bg-primary text-primary-foreground'}>{busy ? 'Đang gửi…' : assessmentOnly ? 'Gửi đánh giá cho HCTH' : 'Gửi HCTH đối chiếu'}</button>
       <button type="button" disabled={busy} onClick={onCancel} className={buttonClass}>Hủy</button>
     </div>
   </form>;

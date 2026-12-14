@@ -1,5 +1,7 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import Equipment from '../models/Equipment.js';
+import { registerAdditionsFor2026 } from '../helpers/importConditionDrafts.js';
 import { authMiddleware, authorizeRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import {
@@ -16,7 +18,7 @@ import { allocateDepartmentEquipmentBatch } from '../helpers/equipmentCodes.js';
 import { equipmentTagFilter, officialCodeFilter } from '../helpers/equipmentIdentity.js';
 import { findDuplicateEquipmentCodes, prepareEquipmentImport, summarizeCodeConflicts } from '../helpers/equipmentImport.js';
 import { unreservedEquipmentFilter } from '../helpers/equipmentWorkflowReservation.js';
-import { buildAssetProfileUpdate, commonFields, fieldsByType, profileUpdateSchema, rootFields } from '../helpers/assetProfile.js';
+import { buildAssetProfileUpdate, commonFields, fieldOptions, fieldsByType, profileUpdateSchema, rootFields } from '../helpers/assetProfile.js';
 import { assertOwnedAttachmentPaths } from '../helpers/attachmentOwnership.js';
 import assetLocationRoutes from './assetLocationRoutes.js';
 import equipmentDepartmentRoutes from './equipmentDepartmentRoutes.js';
@@ -63,7 +65,7 @@ router.get('/', authMiddleware, async (req, res, next) => {
   }
 });
 
-router.get('/profile/fields', authMiddleware, (_req, res) => res.json({ commonFields, fieldsByType, rootFields }));
+router.get('/profile/fields', authMiddleware, (_req, res) => res.json({ commonFields, fieldOptions, fieldsByType, rootFields }));
 
 router.get('/:code/components', authMiddleware, async (req, res, next) => {
   try {
@@ -184,15 +186,33 @@ router.get('/:code', authMiddleware, async (req, res, next) => {
 
 // POST /api/equipments
 router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema), async (req, res, next) => {
+  const { requestId, typeCode = 'TB', ...payload } = req.body;
+  const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const creationId = requestId && hash(['manual-equipment', String(req.user.id), requestId]).slice(0, 24);
+  const digest = requestId && hash({ typeCode, ...payload });
+  const replay = async () => {
+    if (!creationId) return false;
+    const existing = await Equipment.findById(creationId).select('+manualCreationDigest').lean();
+    if (!existing) return false;
+    if (existing.manualCreationDigest !== digest) {
+      res.status(409).json({ message: 'Lần lưu này đã tạo một thiết bị với thông tin khác. Hãy kiểm tra danh mục trước khi thêm tiếp.' });
+    } else {
+      delete existing.manualCreationDigest;
+      res.json(existing);
+    }
+    return true;
+  };
   try {
-    const { typeCode = 'TB', ...payload } = req.body;
+    if (await replay()) return;
     const equipment = await withTransactionalAudit(async ({ session, audit }) => {
+      await lockBusinessActor(req.user, session);
       const { department, codes: [code] } = await allocateDepartmentEquipmentBatch(payload.department, 1, session);
       const recordedAt = new Date();
       const initialFacts = ['typeCode', 'purchaseYear', 'price', 'specs'].filter(key =>
         req.body[key] != null && req.body[key] !== '').map(key => ({ key, before: '', after: String(req.body[key]) }));
       const created = new Equipment({
         ...payload,
+        ...(creationId && { _id: creationId, manualCreationDigest: digest }),
         department,
         code,
         assetProfile: { typeCode, revision: 0, changes: initialFacts.length ? [{
@@ -205,6 +225,7 @@ router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema
         condition: payload.condition ?? null,
       });
       await created.save({ session });
+      await registerAdditionsFor2026([created], session, recordedAt);
       await audit({
         action: 'TẠO MỚI',
         entity: 'Thiết bị',
@@ -214,8 +235,11 @@ router.post('/', authMiddleware, requireHcth, validateBody(createEquipmentSchema
       });
       return created;
     });
-    res.status(201).json(equipment);
+    const result = equipment.toObject();
+    delete result.manualCreationDigest;
+    res.status(201).json(result);
   } catch (error) {
+    if (error.code === 11000 && await replay()) return;
     next(error);
   }
 });
@@ -233,6 +257,7 @@ router.post('/bulk', authMiddleware, requireHcth, validateBody(equipmentImportRe
     const inserted = await withTransactionalAudit(async ({ session, audit }) => {
       const records = await prepareEquipmentImport(items, importId, session);
       const created = await Equipment.insertMany(records, { ordered: true, session });
+      await registerAdditionsFor2026(created, session);
       await audit({
         action: 'NHẬP KHO',
         entity: 'Thiết bị',

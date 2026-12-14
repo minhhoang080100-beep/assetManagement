@@ -8,7 +8,9 @@ export const commonFields = {
   localName: 'Tên gọi tại phòng', accountingCode: 'Mã trên sổ kế toán', purchaseYear: 'Năm mua',
   purchaseRef: 'Chứng từ mua', price: 'Đơn giá (đồng)', supplier: 'Nhà cung cấp',
   handoverOn: 'Ngày tiếp nhận', inServiceOn: 'Ngày đưa vào sử dụng', warrantyUntil: 'Bảo hành đến ngày',
-  accessories: 'Phụ kiện bàn giao', conditionNote: 'Đánh giá hiện trạng',
+  accessories: 'Phụ kiện bàn giao', conditionNote: 'Mô tả hiện trạng, hư hỏng',
+  operatingCondition: 'Khả năng sử dụng', qualityGrade: 'Đánh giá phẩm chất',
+  departmentRecommendation: 'Đề nghị của phòng ban', recommendationNote: 'Nội dung, lý do đề nghị',
   observedLocation: 'Vị trí quan sát tại phòng',
   parentCode: 'Mã thiết bị chính của bộ (nếu có)',
   tagLocation: 'Vị trí thực thấy khi đối chiếu tem',
@@ -33,11 +35,23 @@ export const fieldsByType = {
 };
 export const tagStates = ['UNTAGGED', 'PRINTED', 'VERIFIED', 'REPRINT'];
 export const fieldLabels = Object.assign({}, commonFields, ...Object.values(fieldsByType));
+export const fieldOptions = {
+  operatingCondition: ['Hoạt động bình thường', 'Hoạt động hạn chế', 'Không sử dụng được', 'Chưa kiểm tra được'],
+  qualityGrade: ['Còn tốt', 'Kém phẩm chất', 'Mất phẩm chất', 'Chưa đánh giá'],
+  departmentRecommendation: ['Tiếp tục sử dụng', 'Bảo dưỡng', 'Sửa chữa', 'Thay thế', 'Điều chuyển',
+    'Đề nghị thanh lý', 'Đề nghị tiêu hủy', 'Khác'],
+};
 export const rootFields = ['purchaseYear', 'price', 'supplier', 'warrantyUntil', 'accessories', 'specs'];
 const dateFields = ['handoverOn', 'inServiceOn', 'warrantyUntil', 'lastService'];
 const numericFields = ['purchaseYear', 'price', 'pageCount', 'ports'];
 const profileError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const imagePath = z.string().regex(/^\/uploads\/[A-Za-z0-9][A-Za-z0-9._-]{0,247}\.(?:jpe?g|png|gif|webp)$/i);
+
+export function validateFieldOption(key, value) {
+  if (value && Object.hasOwn(fieldOptions, key) && !fieldOptions[key].includes(value)) {
+    throw profileError(`Giá trị không hợp lệ ở trường ${fieldLabels[key]}.`);
+  }
+}
 
 export const profileUpdateSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
@@ -84,7 +98,8 @@ export function buildAssetProfileUpdate(asset, body, username, now = new Date(),
   const newPhotos = [...new Set(body.photos.filter(path => !existingPhotos.includes(path)))];
   if (existingPhotos.length + newPhotos.length > 12) throw profileError('Mỗi thiết bị lưu tối đa 12 ảnh nhận diện.');
   const typeFields = fieldsByType[body.typeCode];
-  const change = { username, recordedAt: now, observedOn: body.observedOn, source: body.source, assessment: body.assessment, fields: [] };
+  const change = { username, recordedAt: now, observedOn: body.observedOn, source: body.source, assessment: body.assessment,
+    equipmentDepartment: asset.department, fields: [] };
   const set = { 'assetProfile.typeCode': body.typeCode };
   const events = [...(profile.changes || [])].sort((a, b) => String(a.observedOn).localeCompare(String(b.observedOn)));
   const laterFact = key => events.some(entry => entry.observedOn > body.observedOn && entry.fields.some(field => field.key === key));
@@ -108,6 +123,7 @@ export function buildAssetProfileUpdate(asset, body, username, now = new Date(),
   }
   for (const [key, value] of Object.entries(body.values)) {
     if (!Object.hasOwn(commonFields, key) && !Object.hasOwn(typeFields, key)) throw profileError('Thông số không thuộc loại thiết bị đã chọn.');
+    validateFieldOption(key, value);
     if (['tagLocation', 'locationId'].includes(key) && body.tagStatus !== 'VERIFIED') throw profileError('Cần đối chiếu mã tem trước khi ghi vị trí xác minh.');
     if (value && dateFields.includes(key) && !z.iso.date().safeParse(value).success) throw profileError(`Ngày không hợp lệ ở trường ${fieldLabels[key]}.`);
     if (value && numericFields.includes(key)) {

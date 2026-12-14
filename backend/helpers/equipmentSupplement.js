@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isHcth } from './accessControl.js';
-import { commonFields, fieldsByType, inferEquipmentType } from './assetProfile.js';
+import { commonFields, fieldOptions, fieldsByType, inferEquipmentType, validateFieldOption } from './assetProfile.js';
 
-const commonKeys = ['localName', 'manufacturer', 'model', 'serial', 'specs', 'accessories', 'observedLocation', 'conditionNote'];
+const commonKeys = ['localName', 'manufacturer', 'model', 'serial', 'specs', 'accessories', 'observedLocation', 'conditionNote',
+  'operatingCondition', 'qualityGrade', 'departmentRecommendation', 'recommendationNote'];
 export const supplementFields = {
   commonFields: Object.fromEntries(commonKeys.map(key => [key, commonFields[key]])),
-  fieldsByType,
+  fieldsByType, fieldOptions,
 };
 export const objectId = z.string().regex(/^[0-9a-f]{24}$/i);
 export const requestId = z.uuid();
@@ -56,6 +57,7 @@ export function validatedObservation(body, asset, user, now = new Date()) {
     if (!Object.hasOwn(supplementFields.commonFields, field) && !Object.hasOwn(typeFields, field)) {
       throw supplementError('Thông tin đề xuất không thuộc các trường được phép của loại thiết bị.');
     }
+    validateFieldOption(field, body.values[field]);
     if (['ports', 'pageCount'].includes(field) && (!/^\d+$/.test(body.values[field]) || !Number.isSafeInteger(Number(body.values[field])))) {
       throw supplementError('Số cổng hoặc bộ đếm trang phải là số nguyên không âm.');
     }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { registerDepartmentConfirmation } from './departmentConfirmation.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
 import Equipment from '../models/Equipment.js';
+import { registerAdditionsFor2026 } from '../helpers/importConditionDrafts.js';
 import ProcurementNotice from '../models/ProcurementNotice.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -586,6 +587,7 @@ router.post('/:id/import', authMiddleware, requireHcth, validateBody(importProcu
           }
         }
         const created = await Equipment.insertMany(equipmentPayloads, { session, ordered: true });
+        await registerAdditionsFor2026(created, session);
         current.status = 'Đã nhập kho';
         current.handover = {
           giverName: req.body.giverName,

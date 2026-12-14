@@ -54,6 +54,7 @@ const targetYearSchema = z.coerce.number().int().min(2020).max(2100).optional();
 export const idParamSchema = z.object({ id: mongoId });
 
 export const createEquipmentSchema = z.object({
+  requestId: z.string().uuid().optional(),
   code: z.string().trim().max(0, 'Mã thiết bị do hệ thống cấp khi lưu. Để lưu mã từ sổ cũ, hãy nhập danh mục từ Excel.').optional(),
   name: nonEmptyString,
   specs: optionalString,
@@ -91,7 +92,7 @@ function importedNumber(range) {
   }, range.nullable());
 }
 
-export const bulkEquipmentSchema = z.array(createEquipmentSchema.extend({
+export const bulkEquipmentSchema = z.array(createEquipmentSchema.omit({ requestId: true }).extend({
   code: z.string().trim().max(200).default(''),
   status: z.preprocess((value) => typeof value === 'string' ? value.trim() || null : value,
     operationalEquipmentStatusSchema.nullable()).default(null),

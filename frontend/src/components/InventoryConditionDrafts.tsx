@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import { getErrorMessage, getErrorStatus } from '../lib/errors';
@@ -57,7 +58,7 @@ function Editor({ row, close }: { row: Draft; close: () => void }) {
     <strong>Điều chỉnh · {row.name}</strong>
     <div className="grid gap-3 sm:grid-cols-2">
       <label>Cách ghi nhận<select className={input} value={mode} onChange={e => setMode(e.target.value)}>
-        <option value="source">Dùng số đã ghi trong sổ hoặc tỷ lệ dự kiến ({show(baseline(row))})</option>
+        <option value="source">Dùng tỷ lệ ban đầu ({show(baseline(row))})</option>
         <option value="manual">Nhập tỷ lệ điều chỉnh</option>
         <option value="omit">Để trống tỷ lệ do có ngoại lệ</option>
       </select></label>
@@ -79,7 +80,7 @@ export default function InventoryConditionDrafts({ editable, site }: { editable:
   const [open, setOpen] = useState(site !== null);
   const supported = site === null || site === 'CL' || site === 'BT';
   return <details open={open} className="rounded-xl border bg-card px-4" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="min-h-11 cursor-pointer py-3 font-semibold">Tình trạng dự kiến năm 2026 · {site ? siteNames[site] : 'Bến Thủy và Cửa Lò'}</summary>
+    <summary className="min-h-11 cursor-pointer py-3 font-semibold">Tình trạng thiết bị năm 2026 · {site ? siteNames[site] : 'Bến Thủy và Cửa Lò'}</summary>
     {open && (supported
       ? <ConditionTable site={site} editable={editable} />
       : <p className="pb-4 text-sm">Chưa lập bảng tỷ lệ dự kiến năm 2026 cho {siteNames[site]}.</p>)}
@@ -106,7 +107,7 @@ function ConditionTable({ editable, site }: { editable: boolean; site: Site | nu
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const currentPage = Math.min(page, pages);
   return <div className="space-y-4 pb-4 text-sm">
-      <p className="text-muted-foreground">Thiết bị mua năm 2026 được điền 100%. Thiết bị cũ trừ 10 điểm phần trăm từ sổ 2025 (80% còn 70%, thấp nhất 0%). Số đã ghi trong sổ 2026 được ưu tiên. Bảng này phục vụ rà soát tình trạng; số lượng thực kiểm được ghi riêng trong biên bản.</p>
+      <p className="text-muted-foreground">Thiết bị mua năm 2026 được điền 100%. Với thiết bị cũ chưa có tỷ lệ 2026, mức dự kiến bằng tỷ lệ 2025 trừ 10 điểm phần trăm, thấp nhất là 0%.</p>
       {query.isLoading && <p role="status">Đang tải bảng rà soát…</p>}
       {query.isError ? <div role="alert">Chưa tải được bảng rà soát. <button type="button" className={button} onClick={() => void query.refetch()}>Thử lại</button></div>
         : query.data && <>
@@ -121,34 +122,36 @@ function ConditionTable({ editable, site }: { editable: boolean; site: Site | nu
           <label className="flex flex-wrap items-center gap-2">Lọc rà soát
             <select className="min-h-11 rounded-md border bg-background px-3" value={reviewFilter}
               onChange={e => { setReviewFilter(e.target.value); setPage(1); }}>
-              <option value="all">Tất cả thiết bị</option><option value="waiting">Chờ đối chiếu tỷ lệ</option>
+              <option value="all">Tất cả thiết bị</option><option value="waiting">Chưa có tỷ lệ</option>
               <option value="notes">Có lưu ý từ nguồn</option><option value="updated">HCTH đã cập nhật</option>
             </select>
           </label>
         </div>
         {rows.length === 0 && <p role="status">Không có thiết bị phù hợp với bộ lọc.</p>}
         {rows.length > 0 && <div role="region" aria-label="Bảng rà soát tình trạng" tabIndex={0} className="overflow-x-auto rounded-md border">
-          <table className="w-full min-w-[750px] text-left text-sm">
-            <thead className="bg-muted"><tr>{['Thiết bị', 'Sổ 2025', 'Dự kiến 2026', 'Sổ ghi 2026', 'Đang dùng khi rà soát', ...(editable ? ['Thao tác'] : [])].map(v => <th key={v} scope="col" className="px-3 py-2">{v}</th>)}</tr></thead>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead className="bg-muted"><tr>{['Thiết bị', 'Tỷ lệ 2025', 'Tỷ lệ 2026', ...(editable ? ['Thao tác'] : [])].map(v => <th key={v} scope="col" className="px-3 py-2">{v}</th>)}</tr></thead>
             <tbody>{rows.slice((currentPage - 1) * 20, currentPage * 20).map(row => <Fragment key={row._id}>
               <tr className="border-t align-top">
-                <td className="max-w-sm px-3 py-2"><strong>{row.name}</strong><div className="text-xs text-muted-foreground">{row.code} · {row.department}</div>
+                <td className="max-w-sm px-3 py-2"><Link to={'/equipment/' + encodeURIComponent(row.code)} className="font-semibold text-primary underline underline-offset-2">{row.name}</Link><div className="text-xs text-muted-foreground">{row.code} · {row.department}</div>
                   <details><summary className="cursor-pointer py-1 text-primary">{row.needsReview || row.note || row.reviewNote ? 'Nguồn và ghi chú' : 'Xem nguồn'}</summary>
-                    <div className="space-y-1 py-1">{row.sourceRef && <p>Nguồn tính: {row.sourceRef}</p>}
+                    <div className="space-y-1 py-1">
+                      {row.suggestedPercent != null && <p>Tỷ lệ dự kiến ban đầu: {show(row.suggestedPercent)}</p>}
+                      {row.sourcePercent != null && <p>Tỷ lệ 2026 trước điều chỉnh: {show(row.sourcePercent)}</p>}
+                      {row.sourceRef && <p>Nguồn tính: {row.sourceRef}</p>}
                       {row.source2026Ref && <p>Nguồn 2026: {row.source2026Ref}</p>}
                       {row.note && <p className="whitespace-pre-line">{row.note}</p>}
                       {row.reviewNote && <p className="whitespace-pre-line">HCTH: {row.reviewNote}</p>}</div>
                   </details></td>
                 <td className="px-3 py-2 tabular-nums">{show(row.previousPercent)}{row.basis === 'group' && <small className="block">Theo nhóm</small>}</td>
-                <td className="px-3 py-2 tabular-nums">{show(row.suggestedPercent)}{row.basis === 'purchased' && <small className="block">Mua năm 2026</small>}</td>
-                <td className="px-3 py-2 tabular-nums">{show(row.sourcePercent)}</td>
-                <td className="px-3 py-2"><strong>{effective(row) == null ? row.omitPercent ? 'Để trống' : 'Chờ đối chiếu' : show(effective(row))}</strong>
-                  {(row.manualPercent != null || row.omitPercent) ? <small className="block">HCTH điều chỉnh</small>
-                    : row.needsReview && effective(row) != null && <small className="block">Có lưu ý từ nguồn</small>}</td>
-                {editable && <td className="px-3 py-1"><button type="button" className={button} aria-expanded={editing === row._id}
-                  onClick={() => setEditing(editing === row._id ? null : row._id)}>Điều chỉnh</button></td>}
+                <td className="px-3 py-2"><strong>{effective(row) == null ? row.omitPercent ? 'Để trống' : 'Chưa có tỷ lệ' : show(effective(row))}</strong>
+                  {row.basis === 'purchased' ? <small className="block">Mua năm 2026</small>
+                    : !row.omitPercent && row.manualPercent == null && row.sourcePercent == null && !row.holdSuggestion && row.suggestedPercent != null && <small className="block">Dự kiến</small>}</td>
+                {editable && <td className="px-3 py-1"><div className="flex flex-wrap items-center gap-2"><button type="button" className={button} aria-expanded={editing === row._id}
+                  onClick={() => setEditing(editing === row._id ? null : row._id)}>Điều chỉnh tỷ lệ</button>
+                  <Link className={button} to={'/equipment/' + encodeURIComponent(row.code) + '?assessment=1'}>Đánh giá thiết bị</Link></div></td>}
               </tr>
-              {editable && editing === row._id && <tr><td colSpan={6} className="p-2"><Editor row={row} close={() => setEditing(null)} /></td></tr>}
+              {editable && editing === row._id && <tr><td colSpan={4} className="p-2"><Editor row={row} close={() => setEditing(null)} /></td></tr>}
             </Fragment>)}</tbody>
           </table>
         </div>}
@@ -157,7 +160,7 @@ function ConditionTable({ editable, site }: { editable: boolean; site: Site | nu
           <span>Trang {currentPage}/{pages}</span>
           <button type="button" className={button} disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>Sau</button>
         </div>}
-        {exceptions.length > 0 && <details><summary className="min-h-11 cursor-pointer py-2 font-medium">Dòng sổ cần đối chiếu theo cơ sở ({exceptions.length})</summary>
+        {exceptions.length > 0 && <details><summary className="min-h-11 cursor-pointer py-2 font-medium">Dòng chưa xác định được thiết bị ({exceptions.length})</summary>
           <ul className="max-h-80 divide-y overflow-auto rounded border px-3">{exceptions.map(row => <li key={row._id} className="py-2">
             <strong>{row.name}</strong> · {siteNames[row.site]} · {row.sourceRef}<p className="whitespace-pre-line">{row.note}</p>
           </li>)}</ul></details>}
