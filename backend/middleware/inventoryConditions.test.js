@@ -38,6 +38,7 @@ test('annual condition drafts preserve source facts, limit role access and retry
     return jwt.sign({ id: insertedId, passwordVersion: 1 }, process.env.JWT_SECRET);
   }
   const hcth = await login('HCTH'), director = await login('DIRECTOR'), admin = await login('ADMIN');
+  const unitUser = await login('USER');
   const request = (token, id, body) => fetch(id ? url + '/' + id : url, {
     method: body ? 'PUT' : 'GET', headers: { ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     ...(body && { body: JSON.stringify(body) }),
@@ -57,6 +58,25 @@ test('annual condition drafts preserve source facts, limit role access and retry
   const list = await (await request(director)).json();
   assert.deepEqual(list.records.map(r => r._id), [String(assetId)]);
   assert.deepEqual(list.exceptions.map(r => r._id), [String(exceptionId)]);
+  assert.equal((await request(unitUser)).status, 403);
+  const catalog = db.collection('equipment');
+  const otherId = new mongoose.Types.ObjectId();
+  await catalog.insertMany([
+    { _id: initial.equipmentId, code: 'RENAMED', legacyCode: 'OLD-TAG', name: initial.name, department: 'Test', condition: 80 },
+    { _id: otherId, code: 'OTHER', name: initial.name, department: 'Another room' },
+    { code: initial.code, name: initial.name, department: 'Test' }, // Same source code, different asset.
+  ]);
+  await drafts.insertOne({ ...initial, _id: new mongoose.Types.ObjectId(), equipmentId: otherId, sourcePercent: 99 });
+  const read = (path = '') => fetch(new URL('/api/equipments' + path, url), {
+    headers: { Authorization: 'Bearer ' + unitUser },
+  });
+  const assets = await (await read()).json();
+  assert.deepEqual(assets.map(asset => asset.code).sort(), ['RENAMED', initial.code].sort());
+  assert.equal(assets.find(asset => asset.code === initial.code).inventoryCondition, null);
+  const record = { period: 2026, percent: 61, source: 'recorded' };
+  assert.deepEqual(assets.find(asset => asset.code === 'RENAMED').inventoryCondition, record);
+  assert.deepEqual((await (await read('/OLD-TAG')).json()).inventoryCondition, record);
+  assert.equal((await read('/OTHER')).status, 403);
   const edit = { percent: 0, note: 'Đã đối chiếu', expectedRevision: 0 };
   assert.equal((await request(director, assetId, edit)).status, 403);
   for (const id of [exceptionId, otherSiteId, 'not-a-record']) assert.equal((await request(hcth, id, edit)).status, 404);
@@ -73,9 +93,13 @@ test('annual condition drafts preserve source facts, limit role access and retry
     assert.equal(row.revision, 1);
     assert.equal(row.reviewedBy, 'hcth');
   }
+  const ownDetail = async () => (await read('/RENAMED')).json();
+  assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, percent: 0, source: 'manual' });
+  assert.equal((await ownDetail()).condition, 80);
   assert.equal((await request(hcth, assetId, { ...edit, percent: 10 })).status, 409);
   const excepted = await (await request(hcth, assetId, { expectedRevision: 1, omitPercent: true, percent: null, note: 'Đã điều chuyển' })).json();
   assert.equal(excepted.omitPercent, true);
+  assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, percent: null, source: 'omitted' });
   const cleared = await (await request(hcth, assetId, { expectedRevision: 2, percent: null, note: '' })).json();
   assert.equal(cleared.manualPercent, null);
   assert.equal(cleared.omitPercent, false);
@@ -83,8 +107,14 @@ test('annual condition drafts preserve source facts, limit role access and retry
   assert.equal(cleared.previousPercent, 80);
   assert.equal(cleared.suggestedPercent, 70);
   assert.equal(cleared.revision, 3);
+  assert.deepEqual((await ownDetail()).inventoryCondition, record);
   assert.equal((await request(hcth, assetId, edit)).status, 409);
   assert.equal(await db.collection('auditlogs').countDocuments({ entity: 'Tình trạng kiểm kê dự kiến' }), 3);
-  assert.equal(await db.collection('equipment').countDocuments({}), 0);
+  assert.equal(await catalog.countDocuments({}), 3);
+  assert.equal((await catalog.findOne({ _id: initial.equipmentId })).condition, 80);
+  await drafts.updateOne({ _id: assetId }, { $unset: { sourcePercent: '' }, $set: { suggestedPercent: 0 } });
+  assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, percent: 0, source: 'estimated' });
+  await drafts.updateOne({ _id: assetId }, { $set: { holdSuggestion: true } });
+  assert.deepEqual((await ownDetail()).inventoryCondition, { period: 2026, percent: null, source: 'unresolved' });
   assert.equal(await db.collection('inventoryaudits').countDocuments({}), 0);
 });

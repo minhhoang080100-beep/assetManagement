@@ -39,8 +39,14 @@ function Editor({ row, close }: { row: Draft; close: () => void }) {
       }));
       close();
       void client.invalidateQueries({ queryKey });
+      void client.invalidateQueries({ queryKey: ['equipments'] });
     },
-    onError: error => { if (getErrorStatus(error) === 409) void client.invalidateQueries({ queryKey }); },
+    onError: error => {
+      if (getErrorStatus(error) === 409) {
+        void client.invalidateQueries({ queryKey });
+        void client.invalidateQueries({ queryKey: ['equipments'] });
+      }
+    },
   });
   const conflict = getErrorStatus(save.error) === 409 || revision !== row.revision;
   return <form className="space-y-3 rounded-md border bg-background p-3" onSubmit={e => {
@@ -70,12 +76,12 @@ function Editor({ row, close }: { row: Draft; close: () => void }) {
 }
 
 export default function InventoryConditionDrafts({ editable, site }: { editable: boolean; site: AssetSite | null }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(site !== null);
   const supported = site === null || site === 'CL' || site === 'BT';
-  return <details className="rounded-xl border bg-card px-4" onToggle={e => setOpen(e.currentTarget.open)}>
+  return <details open={open} className="rounded-xl border bg-card px-4" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary className="min-h-11 cursor-pointer py-3 font-semibold">Tình trạng dự kiến năm 2026 · {site ? siteNames[site] : 'Bến Thủy và Cửa Lò'}</summary>
     {open && (supported
-      ? <ConditionTable key={site ?? 'all'} site={site} editable={editable} />
+      ? <ConditionTable site={site} editable={editable} />
       : <p className="pb-4 text-sm">Chưa lập bảng tỷ lệ dự kiến năm 2026 cho {siteNames[site]}.</p>)}
   </details>;
 }

@@ -221,7 +221,7 @@ export default function InventoryDisposalPage() {
           Xem {siteEquipmentCount.toLocaleString('vi-VN')} thiết bị trong danh mục{site && ' · ' + siteNames[site]}
         </Link>}
       </div>
-      {(isHcth || user.role === 'DIRECTOR') && <InventoryConditionDrafts editable={isHcth} site={site} />}
+      {(isHcth || user.role === 'DIRECTOR') && <InventoryConditionDrafts key={site ?? 'all'} editable={isHcth} site={site} />}
       {(isHcth || user.role === 'DIRECTOR') && <InventoryCampaignPanel departments={departments} site={site} editable={isHcth} audits={audits} openReport={openReport} />}
       {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">

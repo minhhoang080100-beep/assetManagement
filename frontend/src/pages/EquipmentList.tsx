@@ -11,6 +11,7 @@ import { getErrorMessage } from '../lib/errors';
 import { isHcthRole } from '../lib/access';
 import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import InventoryConditionValue from '../components/InventoryConditionValue';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
 import AssetSiteSelector from '../components/AssetSiteSelector';
@@ -347,14 +348,15 @@ export default function EquipmentList() {
                         <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground">Tên Thiết Bị</th>
                         <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground hidden md:table-cell">Đặc tính kỹ thuật</th>
                         <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground hidden lg:table-cell">Đơn vị sử dụng</th>
-                        <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground">Tình trạng</th>
+                        <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground">Tình trạng hồ sơ</th>
+                        <th className="hidden h-12 px-4 text-left align-middle font-medium text-muted-foreground md:table-cell">Tỷ lệ kiểm kê 2026</th>
                         <th className="h-12 px-4 text-right align-middle font-medium text-muted-foreground">Thao tác</th>
                     </tr>
                 </thead>
                 <tbody className="[&_tr:last-child]:border-0">
                     {isLoading ? (
                         <tr>
-                            <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                            <td colSpan={7} className="p-8 text-center text-muted-foreground">
                               <div className="flex items-center justify-center gap-2">
                                 <div className="w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
                                 Đang tải dữ liệu từ máy chủ...
@@ -368,12 +370,19 @@ export default function EquipmentList() {
                               {item.legacyCode && <span className="block text-xs text-muted-foreground">M? c? {item.legacyCode}</span>}
                               {item.importedCode && <span className="block text-xs text-muted-foreground">Mã nguồn {item.importedCode}</span>}
                             </td>
-                            <td className="p-4 align-middle">{item.name}</td>
+                            <td className="p-4 align-middle">
+                              {item.name}
+                              <div className="mt-2 space-y-0.5 md:hidden">
+                                <p className="text-xs text-muted-foreground">Tỷ lệ kiểm kê 2026</p>
+                                <InventoryConditionValue condition={item.inventoryCondition} />
+                              </div>
+                            </td>
                             <td className="p-4 align-middle text-muted-foreground hidden md:table-cell text-sm">{item.specs || '—'}</td>
                             <td className="p-4 align-middle hidden lg:table-cell text-sm">{item.department}</td>
                             <td className="p-4 align-middle">
                                 <EquipmentStatusBadge equipment={item} />
                             </td>
+                            <td className="hidden p-4 align-middle md:table-cell"><InventoryConditionValue condition={item.inventoryCondition} /></td>
                             <td className="p-4 align-middle text-right">
                                 <div className="flex justify-end gap-1">
                                     <NavLink to={`/equipment/${item.code}`} aria-label={`Xem lý lịch ${item.code}`} className="inline-flex min-h-11 min-w-11 items-center justify-center p-2 hover:bg-slate-100 rounded-md text-slate-500 transition-colors" title="Xem Lý lịch">
@@ -395,7 +404,7 @@ export default function EquipmentList() {
                     ))}
                     {!isLoading && paged.length === 0 && (
                         <tr>
-                            <td colSpan={6} className="p-8 text-center text-muted-foreground">Không tìm thấy thiết bị nào.</td>
+                            <td colSpan={7} className="p-8 text-center text-muted-foreground">Không tìm thấy thiết bị nào.</td>
                         </tr>
                     )}
                 </tbody>

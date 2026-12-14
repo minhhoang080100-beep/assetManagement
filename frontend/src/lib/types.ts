@@ -57,6 +57,11 @@ export interface EquipmentHistoryEvent {
 }
 
 export interface Equipment {
+  inventoryCondition?: {
+    period: number;
+    percent: number | null;
+    source: 'manual' | 'recorded' | 'estimated' | 'omitted' | 'unresolved';
+  } | null;
   archivedAt?: string;
   disposalReceipt?: Pick<DisposalRequest, 'decisionReference' | 'approvedDate' | 'completedDate' | 'execution' | 'writeOff'>;
   assetProfile?: {

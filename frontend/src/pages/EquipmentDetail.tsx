@@ -13,6 +13,7 @@ import { isHcthRole } from '../lib/access';
 import { equipmentTypeCode } from '../lib/equipmentProfile';
 import EquipmentProfile from '../components/EquipmentProfile';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
+import InventoryConditionValue from '../components/InventoryConditionValue';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import EquipmentSubmissionForm from '../components/EquipmentSubmissionForm';
 import { canSubmitEquipmentInfo } from '../lib/equipmentSubmissions';
@@ -104,7 +105,7 @@ export default function EquipmentDetail() {
             <div>
                 <div className="flex items-center gap-3">
                    <h1 className="text-2xl font-bold tracking-tight">{equipment.name}</h1>
-                   <EquipmentStatusBadge equipment={equipment} />
+                   <span><span className="sr-only">Tình trạng hồ sơ: </span><EquipmentStatusBadge equipment={equipment} /></span>
                 </div>
                 <p className="text-muted-foreground mt-1 font-mono text-sm">Mã: {equipment.code}</p>
                 {equipment.legacyCode && <p className="text-muted-foreground font-mono text-sm">Mã cũ: {equipment.legacyCode}</p>}
@@ -135,7 +136,14 @@ export default function EquipmentDetail() {
         onDone={() => setFormOpen(false)} onCancel={() => setFormOpen(false)} />}
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
+        <div className="rounded-lg border bg-card p-4 flex items-center gap-3">
+          <div className="p-2 bg-blue-50 rounded-lg"><ClipboardList className="w-5 h-5 text-blue-600" /></div>
+          <div>
+            <p className="text-xs text-muted-foreground">Tỷ lệ kiểm kê 2026</p>
+            <InventoryConditionValue condition={equipment.inventoryCondition} />
+          </div>
+        </div>
         <div className="rounded-lg border bg-card p-4 flex items-center gap-3">
           <div className="p-2 bg-blue-50 rounded-lg"><Package className="w-5 h-5 text-blue-600" /></div>
           <div>
@@ -205,7 +213,7 @@ export default function EquipmentDetail() {
                   <p className="font-medium text-sm">{equipment.specs || 'Chưa cập nhật'}</p>
                </div>
                <div>
-                  <p className="text-sm text-muted-foreground">Tình trạng hiện tại</p>
+                  <p className="text-sm text-muted-foreground">Tình trạng hồ sơ</p>
                   <EquipmentStatusBadge equipment={equipment} />
                </div>
             </div>

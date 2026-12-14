@@ -2,6 +2,7 @@ import RepairRequest from '../models/RepairRequest.js';
 import MaintenancePlan from '../models/MaintenancePlan.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import ProcurementRequest from '../models/ProcurementRequest.js';
+import InventoryConditionDraft from '../models/InventoryConditionDraft.js';
 import { departmentScopedQuery } from './accessControl.js';
 import { canUserApproveScope } from './delegation.js';
 
@@ -32,6 +33,32 @@ export function visibleEquipment(user, equipment) {
     delete asset.supplierPhone;
   }
   return asset;
+}
+
+function inventoryCondition(row) {
+  const period = row.period;
+  if (row.omitPercent) return { period, percent: null, source: 'omitted' };
+  if (row.manualPercent != null) return { period, percent: row.manualPercent, source: 'manual' };
+  if (row.sourcePercent != null) return { period, percent: row.sourcePercent, source: 'recorded' };
+  if (!row.holdSuggestion && row.suggestedPercent != null) {
+    return { period, percent: row.suggestedPercent, source: 'estimated' };
+  }
+  return { period, percent: null, source: 'unresolved' };
+}
+
+// Call with assets selected by equipmentReadScope. QR and legacy-code lookups
+// resolve to the same database ID, even after a move or relabelling.
+export async function visibleEquipmentWithConditions(user, equipments) {
+  if (!equipments.length) return [];
+  const rows = await InventoryConditionDraft.find({
+    period: 2026, kind: 'equipment', site: { $in: ['CL', 'BT'] },
+    equipmentId: { $in: equipments.map(asset => asset._id) },
+  }).select('equipmentId period manualPercent omitPercent sourcePercent suggestedPercent holdSuggestion').lean();
+  const byAsset = new Map(rows.map(row => [String(row.equipmentId), inventoryCondition(row)]));
+  return equipments.map(equipment => {
+    const visible = visibleEquipment(user, equipment);
+    return { ...(visible.toJSON?.() ?? visible), inventoryCondition: byAsset.get(String(equipment._id)) ?? null };
+  });
 }
 
 // Cross-department access requires a stored asset ID. A legacy, unreconciled

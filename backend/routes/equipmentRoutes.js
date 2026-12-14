@@ -8,7 +8,7 @@ import {
   updateEquipmentSchema,
 } from '../helpers/schemas.js';
 import { forbid, requireHcth } from '../helpers/accessControl.js';
-import { equipmentReadScope, identifiableEquipment, visibleEquipment } from '../helpers/equipmentReadScope.js';
+import { equipmentReadScope, identifiableEquipment, visibleEquipmentWithConditions } from '../helpers/equipmentReadScope.js';
 import DisposalRequest from '../models/DisposalRequest.js';
 import { lockBusinessActor } from '../helpers/businessActor.js';
 import { canUserApproveScope } from '../helpers/delegation.js';
@@ -57,7 +57,7 @@ router.get('/', authMiddleware, async (req, res, next) => {
   try {
     const scope = await equipmentReadScope(req.user);
     const equipments = await Equipment.find({ ...scope, archivedAt: null }).select('-assetProfile.changes').sort({ createdAt: -1 });
-    res.json(equipments.map(equipment => visibleEquipment(req.user, equipment)));
+    res.json(await visibleEquipmentWithConditions(req.user, equipments));
   } catch (error) {
     next(error);
   }
@@ -169,12 +169,12 @@ router.get('/:code', authMiddleware, async (req, res, next) => {
       if (await Equipment.exists(filter)) return forbid(res);
       return res.status(404).json({ message: 'Equipment not found' });
     }
-    const visible = visibleEquipment(req.user, equipment);
+    const [visible] = await visibleEquipmentWithConditions(req.user, [equipment]);
     const canReadDecision = req.user.role !== 'DEPUTY_DIRECTOR' || req.user.department === equipment.department || canUserApproveScope(req.user, 'DISPOSAL');
     if (equipment.status === 'Thanh lý' && canReadDecision) {
       const disposal = await DisposalRequest.findOne({ equipmentId: equipment._id, status: 'Đã thanh lý' })
         .select('decisionReference approvedDate execution completedDate writeOff.recordedAt').sort({ completedDate: -1 }).lean();
-      if (disposal) return res.json({ ...(visible.toObject?.() ?? visible), disposalReceipt: disposal });
+      if (disposal) return res.json({ ...visible, disposalReceipt: disposal });
     }
     res.json(visible);
   } catch (error) {
