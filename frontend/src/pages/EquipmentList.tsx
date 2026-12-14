@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Search, Plus, Edit, Trash2, Eye, Shield, ChevronLeft, ChevronRight } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { NavLink, useOutletContext } from 'react-router-dom';
+import { NavLink, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import { EQUIPMENT_TYPE_MAP } from '../lib/constants';
@@ -13,6 +13,8 @@ import QueryErrorState from '../components/QueryErrorState';
 import EquipmentStatusBadge from '../components/EquipmentStatusBadge';
 import EquipmentFormPrintAction from '../components/EquipmentFormPrintAction';
 import AssetLocationDirectory from '../components/AssetLocationDirectory';
+import AssetSiteSelector from '../components/AssetSiteSelector';
+import { getDepartmentSite, readAssetSite, type AssetSite } from '../lib/assetSites';
 import PendingCatalog2025 from '../components/PendingCatalog2025';
 import EquipmentTypeSummary from '../components/EquipmentTypeSummary';
 import { getEquipmentStatisticsType } from '../lib/equipmentStatisticsType';
@@ -32,12 +34,29 @@ interface CreateEquipmentPayload {
 
 const ITEMS_PER_PAGE = 20;
 const EMPTY_EQUIPMENT: Equipment[] = [];
+const defaultFilters = { searchTerm: '', deptFilter: 'all', statusFilter: 'all', selectedType: null as string | null, currentPage: 1 };
 
 export default function EquipmentList() {
   const { user } = useOutletContext<OutletCtx>();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [params, setParams] = useSearchParams();
+  const site = readAssetSite(params.get('site'));
+  const [savedFilters, setSavedFilters] = useState({ ...defaultFilters, site });
+  const filters = savedFilters.site === site ? savedFilters : defaultFilters;
+  const { searchTerm, deptFilter, statusFilter, selectedType, currentPage } = filters;
+  function updateFilters(changes: Partial<typeof defaultFilters>) {
+    setSavedFilters({ ...filters, currentPage: 1, ...changes, site });
+  }
+  function selectSite(next: AssetSite | null) {
+    if (next === site) return;
+    setSavedFilters({ ...defaultFilters, site: next });
+    setParams(previous => {
+      const updated = new URLSearchParams(previous);
+      if (next) updated.set('site', next);
+      else updated.delete('site');
+      return updated;
+    });
+  }
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
 
   // Form state
   const [formName, setFormName] = useState('');
@@ -45,9 +64,6 @@ export default function EquipmentList() {
   const [formDept, setFormDept] = useState('');
   const [formType, setFormType] = useState('MT');
   const [formSubmitting, setFormSubmitting] = useState(false);
-  const [deptFilter, setDeptFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [selectedType, setSelectedType] = useState<string | null>(null);
   const [editEquip, setEditEquip] = useState<Equipment | null>(null);
 
   // Edit form state
@@ -72,17 +88,19 @@ export default function EquipmentList() {
   const { data: equipments = EMPTY_EQUIPMENT, isLoading } = equipmentQuery;
 
   // --- Departments list (dynamic) ---
-  const departments = Array.from(new Set(equipments.map((e) => e.department).filter(Boolean))).sort();
+  const siteEquipment = useMemo(() => site ? equipments.filter(item => getDepartmentSite(item.department) === site) : equipments,
+    [equipments, site]);
+  const departments = Array.from(new Set(siteEquipment.map(e => e.department).filter(Boolean))).sort();
 
   // --- Search + Filter + Pagination ---
-  const filtered = useMemo(() => equipments.filter((item) => {
+  const filtered = useMemo(() => siteEquipment.filter((item) => {
     const identity = item.assetProfile?.values;
     const matchSearch = [item.name, item.code, item.legacyCode, item.importedCode, item.department, identity?.localName, identity?.serial,
       identity?.model, identity?.manufacturer].some(value => value?.toLocaleLowerCase('vi').includes(searchTerm.trim().toLocaleLowerCase('vi')));
     const matchDept = deptFilter === 'all' || item.department === deptFilter;
     const matchStatus = statusFilter === 'all' || (item.status ?? 'unknown') === statusFilter;
     return matchSearch && matchDept && matchStatus;
-  }), [equipments, deptFilter, statusFilter, searchTerm]);
+  }), [siteEquipment, deptFilter, statusFilter, searchTerm]);
   const groups = useMemo(() => {
     const byType = new Map<string, Equipment[]>();
     for (const item of filtered) {
@@ -172,7 +190,7 @@ export default function EquipmentList() {
 
   const exportToExcel = async () => {
     try {
-      await exportEquipmentWorkbook(equipments);
+      await exportEquipmentWorkbook(siteEquipment);
     } catch (err: unknown) {
       toast.error(getErrorMessage(err, 'Không thể xuất danh mục thiết bị.'));
     }
@@ -221,7 +239,7 @@ export default function EquipmentList() {
               <p className="text-muted-foreground">
                 {isLoading ? 'Đang tải...' : `${searched.length} thiết bị`}
                 {selectedType && ` · ${selectedType}`}
-                {searchTerm && ` (lọc từ ${equipments.length})`}
+                {searchTerm && ` (lọc từ ${siteEquipment.length})`}
               </p>
               {user.role !== 'ADMIN' && !isHcthRole(user.role) && equipments.every(eq => eq.department === user.department) && (
                 <span className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
@@ -236,7 +254,7 @@ export default function EquipmentList() {
               <Edit className="h-4 w-4" aria-hidden="true" /> Thiết bị cần bổ sung
             </NavLink>
           )}
-          <EquipmentFormPrintAction kind="list" rows={deptFilter === 'all' ? equipments : equipments.filter(item => item.department === deptFilter)} />
+          <EquipmentFormPrintAction kind="list" rows={deptFilter === 'all' ? siteEquipment : siteEquipment.filter(item => item.department === deptFilter)} />
           {isHcthRole(user.role) && (
             <div className="relative">
               <input
@@ -272,6 +290,7 @@ export default function EquipmentList() {
       {(user.role === 'ADMIN' || isHcthRole(user.role)) && <PendingCatalog2025 />}
       {isHcthRole(user.role) && <EquipmentDepartmentCodes rows={codeDirectory.data ?? []} unavailable={codeDirectory.isError}
         onRetry={() => { void codeDirectory.refetch(); }} />}
+      <AssetSiteSelector label="Lọc danh mục thiết bị theo cơ sở" site={site} onChange={selectSite} />
       <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
          <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap">
             <div className="relative w-full sm:max-w-xs">
@@ -282,24 +301,24 @@ export default function EquipmentList() {
                    aria-label="Tìm thiết bị theo mã, tên, model hoặc serial"
                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm pl-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                    value={searchTerm}
-                   onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
+                   onChange={e => updateFilters({ searchTerm: e.target.value })}
                />
             </div>
             <select
                aria-label="Lọc theo đơn vị quản lý"
                value={deptFilter}
-               onChange={(e) => { setDeptFilter(e.target.value); setCurrentPage(1); }}
+               onChange={e => updateFilters({ deptFilter: e.target.value })}
                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[180px] sm:w-auto"
             >
-               <option value="all">Tất cả đơn vị ({equipments.length})</option>
+               <option value="all">Tất cả đơn vị ({siteEquipment.length})</option>
                {departments.map(d => (
-                 <option key={d} value={d}>{d} ({equipments.filter((e) => e.department === d).length})</option>
+                 <option key={d} value={d}>{d} ({siteEquipment.filter(e => e.department === d).length})</option>
                ))}
             </select>
             <select
                aria-label="Lọc theo tình trạng thiết bị"
                value={statusFilter}
-               onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
+               onChange={e => updateFilters({ statusFilter: e.target.value })}
                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[150px] sm:w-auto"
             >
                <option value="all">Tất cả trạng thái</option>
@@ -316,8 +335,8 @@ export default function EquipmentList() {
       </div>
 
       <EquipmentTypeSummary groups={groups} total={filtered.length} loading={isLoading} selected={selectedType}
-        hasFilters={Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all'}
-        onSelect={type => { setSelectedType(type); setCurrentPage(1); }} />
+        hasFilters={site !== null || Boolean(searchTerm.trim()) || deptFilter !== 'all' || statusFilter !== 'all'}
+        onSelect={type => updateFilters({ selectedType: type })} />
 
       <div className="rounded-md border bg-card">
         <div className="w-full overflow-auto">
@@ -390,7 +409,7 @@ export default function EquipmentList() {
            </p>
            <div className="flex items-center gap-1">
               <button
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                onClick={() => updateFilters({ currentPage: Math.max(1, safePage - 1) })}
                 disabled={safePage <= 1}
                 className="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent hover:text-accent-foreground h-8 px-3 disabled:opacity-50 disabled:pointer-events-none transition-colors"
               >
@@ -410,7 +429,7 @@ export default function EquipmentList() {
                 return (
                   <button
                     key={pageNum}
-                    onClick={() => setCurrentPage(pageNum)}
+                    onClick={() => updateFilters({ currentPage: pageNum })}
                     className={`inline-flex items-center justify-center rounded-md text-sm font-medium h-8 w-8 transition-colors ${safePage === pageNum ? 'bg-primary text-primary-foreground' : 'border border-input bg-background hover:bg-accent'}`}
                   >
                     {pageNum}
@@ -418,7 +437,7 @@ export default function EquipmentList() {
                 );
               })}
               <button
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                onClick={() => updateFilters({ currentPage: Math.min(totalPages, safePage + 1) })}
                 disabled={safePage >= totalPages}
                 className="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent hover:text-accent-foreground h-8 px-3 disabled:opacity-50 disabled:pointer-events-none transition-colors"
               >

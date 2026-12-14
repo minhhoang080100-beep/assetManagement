@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ClipboardCheck, X, XCircle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useOutletContext, useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api, { ApiError } from '../lib/api';
 import { canApproveScope, isHcthRole } from '../lib/access';
@@ -10,8 +10,10 @@ import InventoryAuditCard from '../components/InventoryAuditCard';
 import InventoryPeriodExport from '../components/InventoryPeriodExport';
 import InventoryCampaignPanel from '../components/InventoryCampaignPanel';
 import InventoryConditionDrafts from '../components/InventoryConditionDrafts';
+import AssetSiteSelector from '../components/AssetSiteSelector';
+import { getDepartmentSite, readAssetSite, siteNames, type AssetSite } from '../lib/assetSites';
 import { DisposalEvidence, DisposalFieldPanel } from '../components/DisposalFieldPanel';
-import { inventoryPeriodKey } from '../lib/inventoryExport';
+import { inventoryPeriodKey, reportDepartments } from '../lib/inventoryExport';
 import InventoryDepartmentPreview from '../components/InventoryDepartmentPreview';
 import InventoryCustodyPanel from '../components/InventoryCustodyPanel';
 import { getErrorMessage } from '../lib/errors';
@@ -49,9 +51,11 @@ export default function InventoryDisposalPage() {
   const [selectedCode, setSelectedCode] = useState('');
   const [disposalReason, setDisposalReason] = useState('');
   const [inspectionFinding, setInspectionFinding] = useState('');
-  const [auditDepartment, setAuditDepartment] = useState('');
-  const [searchParams] = useSearchParams();
-  const [openedAuditId, setOpenedAuditId] = useState<string | null>(() => searchParams.get('report'));
+  const [chosenDepartment, setAuditDepartment] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const site = readAssetSite(searchParams.get('site'));
+  const openedAuditId = searchParams.get('report');
+  const auditDepartment = !site || getDepartmentSite(chosenDepartment) === site ? chosenDepartment : '';
   const [rejectingDisposal, setRejectingDisposal] = useState<DisposalRequest | null>(null);
   const [disposalRejectionReason, setDisposalRejectionReason] = useState('');
 
@@ -78,8 +82,31 @@ export default function InventoryDisposalPage() {
   });
   const { data: disposals = [], isLoading: loadingDisposals } = disposalQuery;
 
-  function openReport(id: string) {
-    setOpenedAuditId(id);
+  function selectSite(next: AssetSite | null) {
+    if (site === next) return;
+    setAuditDepartment('');
+    setSearchParams(current => {
+      const params = new URLSearchParams(current);
+      if (next) params.set('site', next);
+      else params.delete('site');
+      params.delete('report');
+      return params;
+    });
+  }
+
+  function openReport(id: string, report = audits.find(a => a._id === id)) {
+    setSearchParams(current => {
+      const params = new URLSearchParams(current);
+      params.set('report', id);
+      const currentSite = readAssetSite(params.get('site'));
+      const sites = new Set(report ? reportDepartments(report).map(getDepartmentSite) : []);
+      if (currentSite && !sites.has(currentSite)) {
+        const [target] = sites;
+        if (sites.size === 1 && target) params.set('site', target);
+        else params.delete('site');
+      }
+      return params;
+    }, { preventScrollReset: true });
     requestAnimationFrame(() => document.getElementById('inventory-audit-' + id)?.scrollIntoView({ block: 'start' }));
   }
 
@@ -93,7 +120,7 @@ export default function InventoryDisposalPage() {
       });
       void queryClient.invalidateQueries({ queryKey: ['inventory-audits'] });
       if (created.campaignId && created.recountOf) void queryClient.invalidateQueries({ queryKey: ['inventory-campaigns'] });
-      openReport(created._id);
+      openReport(created._id, created);
       toast.success(created.creationOutcome === 'existing' ? 'Đã mở biên bản hiện có' : 'Đã lập biên bản kiểm kê');
     },
     onError: (err: unknown) => {
@@ -132,6 +159,9 @@ export default function InventoryDisposalPage() {
   const selectedEquipment = equipments.find((eq) => eq.code === selectedCode);
   const activeEquipments = equipments.filter((eq) => eq.status !== 'Thanh lý');
   const departments = departmentQuery.data ?? [];
+  const siteDepartments = site ? departments.filter(d => getDepartmentSite(d) === site) : departments;
+  const siteAudits = site ? audits.filter(a => reportDepartments(a).some(d => getDepartmentSite(d) === site)) : audits;
+  const siteEquipmentCount = site ? equipments.filter(eq => getDepartmentSite(eq.department) === site).length : equipments.length;
   const samePeriod = audits.filter(report => report.department === auditDepartment
     && inventoryPeriodKey(report.period || '') === inventoryPeriodKey(auditPeriod));
   const departmentReports = samePeriod.filter(report => report.creationScope === 'department');
@@ -184,8 +214,15 @@ export default function InventoryDisposalPage() {
 
       {isHcth && departmentQuery.isError && <QueryErrorState message="Chưa tải được danh sách đơn vị để mở kỳ hoặc lập biên bản."
         onRetry={() => { void departmentQuery.refetch(); }} isRetrying={departmentQuery.isFetching} />}
-      {(isHcth || user.role === 'DIRECTOR') && <InventoryCampaignPanel departments={departments} editable={isHcth} audits={audits} openReport={openReport} />}
-      {(isHcth || user.role === 'DIRECTOR') && <InventoryConditionDrafts editable={isHcth} />}
+      <div className="space-y-2">
+        <AssetSiteSelector label="Cơ sở kiểm kê" site={site} onChange={selectSite} />
+        {equipmentQuery.isSuccess && <Link to={site ? '/equipment?site=' + site : '/equipment'}
+          className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring">
+          Xem {siteEquipmentCount.toLocaleString('vi-VN')} thiết bị trong danh mục{site && ' · ' + siteNames[site]}
+        </Link>}
+      </div>
+      {(isHcth || user.role === 'DIRECTOR') && <InventoryConditionDrafts editable={isHcth} site={site} />}
+      {(isHcth || user.role === 'DIRECTOR') && <InventoryCampaignPanel departments={departments} site={site} editable={isHcth} audits={audits} openReport={openReport} />}
       {isHcth && (
         <div className="grid md:grid-cols-2 gap-4">
           <form onSubmit={event => {
@@ -200,7 +237,7 @@ export default function InventoryDisposalPage() {
             <label className="block text-sm">Đơn vị kiểm kê
               <select required value={auditDepartment} onChange={e => setAuditDepartment(e.target.value)} className="mt-1 min-h-11 w-full rounded border bg-white px-3">
                 <option value="">Chọn đơn vị</option>
-                {departments.map(department => <option key={department}>{department}</option>)}
+                {siteDepartments.map(department => <option key={department}>{department}</option>)}
               </select>
             </label>
             <label className="block text-sm">Tên biên bản<input required={!currentReport} maxLength={500} value={auditTitle} onChange={e => setAuditTitle(e.target.value)} className="mt-1 min-h-11 w-full rounded border px-3" /></label>
@@ -244,12 +281,15 @@ export default function InventoryDisposalPage() {
       <div className="space-y-6">
         <DisposalFieldPanel user={user} equipments={equipments} />
         <section className="rounded-xl border bg-card" aria-labelledby="inventory-audits-heading">
-          <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê</h2>
-          {!loadingAudits && <InventoryPeriodExport audits={audits} />}
+          <h2 id="inventory-audits-heading" className="p-4 font-semibold">Biên bản kiểm kê{site && ' · ' + siteNames[site]}</h2>
+          {!loadingAudits && <InventoryPeriodExport key={site ?? 'all'} audits={siteAudits} />}
           {loadingAudits && <p className="p-4" role="status">Đang tải biên bản…</p>}
-          {audits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} user={user}
-            open={openedAuditId === audit._id} onToggle={() => setOpenedAuditId(openedAuditId === audit._id ? null : audit._id)} />)}
-          {!loadingAudits && audits.length === 0 && <p className="p-4 text-muted-foreground">Chưa có biên bản kiểm kê.</p>}
+          {siteAudits.map(audit => <InventoryAuditCard key={audit._id} audit={audit} user={user}
+            open={openedAuditId === audit._id} onToggle={() => {
+              if (openedAuditId !== audit._id) return openReport(audit._id, audit);
+              setSearchParams(current => { const params = new URLSearchParams(current); params.delete('report'); return params; }, { preventScrollReset: true });
+            }} />)}
+          {!loadingAudits && siteAudits.length === 0 && <p className="p-4 text-muted-foreground">Chưa có biên bản kiểm kê{site && ' tại ' + siteNames[site]}.</p>}
         </section>
 
         <div className="rounded-xl border bg-card overflow-hidden">

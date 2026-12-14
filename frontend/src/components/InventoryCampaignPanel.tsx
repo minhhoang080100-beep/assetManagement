@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
+import { getDepartmentSite, siteNames, type AssetSite } from '../lib/assetSites';
 import { getErrorMessage } from '../lib/errors';
 import { formatStoredDate } from '../lib/storedDate';
 import { clExportFilename, downloadInventoryWorkbook } from '../lib/inventoryExport';
@@ -140,8 +141,8 @@ function CampaignDetail({ row, editable, audits, openReport }: {
   </details>;
 }
 
-export default function InventoryCampaignPanel({ departments, editable, audits, openReport }: {
-  departments: string[]; editable: boolean; audits: InventoryAudit[]; openReport: (id: string) => void;
+export default function InventoryCampaignPanel({ departments, site, editable, audits, openReport }: {
+  departments: string[]; site: AssetSite | null; editable: boolean; audits: InventoryAudit[]; openReport: (id: string) => void;
 }) {
   const client = useQueryClient();
   const list = useQuery({ queryKey: ['inventory-campaigns'], queryFn: () => api.get<Campaign[]>('/api/inventory/campaigns') });
@@ -151,12 +152,14 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
   const [roomListReference, setRoomListReference] = useState('');
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [places, setPlaces] = useState<Place[]>([]);
-  const [department, setDepartment] = useState('');
+  const [chosenDepartment, setDepartment] = useState('');
   const [location, setLocation] = useState('');
   const [locationId, setLocationId] = useState('');
   const directory = useQuery({ queryKey: ['asset-locations', 'campaign-current', 'active'], enabled: editable,
     queryFn: () => api.get<{ id: string; label: string; active: boolean }[]>('/api/equipments/locations/directory') });
   const company = scope === 'company';
+  const selectableDepartments = site ? departments.filter(d => getDepartmentSite(d) === site) : departments;
+  const department = selectableDepartments.includes(chosenDepartment) ? chosenDepartment : '';
   const activeLocations = (directory.data ?? []).filter(r => r.active);
   const missing = company ? missingCampaignAreas(departments, activeLocations, places) : [];
   const exclusions = missing.map(({ kind, key }) => ({ kind, key, reason: (reasons[kind + '/' + key] ?? '').trim() }));
@@ -179,7 +182,7 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
   });
   const chosen = directory.data?.find(r => r.active && r.id === locationId);
   const add = chosen?.label || location.trim() || department;
-  const remainingUnits = departments.filter(d => !places.some(p => p.department === d || p.location === d));
+  const remainingUnits = selectableDepartments.filter(d => !places.some(p => p.department === d || p.location === d));
   return <section className="space-y-3 rounded-xl border bg-card p-4">
     <h2 className="font-semibold">Kỳ kiểm kê</h2>
     {list.isPending && <p role="status">Đang tải các kỳ kiểm kê…</p>}
@@ -195,8 +198,10 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">Tên kỳ<input required maxLength={300} className={countInput} value={title} onChange={e => setTitle(e.target.value)} /></label>
           <label className="text-sm">Mã kỳ<input required maxLength={100} className={countInput} value={period} onChange={e => setPeriod(e.target.value)} placeholder="Ví dụ KK-2026-CuoiNam" /></label>
-          <label className="text-sm">Đơn vị phụ trách<select aria-label="Đơn vị phụ trách" className={countInput} value={department} onChange={e => setDepartment(e.target.value)}>
-            <option value="">Chọn đơn vị</option>{departments.map(d => <option key={d}>{d}</option>)}</select></label>
+          <label className="text-sm">Đơn vị phụ trách<select aria-label="Đơn vị phụ trách" className={countInput} value={department} onChange={e => {
+            setDepartment(e.target.value); setLocation(''); setLocationId('');
+          }}>
+            <option value="">Chọn đơn vị</option>{selectableDepartments.map(d => <option key={d}>{d}</option>)}</select></label>
           {!!directory.data?.length && <label className="text-sm">Địa điểm trong danh mục<select aria-label="Địa điểm trong danh mục" className={countInput} value={locationId} onChange={e => setLocationId(e.target.value)}>
             <option value="">Ghi địa điểm thực tế</option>{directory.data.filter(r => r.active).map(r => <option key={r.id} value={r.id}>{r.label} · {r.id}</option>)}</select></label>}
           {!chosen && <label className="text-sm">Cơ sở và vị trí thực kiểm<input className={countInput} value={location} maxLength={300} placeholder={department} onChange={e => setLocation(e.target.value)} /></label>}
@@ -204,7 +209,7 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
           onClick={() => { setPlaces([...places, { department, location: add, ...(chosen && { locationId: chosen.id }) }]); setLocation(''); setLocationId(''); }}>Thêm vị trí</button>
           {remainingUnits.length > 0 && <button type="button" className={countButton}
             onClick={() => setPlaces([...places, ...remainingUnits.map(d => ({ department: d, location: d }))])}>
-            Thêm địa điểm theo danh sách đơn vị ({remainingUnits.length})
+            Thêm địa điểm theo danh sách đơn vị{site && ' · ' + siteNames[site]} ({remainingUnits.length})
           </button>}</div>
         {places.length > 0 && <ul className="max-h-48 overflow-auto text-sm">{places.map(p => <li key={p.location} className="flex items-center justify-between border-b">
           {p.location} · {p.department}<button type="button" className="min-h-11 px-3 underline" aria-label={'Bỏ ' + p.location}
@@ -235,6 +240,7 @@ export default function InventoryCampaignPanel({ departments, editable, audits, 
         {create.isError && <p role="alert" className="text-sm text-red-700">{getErrorMessage(create.error, 'Chưa mở được kỳ.')}</p>}
       </form>
     </details>}
-    {list.data?.map(row => <CampaignDetail key={row._id} row={row} audits={audits} editable={editable} openReport={openReport} />)}
+    {list.data?.filter(row => !site || row.rooms.some(room => getDepartmentSite(room.department) === site))
+      .map(row => <CampaignDetail key={row._id} row={row} audits={audits} editable={editable} openReport={openReport} />)}
   </section>;
 }

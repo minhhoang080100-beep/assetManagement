@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import { getErrorMessage, getErrorStatus } from '../lib/errors';
+import { siteNames, type AssetSite } from '../lib/assetSites';
 
 type Site = 'CL' | 'BT';
 type Draft = {
@@ -16,7 +17,6 @@ type Response = { records: Draft[]; exceptions: Exception[] };
 type Edit = { percent: number | null; omitPercent: boolean; note: string; expectedRevision: number };
 const endpoint = '/api/inventory/conditions/2026';
 const queryKey = ['inventory-condition-drafts', 2026];
-const siteNames = { CL: 'Cửa Lò', BT: 'Bến Thủy' };
 const button = 'inline-flex min-h-11 items-center justify-center rounded-md border bg-background px-3 text-sm font-medium hover:bg-accent disabled:opacity-50';
 const input = 'mt-1 block min-h-11 w-full rounded-md border bg-background px-3 text-sm';
 const num = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 4 });
@@ -69,15 +69,24 @@ function Editor({ row, close }: { row: Draft; close: () => void }) {
   </form>;
 }
 
-export default function InventoryConditionDrafts({ editable }: { editable: boolean }) {
+export default function InventoryConditionDrafts({ editable, site }: { editable: boolean; site: AssetSite | null }) {
   const [open, setOpen] = useState(false);
-  const [site, setSite] = useState('');
+  const supported = site === null || site === 'CL' || site === 'BT';
+  return <details className="rounded-xl border bg-card px-4" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="min-h-11 cursor-pointer py-3 font-semibold">Tình trạng dự kiến năm 2026 · {site ? siteNames[site] : 'Bến Thủy và Cửa Lò'}</summary>
+    {open && (supported
+      ? <ConditionTable key={site ?? 'all'} site={site} editable={editable} />
+      : <p className="pb-4 text-sm">Chưa lập bảng tỷ lệ dự kiến năm 2026 cho {siteNames[site]}.</p>)}
+  </details>;
+}
+
+function ConditionTable({ editable, site }: { editable: boolean; site: Site | null }) {
   const [department, setDepartment] = useState('');
   const [term, setTerm] = useState('');
   const [reviewFilter, setReviewFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<string | null>(null);
-  const query = useQuery({ queryKey, queryFn: () => api.get<Response>(endpoint), enabled: open });
+  const query = useQuery({ queryKey, queryFn: () => api.get<Response>(endpoint) });
   const siteRecords = (query.data?.records ?? []).filter(row => !site || row.site === site);
   const departments = [...new Set(siteRecords.map(row => row.department))].sort((a, b) => a.localeCompare(b, 'vi'));
   const search = toKey(term);
@@ -90,17 +99,12 @@ export default function InventoryConditionDrafts({ editable }: { editable: boole
     && (!search || toKey([row.name, row.sourceRef, row.note].join(' ')).includes(search)));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const currentPage = Math.min(page, pages);
-  return <details className="rounded-xl border bg-card px-4" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="min-h-11 cursor-pointer py-3 font-semibold">Tình trạng dự kiến năm 2026 · Cửa Lò và Bến Thủy</summary>
-    {open && <div className="space-y-4 pb-4 text-sm">
+  return <div className="space-y-4 pb-4 text-sm">
       <p className="text-muted-foreground">Thiết bị mua năm 2026 được điền 100%. Thiết bị cũ trừ 10 điểm phần trăm từ sổ 2025 (80% còn 70%, thấp nhất 0%). Số đã ghi trong sổ 2026 được ưu tiên. Bảng này phục vụ rà soát tình trạng; số lượng thực kiểm được ghi riêng trong biên bản.</p>
       {query.isLoading && <p role="status">Đang tải bảng rà soát…</p>}
       {query.isError ? <div role="alert">Chưa tải được bảng rà soát. <button type="button" className={button} onClick={() => void query.refetch()}>Thử lại</button></div>
         : query.data && <>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label>Cơ sở<select className={input} value={site} onChange={e => { setSite(e.target.value); setDepartment(''); setPage(1); }}>
-            <option value="">Cả hai cơ sở</option>{Object.entries(siteNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select></label>
+        <div className="grid gap-3 sm:grid-cols-2">
           <label>Phòng, đơn vị<select className={input} value={department} onChange={e => { setDepartment(e.target.value); setPage(1); }}>
             <option value="">Tất cả phòng, đơn vị</option>{departments.map(d => <option key={d}>{d}</option>)}
           </select></label>
@@ -152,6 +156,5 @@ export default function InventoryConditionDrafts({ editable }: { editable: boole
             <strong>{row.name}</strong> · {siteNames[row.site]} · {row.sourceRef}<p className="whitespace-pre-line">{row.note}</p>
           </li>)}</ul></details>}
         </>}
-    </div>}
-  </details>;
+    </div>;
 }
